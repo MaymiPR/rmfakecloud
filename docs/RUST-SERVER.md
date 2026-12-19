@@ -42,7 +42,8 @@ Fixes; the parity check lists each one as a known difference:
 - A rename from the web ui keeps the document's fields the server does not know (tags and others) and writes the
   right file size into the index.
 - Documents uploaded in the web ui report their type (`pdf`, `epub`), not their file name.
-- Unpairing revokes the device's token; device tokens carry the time they were issued (upstream #517, issue #502).
+- Unpairing revokes the device's token and the user tokens made from it; device tokens carry the time they were issued
+  (upstream #517, issue #502). A sync records when a device was active and never adds one: only pairing does.
 - A new account gets a real empty root on its first sync 1.5 request (upstream #512).
 - The browser extension's preflight requests are answered without a token (issue #384).
 
@@ -96,7 +97,7 @@ nothing.
 
 | Path | Holds |
 |---|---|
-| `src/main.rs`, `cli.rs`, `logging.rs`, `config.rs` | Start, the command line (`setuser`, `listusers`, `s3push`, `s3pull`), the log, the settings |
+| `src/main.rs`, `cli.rs`, `logging.rs`, `config.rs` | Start, the command line (`setuser`, `listusers`, `s3push`, `s3pull`, `root`, `blobs`, `backups`), the log, the settings |
 | `src/auth.rs`, `user.rs` | The four kinds of token (device, user, web, storage address); accounts, passwords (argon2), revoked devices |
 | `src/storage/` | Everything on disk: accounts, sync 1.0 documents (`mod.rs`), sync 1.5 blobs and the root (`blob.rs`), the hash tree, a read-only mirror of the library and its Go-compatible cache (`tree.rs`), changes made from the web ui (`docs15.rs`), one account's blobs as the store of the [rmapi library](https://github.com/MaymiPR/rmapi-rs) through which the server commits its changes (`remote.rs`) |
 | `src/pages.rs` | Pages and PDFs drawn with the [rmapi library](https://github.com/MaymiPR/rmapi-rs) (`rmapi::lines` reads `.rm` pages, `rmapi::export` draws them): the templates folder, the fonts folder, `RM_PAGE_SIZE`, the export's options |
@@ -104,12 +105,12 @@ nothing.
 | `src/hub.rs`, `mqtt.rs`, `state.rs` | Notifications to the reMarkables; the MQTT broker for screen share; pairing codes, passcode resets and screen share sessions, in memory |
 | `src/integrations/`, `email.rs`, `hwr.rs` | WebDAV, FTP, local folder, webhook and calendar integrations; sending email; the MyScript proxy |
 | `src/smb/` | The NAS source for Import files: a folder of an SMB 2 or 3 share read with the [smb2](https://crates.io/crates/smb2) crate, its time limits and plain reasons, Test connection (`mod.rs`); the in-process NAS of its tests (`fake.rs`) |
-| `src/obsidian/` | The Obsidian integration, a port of rMObsidian: the LiveSync vault (`livesync.rs`, `vault.rs`), the reMarkable side (`account.rs`), the passes (`engine.rs`, `notebooks.rs`, `notes.rs`), page text read and written (`rmtext.rs`, `mdline.rs`), merges (`merge.rs`, `difflib.rs`), notes as PDF (`mdpdf.rs`), pages as SVG (`svg.rs`), settings and state (`state.rs`), the runner and its api (`mod.rs`) |
-| `src/paprika/` | The Paprika integration, a port of the rMPaprika Server: Paprika's cloud sync (`client.rs`), the lists and the rules of every change (`model.rs`), the aisles of common groceries (`common_items.rs`), the runner, the api of the rMPaprika app on the reMarkable and the web ui's api (`mod.rs`) |
+| `src/obsidian/` | The Obsidian integration, a port of rmObsidian: the LiveSync vault (`livesync.rs`, `vault.rs`), the reMarkable side (`account.rs`), the passes (`engine.rs`, `notebooks.rs`, `notes.rs`), page text read and written (`rmtext.rs`, `mdline.rs`), merges (`merge.rs`, `difflib.rs`), notes as PDF (`mdpdf.rs`), pages as SVG (`svg.rs`), settings and state (`state.rs`), the runner and its api (`mod.rs`) |
+| `src/paprika/` | The Paprika integration, a port of the rmPaprika Server: Paprika's cloud sync (`client.rs`), the lists and the rules of every change (`model.rs`), the aisles of common groceries (`common_items.rs`), the runner, the api of the rmPaprika app on the reMarkable and the web ui's api (`mod.rs`) |
 | `src/link/` | The tablet link: the SSH client ([russh](https://github.com/Eugeny/russh) with ring), the keys and the pinned host key of each linked tablet, the places an action may write, and its admin routes (`api.rs`); `tablet/link.sh` is the dispatcher on the tablet |
 | `src/api/` | The router and its sign-in checks (`mod.rs`), what the reMarkable calls (`device.rs`), the web ui's api (`ui.rs`, `features.rs`) |
 | `ui/src/pages/` | The web ui's pages; `documents/` holds the reader and the dialogs of My files |
-| `ui/src/ui/` | The web ui's own components: the sidebar shell, dialogs, menus, icons, toasts, the live event stream |
+| `ui/src/ui/` | The web ui's own components: the shell (top bar, and a bottom bar on a phone), dialogs, menus, icons, toasts, the live event stream |
 | `tests/` | The parity check, the end-to-end check, and sample files: `.rm` pages from rmc and files the Go server wrote |
 
 The web ui is built into the server's program when it is compiled, so the image and a release binary are one file.

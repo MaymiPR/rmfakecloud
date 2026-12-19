@@ -23,6 +23,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/emails", get(emails))
         .route("/ui/api/devices", get(devices))
         .route("/ui/api/devices/{id}", delete(remove_device).patch(rename_device))
+        .route("/ui/api/devices/{id}/sync", post(sync_device))
         .route("/ui/api/archive", get(archive_list))
         .route("/ui/api/archive/{id}/restore", post(archive_restore))
         .route("/ui/api/archive/{id}", delete(archive_delete))
@@ -128,24 +129,93 @@ async fn rename_device(State(app): State<S>, web: Web, Path(id): Path<String>, b
     }
 }
 
-/// Unpairs a device from the web: its token stops working, the tablet has to pair again.
+/// Sync now: the device is told to sync, as after a change made elsewhere. Only a device of the caller's, and only
+/// while its notification socket is open (an awake tablet keeps it); an asleep one syncs as it wakes.
+async fn sync_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
+    match app.db.devices(&web.uid) {
+        Ok(list) if list.iter().any(|d| d["id"] == id.as_str()) => {}
+        Ok(_) => return status(StatusCode::NOT_FOUND),
+        Err(e) => return err500(e),
+    }
+    if app.hub.sync_now(&web.uid, &id) {
+        Json(json!({"sent": true})).into_response()
+    } else {
+        (StatusCode::CONFLICT, Json(json!({"error": "The tablet is not connected now. It syncs as it wakes."}))).into_response()
+    }
+}
+
+/// The longest device id an Unpair takes; a tablet's is a 36 character uuid.
+const MAX_DEVICE_ID: usize = 128;
+
+/// Unpairs a device from the web: its device token and every user token made from it stop working, so the tablet's
+/// next request is refused and can not bring the device back; only pairing again does. A tablet this admin linked is
+/// told through the link, so it shows itself as not paired; any other shows it at its next sync. Its link and its
+/// backups stay.
+///
+/// Only a device of the account is unpaired: one it has a record of, one it unpaired before, or the tablet linked to
+/// it. Any other id is not found, whether or not another account has it, and nothing is written, so the profile's
+/// list of unpaired devices grows only with the account's own. That list keeps each device's latest unpair for good:
+/// a device token never expires, so dropping an old entry would make that device's old token work again.
 async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -> Response {
-    let Ok(mut user) = app.st.get_user(&web.uid) else { return status(StatusCode::UNAUTHORIZED) };
-    user.revoke_device(&id);
-    if let Err(e) = app.st.update_user(&user) {
-        return err500(e);
+    if id.is_empty() || id.len() > MAX_DEVICE_ID {
+        return status(StatusCode::BAD_REQUEST);
     }
-    match app.db.remove_device(&web.uid, &id) {
-        Ok(removed) => {
-            // the tablet's Home cloud token goes only with a device of this account
-            if removed || app.links.info(&id).is_some_and(|i| i.cloud_uid == web.uid) {
-                app.links.drop_cloud_token(&id);
-            }
-            app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
-            status(StatusCode::OK)
+    let linked = app.links.info(&id).filter(|i| i.linked);
+    let removed = match unpair_here(&app, &web.uid, &id) {
+        Ok(Some(removed)) => removed,
+        Ok(None) => return status(StatusCode::NOT_FOUND),
+        Err(e) => return err500(e),
+    };
+    // only the admin's own linked tablet is told, the link's one way to it
+    if !(web.admin && removed && linked.is_some()) {
+        return Json(json!({ "tablet": "next-sync" })).into_response();
+    }
+    match app.links.run(&id, crate::link::Action::Unpair, &crate::link::Input::default()).await {
+        Ok(_) => {
+            tracing::info!(target: "audit", "tablet link: unpair of device {id} by {}: done: the tablet shows itself as not paired", web.uid);
+            Json(json!({ "tablet": "told" })).into_response()
         }
-        Err(e) => err500(e),
+        Err(e) => {
+            tracing::info!(target: "audit", "tablet link: unpair of device {id} by {}: {e}", web.uid);
+            Json(json!({ "tablet": "not-told", "reason": e.to_string() })).into_response()
+        }
     }
+}
+
+/// Unpairs device `id` of account `uid` on this server, without telling the device: its tokens are revoked, what it
+/// has open is closed, its record and the tablet's Home cloud token go. `None` when it is not a device of the account
+/// (see [`remove_device`]), else whether its record was there. Forget this tablet runs it for a tablet that does not
+/// answer.
+pub(crate) fn unpair_here(app: &S, uid: &str, id: &str) -> Result<Option<bool>, String> {
+    let recorded = app.db.has_device(uid, id).map_err(|e| e.to_string())?;
+    let linked_here = app.links.info(id).is_some_and(|i| i.cloud_uid == uid);
+    let revoked = app
+        .st
+        .modify_user(uid, |user| {
+            if !(recorded || linked_here || user.revoked_devices.contains_key(id)) {
+                return Ok(false);
+            }
+            user.revoke_device(id);
+            Ok(true)
+        })
+        .map_err(|e| e.to_string())?;
+    if !revoked {
+        return Ok(None);
+    }
+    // what the device has open now ends with it: its notifications websocket and its MQTT sessions
+    let closed = app.hub.close_device(uid, id) + app.mqtt.close_device(uid, id);
+    if closed > 0 {
+        tracing::info!("device {id}: {closed} open connections closed at its unpair");
+    }
+    let removed = app.db.remove_device(uid, id).map_err(|e| e.to_string())?;
+    // the tablet's Home cloud token goes only with a device of this account
+    let linked = app.links.info(id).filter(|i| i.linked);
+    if removed || linked.as_ref().is_some_and(|i| i.cloud_uid == uid) {
+        app.links.drop_cloud_token(id);
+    }
+    app.events.publish(uid, "device.unpaired", json!({ "device": id }));
+    tracing::info!(target: "audit", "device {id} of {uid} unpaired from the web: its tokens no longer work");
+    Ok(Some(removed))
 }
 
 async fn archive_list(State(app): State<S>, web: Web) -> Response {
@@ -524,9 +594,178 @@ mod device_tests {
         std::fs::create_dir_all(dir.path().join("tablets/tablet1")).unwrap();
         app.links.save("tablet1", &link).unwrap();
         let web = |uid: &str| Web { uid: uid.into(), browser_id: "b".into(), admin: false, sync15: true };
-        assert_eq!(remove_device(State(app.clone()), web("bob"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        // another account's device is not found there, the same as an id nobody has, and nothing is written
+        let bob_before = std::fs::read(dir.path().join("users/bob/.userprofile")).unwrap();
+        for id in ["tablet1", "nobody-has-this"] {
+            assert_eq!(remove_device(State(app.clone()), web("bob"), Path(id.into())).await.status(), StatusCode::NOT_FOUND, "{id}");
+        }
+        assert_eq!(std::fs::read(dir.path().join("users/bob/.userprofile")).unwrap(), bob_before, "bob's profile is unchanged");
+        assert!(app.st.get_user("bob").unwrap().revoked_devices.is_empty());
         assert_eq!(app.links.info("tablet1").unwrap().cloud_token, "CHANGE_ME", "another account's removal leaves the token");
+        // an id too long is refused before anything is looked up
+        assert_eq!(remove_device(State(app.clone()), web("alice"), Path("x".repeat(129))).await.status(), StatusCode::BAD_REQUEST);
         assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
         assert!(app.links.info("tablet1").unwrap().cloud_token.is_empty(), "the owner's removal drops it");
+        // unpaired once, it can be unpaired again (its record is gone, its entry stays), and the entry is the latest
+        let first = app.st.get_user("alice").unwrap().revoked_devices["tablet1"];
+        assert_eq!(remove_device(State(app.clone()), web("alice"), Path("tablet1".into())).await.status(), StatusCode::OK);
+        let alice = app.st.get_user("alice").unwrap();
+        assert_eq!(alice.revoked_devices.len(), 1, "one entry per device");
+        assert!(alice.revoked_devices["tablet1"] >= first);
+    }
+
+    /// Unpairs and password changes at the same time: every one of them is kept in the profile.
+    #[test]
+    fn profile_changes_at_once_all_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let st = std::sync::Arc::new(crate::storage::Storage::new(std::sync::Arc::new(cfg)).unwrap());
+        st.update_user(&crate::user::User::new("alice", "CHANGE_ME").unwrap()).unwrap();
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let st = st.clone();
+                std::thread::spawn(move || {
+                    st.modify_user("alice", |u| {
+                        // a slow change, so the others run into it
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        if i == 0 {
+                            u.end_sessions();
+                        }
+                        u.revoke_device(&format!("tablet{i}"));
+                        Ok(())
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let alice = st.get_user("alice").unwrap();
+        assert_eq!(alice.revoked_devices.len(), 16, "no unpair is lost: {:?}", alice.revoked_devices.keys());
+        assert!(alice.sessions_valid_after.is_some(), "nor the end of the sessions");
+        // a change that fails writes nothing
+        assert!(st.modify_user("alice", |u| { u.revoke_device("never"); anyhow::bail!("no") as anyhow::Result<()> }).is_err());
+        assert!(!st.get_user("alice").unwrap().revoked_devices.contains_key("never"));
+    }
+
+    /// Unpaired from the web, a tablet's user token is refused at once, and its sync brings no device back: only
+    /// pairing makes a device. A linked tablet that can not be reached is unpaired all the same, its link kept.
+    #[tokio::test]
+    async fn an_unpaired_tablet_s_old_token_brings_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.st.update_user(&crate::user::User::new("alice", "CHANGE_ME").unwrap()).unwrap();
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        let token = |iat: i64| {
+            let claims = crate::auth::UserClaims {
+                profile: crate::auth::Auth0Profile { user_id: "auth0|alice".into(), ..Default::default() },
+                device_id: "tablet1".into(),
+                device_desc: "reMarkable".into(),
+                version: crate::auth::TOKEN_VERSION,
+                scopes: "sync:tortoise".into(),
+                iat,
+                ..Default::default()
+            };
+            crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap()
+        };
+        let old = token(chrono::Utc::now().timestamp() - 60);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let sync = |t: String| http.get(format!("{base}/sync/v3/root")).bearer_auth(t).send();
+        assert_ne!(sync(old.clone()).await.unwrap().status(), StatusCode::UNAUTHORIZED, "paired: it syncs");
+        let mqtt = |t: &str| super::super::validate_mqtt_token(t, &app.cfg.jwt_secret_key, &app.st);
+        assert_eq!(mqtt(&old), Some(("alice".into(), "tablet1".into())), "paired: MQTT lets it in");
+        // its notifications websocket, open while it is unpaired
+        let (_, mut socket) = app.hub.connect("alice", "tablet1");
+        let (_, mut other) = app.hub.connect("alice", "phone");
+        // the admin's own linked tablet, which does not answer: unpaired here, the page told the tablet was not
+        std::fs::create_dir_all(dir.path().join("tablets/tablet1/backups")).unwrap();
+        app.links.save("tablet1", &crate::link::LinkInfo { linked: true, address: "192.0.2.1:1".into(), ..Default::default() }).unwrap();
+        let admin = Web { uid: "alice".into(), browser_id: "b".into(), admin: true, sync15: true };
+        let answer = remove_device(State(app.clone()), admin, Path("tablet1".into())).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(said["tablet"], "not-told", "{said}");
+        assert!(app.links.info("tablet1").is_some_and(|i| i.linked) && dir.path().join("tablets/tablet1/backups").is_dir(), "the link and the backups stay");
+        // the old token is refused, again and again, by the http api and by MQTT, and the device does not come back
+        for _ in 0..2 {
+            assert_eq!(sync(old.clone()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(mqtt(&old), None);
+        }
+        // what it had open closed with the unpair; the account's other devices stay
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), socket.recv()).await.expect("closed at once").is_none(), "its websocket ends");
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), other.recv()).await.is_err(), "another device's stays open");
+        assert!(app.db.devices("alice").unwrap().is_empty(), "no device appears");
+        // a token made after the unpair works, and still adds no device: only pairing does
+        let user = app.st.get_user("alice").unwrap();
+        assert_ne!(sync(token(user.device_token_iat("tablet1"))).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert!(mqtt(&token(user.device_token_iat("tablet1"))).is_some(), "and MQTT takes it too");
+        assert!(app.db.devices("alice").unwrap().is_empty(), "a sync makes no device");
+        // not linked, or not the admin's: the page says the tablet shows it at its next sync
+        app.db.device_paired("alice", "tablet2", "reMarkable").unwrap();
+        let web = Web { uid: "alice".into(), browser_id: "b".into(), admin: false, sync15: true };
+        let answer = remove_device(State(app.clone()), web, Path("tablet2".into())).await;
+        let said: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(said["tablet"], "next-sync");
+        // a user token with no device could never be unpaired: neither MQTT nor the http api takes it
+        let deviceless = {
+            let mut c: crate::auth::UserClaims = crate::auth::parse(&token(app.st.get_user("alice").unwrap().device_token_iat("tablet1")), &app.cfg.jwt_secret_key).unwrap();
+            c.device_id.clear();
+            crate::auth::sign(&c, &app.cfg.jwt_secret_key).unwrap()
+        };
+        assert_eq!(mqtt(&deviceless), None);
+        assert_eq!(sync(deviceless).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        // the web ui's session token, as the browser's MQTT client sends it: it parses as a device token's claims too,
+        // with no profile, and must still get in as the web ui; one from before a password change does not
+        let alice = app.st.get_user("alice").unwrap();
+        let web_token = |iat: i64| {
+            let c = crate::auth::WebUserClaims {
+                user_id: "alice".into(),
+                aud: crate::auth::Audience::Many(vec![crate::auth::WEB_USAGE.into()]),
+                exp: chrono::Utc::now().timestamp() + 3600,
+                iat,
+                ..Default::default()
+            };
+            crate::auth::sign(&c, &app.cfg.jwt_secret_key).unwrap()
+        };
+        let session = web_token(alice.session_iat());
+        assert_eq!(mqtt(&session), Some(("alice".into(), String::new())), "the web ui's session gets in");
+        let mut cut = alice.clone();
+        cut.sessions_valid_after = Some((chrono::Utc::now() + chrono::Duration::seconds(5)).fixed_offset());
+        app.st.update_user(&cut).unwrap();
+        assert_eq!(mqtt(&session), None, "a session from before a password change does not");
+        app.st.update_user(&alice).unwrap();
+        // an account that is gone lets no token of it into MQTT, as into the http api
+        let fresh = token(app.st.get_user("alice").unwrap().device_token_iat("tablet1"));
+        assert!(mqtt(&fresh).is_some());
+        app.st.remove_user("alice").unwrap();
+        assert_eq!(mqtt(&fresh), None);
+        assert_eq!(mqtt(&session), None, "nor its web ui session");
+        assert_eq!(sync(fresh).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Sync now reaches the caller's own connected device, and that device alone.
+    #[tokio::test]
+    async fn sync_now_tells_that_device_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.db.device_paired("alice", "tablet1", "reMarkable").unwrap();
+        app.db.device_paired("alice", "tablet2", "reMarkable").unwrap();
+        let web = |uid: &str| Web { uid: uid.into(), browser_id: "b".into(), admin: false, sync15: true };
+        let sync = |uid: &'static str, id: &'static str| sync_device(State(app.clone()), web(uid), Path(id.into()));
+        assert_eq!(sync("alice", "tablet1").await.status(), StatusCode::CONFLICT, "asleep: nothing to tell");
+        let (_, mut one) = app.hub.connect("alice", "tablet1");
+        let (_, mut two) = app.hub.connect("alice", "tablet2");
+        assert_eq!(sync("bob", "tablet1").await.status(), StatusCode::NOT_FOUND, "another account's device");
+        assert_eq!(sync("alice", "tablet1").await.status(), StatusCode::OK);
+        assert!(one.try_recv().unwrap().contains("SyncComplete"), "the device is told to sync");
+        assert!(two.try_recv().is_err(), "the other device is not");
     }
 }

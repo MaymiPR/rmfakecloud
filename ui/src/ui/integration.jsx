@@ -27,7 +27,7 @@ export function IntegrationPage({ title, status, trail, onBack, actions, childre
   return (
     <div className="page ob">
       <nav className="crumbs" aria-label="You are here">
-        <Link to="/integrations">Integrations</Link>
+        <Link to="/connections">Connections</Link>
         {trail.map((t, i) => (
           <span key={t.label} className="ig-crumb">
             <Icon name="right" />
@@ -51,12 +51,12 @@ export function IntegrationPage({ title, status, trail, onBack, actions, childre
 export function NotConnected({ title, heading, text }) {
   return (
     <div className="page narrow">
-      <p className="crumbs"><Link to="/integrations">Integrations</Link></p>
+      <p className="crumbs"><Link to="/connections">Connections</Link></p>
       <h1>{title}</h1>
       <div className="empty">
         <strong>{heading}</strong>
         {text}
-        <div className="ig-empty-action"><Link className="btn primary" to="/integrations">Go to Integrations</Link></div>
+        <div className="ig-empty-action"><Link className="btn primary" to="/connections">Go to Connections</Link></div>
       </div>
     </div>
   );
@@ -121,10 +121,11 @@ export function Row({ name, desc, children }) {
 }
 
 // A row of states: its name and at most one line, then its action, then its state in a column of its own, so the
-// states of every row line up. A row with nothing to do keeps the action's place empty.
-export function StateRow({ name, desc, tone, word, children }) {
+// states of every row line up. A row with nothing to do keeps the action's place empty. `lead` goes before the name.
+export function StateRow({ name, desc, tone, word, children, lead }) {
   return (
     <div className="ob-row state-row">
+      {lead && <span className="state-lead">{lead}</span>}
       <RowText name={name} desc={desc} />
       <span className="state-act">{children}</span>
       <span className="state-st">{word && <Mark tone={tone}>{word}</Mark>}</span>
@@ -143,38 +144,6 @@ export function summarize(rows, fine) {
     if (these.length > 1) return [tone, tone === "bad" ? `${these.length} missing` : `${these.length} to do`];
   }
   return counted.length ? ["good", fine] : ["unknown", ""];
-}
-
-// Which folders of a page are open, remembered in the browser under `key` across visits.
-export function useFolders(key, first = []) {
-  const [open, setOpen] = useState(() => {
-    try {
-      const kept = JSON.parse(localStorage.getItem(key));
-      if (Array.isArray(kept)) return kept;
-    } catch { /* not kept yet */ }
-    return first;
-  });
-  const toggle = (name) => setOpen((o) => {
-    const next = o.includes(name) ? o.filter((n) => n !== name) : [...o, name];
-    try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* private window */ }
-    return next;
-  });
-  return [(name) => open.includes(name), toggle];
-}
-
-// A folder of rows: one row with its name and its state in the state column, which opens below itself, as the
-// other rows that open like folders do (Other ways to connect).
-export function Folder({ name, desc, tone, word, open, onToggle, children }) {
-  return (
-    <div className={`way folder${open ? " open" : ""}`}>
-      <button type="button" className="ob-row ob-nav way-row state-row folder-row" aria-expanded={open} onClick={onToggle}>
-        <Icon name={open ? "down" : "right"} />
-        <span className="ob-row-text"><strong>{name}</strong>{desc && <small>{desc}</small>}</span>
-        <span className="state-st">{word && <Mark tone={tone}>{word}</Mark>}</span>
-      </button>
-      {open && <div className="folder-rows">{children}</div>}
-    </div>
-  );
 }
 
 // A row whose content takes the whole width under its name: a form, a block of commands.
@@ -248,12 +217,13 @@ export function Choice({ label, help, value, options, order, onChange }) {
   );
 }
 
-// A row that opens a page of its own, like the settings of a phone.
-export function NavRow({ icon, name, desc, onOpen }) {
+// A row that opens a page of its own, like the settings of a phone; with `word`, its state in a word with its colour.
+export function NavRow({ icon, name, desc, tone, word, onOpen }) {
   return (
-    <button type="button" className="ob-row ob-nav" onClick={onOpen}>
+    <button type="button" className={`ob-row ob-nav${word !== undefined ? " nav-state" : ""}`} onClick={onOpen}>
       <Icon name={icon} />
       <span className="ob-row-text"><strong>{name}</strong>{desc && <small>{desc}</small>}</span>
+      {word !== undefined && <span className="state-st">{word && <Mark tone={tone}>{word}</Mark>}</span>}
       <Icon name="right" />
     </button>
   );
@@ -330,7 +300,7 @@ export function TabletField({ value, onChange }) {
   );
 }
 
-export const TABLET_HELP = "10.11.99.1 over USB. On Wi-Fi, the address and the SSH password are under Settings, Help, About, Copyrights and licenses.";
+export const TABLET_HELP = "10.11.99.1 over USB. On Wi-Fi, the address and the SSH password are under Settings, Help, About, Copyrights and licenses. Its Tailscale address works too, once Tailscale SSH is switched on there.";
 // Said once above the commands: where to run them.
 export const TERMINAL_WHERE = "In a terminal (PowerShell on Windows), in the folder of the downloaded files, run:";
 

@@ -11,6 +11,14 @@
 # the bootloader, the partitions, the slots, the update mechanism or the firmware.
 
 tag=$1
+# the key's tag first, before anything else runs or is cleared; --vellum-unit is this script run by systemd as the
+# unit that carries a Vellum action (below), which the forced command, whose first word is always the tag, never runs
+worker=
+case $tag in
+    rmfakecloud-link-*) ;;
+    --vellum-unit) worker=1 ;;
+    *) echo "homecloud-link: no key tag" >&2; exit 2 ;;
+esac
 keys=/home/root/.ssh/authorized_keys
 xovi=/home/root/xovi/exthome/qt-resource-rebuilder
 pair=/home/root/.config/homecloud/pair-code
@@ -25,18 +33,42 @@ tripletap=/home/root/xovi-tripletap
 proxy_rs=/home/root/rmfakecloud/rmfakecloud-proxy
 proxy_yml=/home/root/rmfakecloud/proxy.yml
 tripletap_rs=/home/root/xovi-tripletap/xovi-tripletap
-# where the link keeps a pinned build of either until its own install copies it into its place
-staged=/home/root/.homecloud/rs
 appload=/home/root/xovi/exthome/appload
-# Vellum, the package manager: its program, its apk database and the lock of a Vellum action of the link
+# rmKeepAwake, the optional mod that keeps the tablet awake: its program, which is its own installer, and the program
+# the server sends for an install, kept apart until its own install has run (docs/INTERFACE.md in its repository)
+keepawake_bin=/home/root/rmkeepawake/rmkeepawake
+keepawake_new=/home/root/.homecloud/rmkeepawake.new
+# Vellum, the package manager: its program and its apk database
 vellum=/home/root/.vellum
-vlock=/run/homecloud-vellum.lock
-# the units the interface's OnFailure= starts, which reboot the tablet
-onfailure="remarkable-fail.service emergency.target"
+# a Vellum action runs whole in its own transient unit, this script in it: Vellum's runs, the check, the take back
+# and the last start of the interface, under the guard and the tablet's lock, which the unit holds, so a dropped link
+# stops none of it and no other action runs meanwhile. Its output and exit code are kept for vellum-log, and what
+# Vellum had before an action is kept for taking it back. Each run of Vellum has a unit of its own, with a time and a
+# memory limit: one that hangs or grows past them is ended and the action taken back. The whole unit has a time
+# limit too.
+vunit=homecloud-vellum
+vlog=$vellum/state/homecloud-vellum.log
+vcode=$vellum/state/homecloud-vellum.code
+vstep=$vellum/state/homecloud-vellum.step
+snap=$vellum/state/homecloud-before
+vtime=600
+vmem=256M
+vtotal=7200
+# the starts of the interface since the link last reset its start counter, one time in seconds a line: the
+# interface's unit allows 4 starts in 10 minutes
+starts=/run/homecloud-link.starts
+# the journal's starts of the interface counted over this boot only ("-b"), or over the last 10 minutes whatever boot
+boot_only=
+# the units the interface's OnFailure= starts, which reboot the tablet, and the service emergency.target requires: a
+# runtime mask does not reach a unit whose own file is in /etc/systemd/system, as emergency.target's is on the Paper
+# Pro, so that target is held off by masking what it requires
+onfailure="remarkable-fail.service emergency.target rm-emergency.service"
+# where a unit's own file outranks a runtime mask
+etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=59
+dispatcher=77
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -50,8 +82,78 @@ size_word() {
 }
 
 # the interface's service allows 4 starts in 10 minutes and then reboots the tablet; its start rate counter is
-# reset before each start the link causes, so the link's own starts never reach that limit
-reset() { systemctl reset-failed xochitl.service 2>/dev/null || true; }
+# reset before each start the link causes, so the link's own starts never reach that limit, and that one start is
+# noted. A Vellum unit does not reset it while it runs: it counts the starts of the last 10 minutes (its own notes and
+# the journal's), read again before each start, makes none that would be the 4th (one stays for a crash restart),
+# and resets the counter once, at its end, when the interface runs.
+reset() {
+    [ -n "$worker" ] && return 0
+    systemctl reset-failed xochitl.service 2>/dev/null || true
+    date +%s >"$starts" 2>/dev/null || true
+}
+# the starts in the last 10 minutes: the more of those noted here and of those the journal has (systemd's "Started"
+# message for the interface's unit, every start it made, a restart after a crash and the boot's own included)
+# the tablet's own battery and whether it charges, as "PERCENT 1" or "PERCENT 0": the supply of type Battery that is
+# not a device's (scope=Device; the pen's markers are of type Wireless), charging while a Mains or USB supply is
+# online or the battery says Charging or Full; nothing when no such battery says its level
+power() {
+    pct='' on=0
+    # the dispatcher runs with globbing off: it is on for this one read
+    set +f
+    for s in /sys/class/power_supply/*; do
+        case $(cat "$s/type" 2>/dev/null) in
+            Battery)
+                [ "$(cat "$s/scope" 2>/dev/null)" = Device ] && continue
+                [ -n "$pct" ] && continue
+                pct=$(tr -dc 0-9 < "$s/capacity" 2>/dev/null)
+                case $(cat "$s/status" 2>/dev/null) in Charging | Full) on=1 ;; esac
+                ;;
+            Mains | USB | USB_*) [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && on=1 ;;
+        esac
+    done
+    set -f
+    [ -n "$pct" ] && echo "$pct $on"
+}
+# what a write that must not lose power midway (an OS install, a restart into another slot) needs: 50% on battery,
+# or 20% while charging; refused when the level is not read
+enough_power() {
+    p=$(power)
+    [ -n "$p" ] || { echo "homecloud-link: the battery level could not be read, so this waits: plug in the charger and try again" >&2; exit 4; }
+    pct=${p% *}
+    if [ "${p#* }" = 1 ]; then
+        [ "$pct" -ge 20 ] || { echo "homecloud-link: Battery at $pct% while charging. Wait until 20%." >&2; exit 4; }
+    else
+        [ "$pct" -ge 50 ] || { echo "homecloud-link: Battery at $pct%. Plug in the charger, or wait until 50%." >&2; exit 4; }
+    fi
+}
+recent() {
+    a=$(awk -v t=$(($(date +%s) - 600)) '$1 > t' "$starts" 2>/dev/null | wc -l)
+    # shellcheck disable=SC2086 # $boot_only is empty, or the one word -b
+    b=$(journalctl -q -o cat $boot_only MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null | wc -l)
+    if [ "$a" -gt "$b" ]; then echo "$a"; else echo "$b"; fi
+}
+noted() { date +%s >>"$starts"; }
+# the seconds until fewer than 2 starts are in the last 10 minutes, by the notes and by the journal, the later of the
+# two (0 when there are fewer already): the second newest start leaves the window then
+clear_in() {
+    now=$(date +%s)
+    second() { sort -n | awk -v now="$now" '{ p = q; q = $1; n++ } END { s = n >= 2 ? p + 600 - now : 0; if (s < 0) s = 0; print s }'; }
+    a=$(awk -v t=$((now - 600)) '$1 > t { print int($1) }' "$starts" 2>/dev/null | second)
+    # shellcheck disable=SC2086 # $boot_only is empty, or the one word -b
+    b=$(journalctl -q -o short-unix $boot_only MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null |
+        awk '{ print int($1) }' | second)
+    if [ "${a:-0}" -gt "${b:-0}" ]; then echo "${a:-0}"; else echo "${b:-0}"; fi
+}
+# the starts line: how many starts the last 10 minutes hold, and in how many seconds a Vellum action is let through
+starts_line() {
+    n=$(recent)
+    c=0
+    [ "$n" -lt 2 ] || c=$(clear_in)
+    [ "$n" -lt 2 ] || [ "$c" -ge 1 ] || c=1
+    echo "homecloud-link starts count=$n clear-in=$c"
+}
+# whether one more start stays within 3 in 10 minutes: of the 4 the unit allows, one is kept for a crash restart
+room() { [ "$(recent)" -lt 3 ]; }
 # an interface that fails by itself right now (its unit failed, or systemd restarted it after a crash since it was
 # last started) is left alone, and its counter too: the link starts nothing
 steady() {
@@ -94,6 +196,16 @@ copy_name() {
     set -f
     echo "$1/xochitl.conf.$t.$(printf %06d $((c + 1)))"
 }
+# the five newest copies of xochitl.conf in folder $1 are kept: their names sort by the time they were made
+prune_copies() {
+    set +f
+    n=0
+    for old in "$1"/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
+    for old in "$1"/xochitl.conf.*; do
+        if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
+    done
+    set -f
+}
 me() { echo "$$ $boot $(sed 's/.*) //' /proc/$$/stat 2>/dev/null | cut -d' ' -f20)"; }
 # whether the run noted in the file $1 still goes: the same pid, in this boot, started at the same time
 alive() {
@@ -112,11 +224,17 @@ finish() {
         [ -n "${locked:-}" ] && [ -f "$journal" ] && resume_swap
         stopped=
         reset
-        if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
+        if [ -z "$worker" ] || room; then
+            [ -n "$worker" ] && noted
+            if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service >/dev/null 2>&1; fi
+        fi
     fi
+    # a Vellum unit ended at its own limit stops Vellum's run first: nothing writes once the lock is let go
+    [ -n "$worker" ] && systemctl stop "$vunit-run.service" >/dev/null 2>&1 && rm -f "$vstep.running"
     unguard
     [ -n "${upload_part:-}" ] && rm -f "$upload_part"
-    [ -n "${locked:-}" ] && rm -f "$lock"
+    # the lock only while it is this run's: a Vellum unit takes it over from the run that started it
+    [ -n "${locked:-}" ] && [ "$(cat "$lock" 2>/dev/null)" = "$(me)" ] && rm -f "$lock"
     locked=
 }
 trap finish EXIT
@@ -129,6 +247,12 @@ started_ui() { stopped=; }
 # one step, and read back: of two runs that take it over at once, the one whose lock is not there gives way
 lock=/run/homecloud-link.lock
 take_lock() {
+    # a run of Vellum still going holds every other write back too: one is noted while it runs, and a note left by a
+    # unit that was killed is checked with systemd
+    if [ -f "$vstep.running" ] && systemctl is-active --quiet "$vunit-run.service" 2>/dev/null; then
+        echo "homecloud-link: another action runs on the tablet" >&2
+        exit 5
+    fi
     if ! (set -C && me >"$lock") 2>/dev/null; then
         if alive "$lock"; then
             echo "homecloud-link: another action runs on the tablet" >&2
@@ -143,13 +267,45 @@ take_lock() {
     fi
     locked=1
 }
+# the Vellum unit takes the lock over from the run that started it ($1 says it), which waits for the unit; a lock
+# another run holds is left alone. Once the unit has it, a dropped link that ends that run leaves it to the unit.
+take_over() {
+    if [ "$(cat "$lock" 2>/dev/null)" != "$1" ] && alive "$lock"; then
+        echo "homecloud-link: another action runs on the tablet" >&2
+        exit 5
+    fi
+    mine=$(me)
+    if ! { echo "$mine" >"$lock.$$" && mv -f "$lock.$$" "$lock"; } || [ "$(cat "$lock" 2>/dev/null)" != "$mine" ]; then
+        rm -f "$lock.$$"
+        echo "homecloud-link: another action runs on the tablet" >&2
+        exit 5
+    fi
+    locked=1
+}
+# whether the masks hold: a unit of the list whose own file is in /etc/systemd/system (not a link to /dev/null, which
+# masks it for good) is held off only when it requires
+# at least one unit, and every unit it requires is in the list too and has no file there
+held() {
+    for u in $onfailure; do
+        [ -e "$etc_units/$u" ] || continue
+        # masked there for good: it cannot start either
+        [ "$(readlink "$etc_units/$u" 2>/dev/null)" = /dev/null ] && continue
+        req=$(sed -n 's/^[[:space:]]*Requires=//p' "$etc_units/$u" | tr ' ' '\n' | grep -v '^$')
+        [ -n "$req" ] || return 1
+        for r in $req; do
+            case " $onfailure " in *" $r "*) ;; *) return 1 ;; esac
+            [ ! -e "$etc_units/$r" ] || return 1
+        done
+    done
+    return 0
+}
 guard() {
     [ -n "${guarded:-}" ] && return
     # the owner first: a run killed before it masks leaves an owner only, which the next run clears harmlessly
     me >"$owner"
     # $onfailure is a fixed list of unit names set in this script, split on purpose into one word each
     # shellcheck disable=SC2086
-    if ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
+    if ! held || ! systemctl mask --runtime $onfailure >/dev/null 2>&1; then
         rm -f "$owner"
         echo "homecloud-link: the tablet's reboot on a crash could not be held off, so nothing restarts" >&2
         exit 1
@@ -332,14 +488,12 @@ rs_said() {
     case " $line " in *" repair=needed "*) v="${v:-unknown}+repair" ;; esac
     echo "${v:-unknown}"
 }
-# whether $1 is a build of the Rust tool $2 this link pins, by its sha256: only such a file is run to install
+# whether $1 is a build of the Rust tool $2 this link pins, by its sha256: only such a file is run
 pinned_rs() {
     [ -x "$1" ] || return 1
     case "$2 $(sha256sum "$1" | cut -d' ' -f1)" in
         "rmfakecloud-proxy c42b200473986b5c7fe433130522032a6b8cc8d6181d4f9e64e24347e0801845" | \
-            "rmfakecloud-proxy 322befa0212a3c5ac508df4e4c1df49a6ceab051c79749fda52219c907e26618" | \
-            "xovi-tripletap d9843bb51e6c5bbe8ba56d4804b2d3d0f9d610c56d646caf1fc009b15ca9153d" | \
-            "xovi-tripletap 5a0107cc913fa33ed65e3007837e896004df5cf1174bc16b9f20d1990a0cebf0") return 0 ;;
+            "rmfakecloud-proxy 322befa0212a3c5ac508df4e4c1df49a6ceab051c79749fda52219c907e26618") return 0 ;;
     esac
     return 1
 }
@@ -391,10 +545,6 @@ loaded() {
     echo no
 }
 
-case $tag in
-    rmfakecloud-link-*) ;;
-    *) echo "homecloud-link: no key tag" >&2; exit 2 ;;
-esac
 
 # the action and its one argument; no word of it is ever run or expanded
 set -f
@@ -408,7 +558,11 @@ want=${3:-}
 # every word: plain characters only, never read as an option, at most 256 bytes
 for word in "$@"; do
     case $word in
-        -* | *[!A-Za-z0-9._/:+-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
+        -* | *[!A-Za-z0-9._/:+,-]*) echo "homecloud-link: not a word of the link" >&2; exit 2 ;;
+    esac
+    # a comma only in the names of vellum-del and the tags of link-keys-drop
+    case $word in
+        *,*) { [ "$action" = vellum-del ] || [ "$action" = link-keys-drop ]; } && [ "$word" = "$arg" ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; } ;;
     esac
     [ ${#word} -le 256 ] || { echo "homecloud-link: not a word of the link" >&2; exit 2; }
 done
@@ -416,12 +570,14 @@ done
 case $action in
     status | proof | templates | program | token | installed | tripletap-version | converter-remove | os-state | \
         os-done | files-list | files-get | files-mkdir | files-rename | files-delete | backup-size | backup | \
-        replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | clients | guard | \
-        steady | restart | unlink) least=0 most=0 ;;
-    code | installer | proxy | tripletap | rs-tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
-        conf-restore | vellum-add | vellum-del | vellum-upgrade | trial | dispatcher-put) least=1 most=1 ;;
-    patch | client-file | os-install | os-switch | files-put | rs-proxy) least=1 most=2 ;;
-    tripletap-file | rs-file | restore | conf-set) least=2 most=2 ;;
+        replaced-list | swap-finish | conf-read | system | pieces | configs | vellum-state | vellum-log | clients | guard | \
+        steady | restart | unlink | stock | hashtab-rebuild | xovi-debug | vellum-reenable | unpair | facts | \
+        link-keys) least=0 most=0 ;;
+    keepawake | keepawake-file | keepawake-setup) least=1 most=1 ;;
+    code | installer | proxy | tripletap | client-remove | updates | tailnet-ssh | os-check | replaced-restore | \
+        conf-restore | vellum-del | trial | dispatcher-put | vellum-uninstall | sleep-screen | link-keys-drop) least=1 most=1 ;;
+    patch | client-file | os-install | os-switch | files-put | vellum-add | vellum-upgrade | rs-proxy) least=1 most=2 ;;
+    tripletap-file | restore | conf-set | os-reboot) least=2 most=2 ;;
     *) echo "homecloud-link: not an action of the link" >&2; exit 2 ;;
 esac
 if [ $(($# - 1)) -lt "$least" ] || [ $(($# - 1)) -gt "$most" ]; then
@@ -435,14 +591,162 @@ case $action in
         case $want in *[!0-9a-f]*) echo "homecloud-link: not a sha256" >&2; exit 2 ;; esac
         ;;
 esac
+# the exact form of the words of the actions from dispatcher 59, checked before the lock and before anything put back
+case $action in
+    rs-proxy)
+        [ "$arg" = install ] || { echo "homecloud-link: rs-proxy takes install and an address" >&2; exit 2; }
+        upstream "$want"
+        ;;
+    sleep-screen)
+        # reset, or the picture's sha256
+        case $arg in
+            reset) ;;
+            ????????????????????????????????????????????????????????????????)
+                case $arg in *[!0-9a-f]*) echo "homecloud-link: sleep-screen takes reset or the picture's sha256" >&2; exit 2 ;; esac
+                ;;
+            *) echo "homecloud-link: sleep-screen takes reset or the picture's sha256" >&2; exit 2 ;;
+        esac
+        ;;
+    vellum-uninstall)
+        case $arg in keep | all) ;; *) echo "homecloud-link: vellum-uninstall takes keep or all" >&2; exit 2 ;; esac
+        ;;
+    vellum-add | vellum-del | vellum-upgrade)
+        # a package name and a version: all is for vellum-upgrade only, with no version
+        if [ "$arg" = all ] && { [ "$action" != vellum-upgrade ] || [ -n "$want" ]; }; then
+            echo "homecloud-link: all is for vellum-upgrade only, with no version" >&2
+            exit 2
+        fi
+        ;;
+esac
+# the Vellum unit runs Vellum's actions only
+if [ -n "$worker" ]; then
+    case $action in
+        vellum-add | vellum-del | vellum-upgrade | vellum-reenable | vellum-uninstall) ;;
+        *) echo "homecloud-link: not an action of the Vellum unit" >&2; exit 2 ;;
+    esac
+fi
+
+# each action's words in their exact form, here, before the lock and before any recovery that holds it: a word the
+# action does not take is refused without anything run. The actions check them again where they use them.
+nope() { echo "homecloud-link: $action takes other words" >&2; exit 2; }
+sum_word() { [ ${#1} -eq 64 ] && case $1 in *[!0-9a-f]*) false ;; esac; }
+case $action in
+    dispatcher-put) sum_word "$arg" || nope ;;
+    patch) case $arg in homecloud-3.29.qmd | pairing-3.29.qmd) ;; *) nope ;; esac ;;
+    code) case $arg in [a-z][a-z][a-z][a-z][a-z][a-z][a-z][a-z]) ;; *) nope ;; esac ;;
+    installer)
+        case $arg in
+            837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535 | \
+                aefa10e7c9924f8157bac899bb92173f916f842b6b5e830303adce2204afb227) ;;
+            *) nope ;;
+        esac
+        ;;
+    proxy)
+        # an address, and none the proxy itself answers for
+        case $arg in http://?* | https://?*) ;; *) nope ;; esac
+        case $arg in *[!A-Za-z0-9.:/_-]*) nope ;; esac
+        host=${arg#*://}
+        host=${host%%[:/]*}
+        case $host in
+            localhost | *.localhost | 127.* | appspot.com | *.appspot.com | remarkable.com | *.remarkable.com | \
+                remarkable.engineering | *.remarkable.engineering) nope ;;
+        esac
+        ;;
+    tripletap) [ "$arg" = v1.1.1 ] || nope ;;
+    keepawake) case $arg in on | off | status) ;; *) nope ;; esac ;;
+    keepawake-file) sum_word "$arg" || nope ;;
+    keepawake-setup) case $arg in install | repair | uninstall) ;; *) nope ;; esac ;;
+    tripletap-file)
+        # a pinned file of triple-tap, with its own sum
+        case "$arg $want" in
+            "main.sh 7d48bef7eaa29c47fdd2052b5c8feb6512b967d7026b532e0d2a111fc7331d0a" | \
+                "config.default 82a3e184943d73b210d1b5cb8cb95a3c7049ec0bb4db4e6394f77cedde292cc5" | \
+                "enable.sh 8cce83b9199f47c9b8cf2d4bb3ff90866e971f3f07d1313a9971d6bf3843a87d" | \
+                "uninstall.sh c8c1d8505306a2a7d9a4efdcc2402c1e4354d6dd45818a7f394ba60ca004c8c5" | \
+                "xovi-tripletap.service a2f8350dc66ec0b72d16ea3546dea4a2e9e7b0c86c25f5abc2d66e10f8e5260c" | \
+                "evtest bb2d491c93e3c7069f546c4f4545cee2beb87b85ef8b7883670716846c59591a" | \
+                "evtest be47f54ae1ba33875d1c7007cb18e8cd4a450ec48c2dd607f3abd154e2ddacee") ;;
+            *) nope ;;
+        esac
+        ;;
+    client-file)
+        case $arg in
+            rmobsidian/rmobsidian-3.29.qmd | rmpaprika/rmpaprika-sidebar-3.29.qmd | rmobsidian/config.qml | \
+                rmpaprika/config.qml | homecloud/config.qml | rmpaprika/manifest.json | rmpaprika/icon.png | \
+                rmpaprika/resources.rcc | rmpaprika/rmpaprika.qml | rm-convert/rm-convert | rm-convert/rm-convert.sh | \
+                rm-convert/rm-convert-3.29.qmd) ;;
+            *) nope ;;
+        esac
+        ;;
+    client-remove) case $arg in rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg | rmpaprika/appload) ;; *) nope ;; esac ;;
+    updates) case $arg in on | off) ;; *) nope ;; esac ;;
+    tailnet-ssh) case $arg in on | off | state) ;; *) nope ;; esac ;;
+    trial) case $arg in begin | restart | verify) ;; *) nope ;; esac ;;
+    os-check) case $arg in 2 | 3) ;; *) nope ;; esac ;;
+    os-switch)
+        case $arg in 2 | 3) ;; *) nope ;; esac
+        case $want in "" | [0-9]*/[0-9a-z]*) ;; *) nope ;; esac
+        ;;
+    os-reboot)
+        # the slot and what the server saw of it working: a version and a sha256
+        case $arg in 2 | 3) ;; *) nope ;; esac
+        case $want in [0-9]*.[0-9]*/????????????????????????????????????????????????????????????????) ;; *) nope ;; esac
+        case $want in *[!0-9./a-f]*) nope ;; esac
+        ;;
+    os-install) { size_word "$arg" && sum_word "$want"; } || nope ;;
+    files-put)
+        size_word "$arg" || nope
+        case $want in "" | replace) ;; *) nope ;; esac
+        ;;
+    restore) { size_word "$arg" && sum_word "$want"; } || nope ;;
+    replaced-restore)
+        case $arg in [0-9]*T[0-9]*Z.[0-9]*) ;; *) nope ;; esac
+        case $arg in *[!0-9TZ.]*) nope ;; esac
+        [ ${#arg} -le 40 ] || nope
+        ;;
+    conf-set)
+        # a section and a key, neither of them one that holds a secret
+        case "$arg$want" in *[!A-Za-z0-9_]* | "$arg" | "$want") nope ;; esac
+        case $(echo "$want" | tr '[:upper:]' '[:lower:]') in *token* | *password* | *passphrase* | *secret* | *email* | *key*) nope ;; esac
+        [ "$(echo "$arg" | tr '[:upper:]' '[:lower:]')" != wifinetworks ] || nope
+        ;;
+    conf-restore)
+        case $arg in xochitl.conf.[0-9]*T[0-9]*Z.[0-9]*) ;; *) nope ;; esac
+        case $arg in *[!A-Za-z0-9.]*) nope ;; esac
+        [ ${#arg} -le 60 ] || nope
+        ;;
+    vellum-add | vellum-upgrade)
+        case $arg in *[!A-Za-z0-9._+-]*) nope ;; esac
+        case $want in *[!A-Za-z0-9._+-]*) nope ;; esac
+        [ ${#arg} -le 64 ] && [ ${#want} -le 64 ] || nope
+        ;;
+    vellum-del)
+        # one name, or up to 16 joined by commas: no empty one, each starting with a letter or digit (never read as an
+        # option), each of at most 64 characters, all not among them
+        case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case ",$arg" in *,[!A-Za-z0-9]*) nope ;; esac
+        case $arg in *[!A-Za-z0-9._+,-]*) nope ;; esac
+        [ -z "$want" ] || nope
+        [ "$(echo "$arg" | tr ',' '\n' | awk 'length($0) > 64 || $0 == "all" { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
+        ;;
+    link-keys-drop)
+        # the ids of other link keys' tags (rmfakecloud-link-<id>), up to 16 joined by commas: letters, digits and
+        # dashes, each of at most 64, never this key's own
+        case $arg in "" | ,* | *, | *,,*) nope ;; esac
+        case $arg in *[!A-Za-z0-9,-]*) nope ;; esac
+        [ -z "$want" ] || nope
+        [ "$(echo "$arg" | tr ',' '\n' | awk -v me="${tag#rmfakecloud-link-}" 'length($0) > 64 || $0 == me { bad = 1 } END { print (bad || NR > 16) ? "no" : "ok" }')" = ok ] || nope
+        ;;
+esac
 
 # what only reads runs beside anything; every other action takes the tablet's one lock first
 case "$action $arg" in
     "status "* | "proof "* | "templates "* | "program "* | "token "* | "installed "* | "tripletap-version "* | "os-state "* | \
         "files-list "* | "files-get "* | "backup-size "* | "conf-read "* | "system "* | "pieces "* | "configs "* | \
-        "vellum-state "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "*) ;;
+        "vellum-state "* | "vellum-log "* | "clients "* | "guard "* | "steady "* | "tailnet-ssh state" | "replaced-list "* | \
+        "facts " | "link-keys "* | "keepawake "*) ;;
     *)
-        take_lock
+        if [ -n "$worker" ]; then take_over "${HOMECLOUD_PARENT:-}"; else take_lock; fi
         # a trial the tablet's restart cut off (a patch can power the tablet off) is put back by the first action
         # that holds the lock after it: the trial notes the boot it was opened in, and that one is over
         if [ -f "$trial/open" ] && [ "$(cat "$trial/open")" != "$boot" ]; then
@@ -573,92 +877,44 @@ case $action in
         if xovi; then start_ui; fi
         echo "homecloud-link proxy installed $(loaded)$crashed"
         ;;
-    rs-file)
-        # one Rust tool's program, from the input, into the link's own folder: only a build this link pins
-        # (rmfakecloud-proxy-rs and xovi-tripletap-rs 1.0.0, aarch64 for the Paper Pro family and armv7 for
-        # reMarkable 1 and 2). It is run from there by rs-proxy and rs-tripletap install, whose own install copies it
-        # into its place; nothing else runs it.
-        case "$arg $want" in
-            "rmfakecloud-proxy c42b200473986b5c7fe433130522032a6b8cc8d6181d4f9e64e24347e0801845" | \
-                "rmfakecloud-proxy 322befa0212a3c5ac508df4e4c1df49a6ceab051c79749fda52219c907e26618" | \
-                "xovi-tripletap d9843bb51e6c5bbe8ba56d4804b2d3d0f9d610c56d646caf1fc009b15ca9153d" | \
-                "xovi-tripletap 5a0107cc913fa33ed65e3007837e896004df5cf1174bc16b9f20d1990a0cebf0") ;;
-            *) echo "homecloud-link: not a pinned build of a Rust tool" >&2; exit 2 ;;
-        esac
-        mkdir -p "$staged"
-        receive "$staged/$arg" 16777216 "$want"
-        chmod 755 "$staged/$arg.homecloud"
-        mv -f "$staged/$arg.homecloud" "$staged/$arg"
-        echo "homecloud-link written $staged/$arg"
-        ;;
     rs-proxy)
-        # the cloud proxy by rmfakecloud-proxy-rs's own commands: install ADDRESS (by the pinned build the link
-        # kept, which copies itself into its place, over the Go proxy's program and service on a tablet that has
-        # them; with none kept, by the Rust tool in place, so a newer one is never taken back), repair (its system
-        # files back after a software update) or uninstall. It writes /etc/hosts, its service and its certificate
-        # authority in the trust store itself, and restarts the interface once, through xovi's start, only when the
-        # names it resolves or the authorities it trusts changed: under the guard, the start limit reset first, and
-        # started again when the tool leaves it stopped.
-        case $arg in
-            install)
-                upstream "$want"
-                # a plain http address is the server's own choice, which the Go proxy took as it is
-                case $want in http://*) set -- install "$want" --allow-http ;; *) set -- install "$want" ;; esac
-                bin=$staged/rmfakecloud-proxy
-                pinned_rs "$bin" rmfakecloud-proxy || bin=$proxy_rs
-                [ "$bin" != "$proxy_rs" ] || rs_proxy || { echo "homecloud-link: rmfakecloud-proxy-rs is not on the tablet" >&2; exit 1; }
-                ;;
-            repair | uninstall)
-                [ -z "$want" ] || { echo "homecloud-link: rs-proxy $arg takes no address" >&2; exit 2; }
-                rs_proxy || { echo "homecloud-link: rmfakecloud-proxy-rs is not on the tablet" >&2; exit 1; }
-                bin=$proxy_rs; set -- "$arg" ;;
-            *) echo "homecloud-link: rs-proxy takes install, repair or uninstall" >&2; exit 2 ;;
-        esac
+        # the cloud proxy by rmfakecloud-proxy-rs where it is installed already: kept, and pointed at the address given
+        # by its own install, which writes /etc/hosts, its service and its certificate authority in the trust store,
+        # and restarts the interface once, through xovi's start, only when the names it resolves or the authorities
+        # it trusts changed: under the guard, the start limit reset first, and started again when the tool leaves it
+        # stopped. Only a build this link pins is run; any other is left untouched.
+        rs_proxy || { echo "homecloud-link: rmfakecloud-proxy-rs is not on the tablet" >&2; exit 1; }
+        pinned_rs "$proxy_rs" rmfakecloud-proxy || { echo "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows" >&2; exit 5; }
+        # the address it passes on to now, kept: an install that fails midway is taken back by the tool's own install
+        # with it, which writes the lasting copy on the system partition as well as the running one
+        before=$(sed -n 's/^upstream: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$proxy_yml" | head -n 1)
+        ( upstream "$before" ) >/dev/null 2>&1 || before=
+        # a plain http address is the server's own choice, which the Go proxy took as it is
+        rs_install() { case $1 in http://*) "$proxy_rs" install "$1" --allow-http ;; *) "$proxy_rs" install "$1" ;; esac; }
         steady
         guard
         reset
-        if ! said=$("$bin" "$@" </dev/null 2>&1); then
+        if said=$(rs_install "$want" </dev/null 2>&1); then ok=1; else ok=; fi
+        line=$(printf '%s\n' "$said" | tail -n 1)
+        case "$line " in
+            "rmfakecloud-proxy "*" restart="*) ;;
+            *) [ -z "$ok" ] || said="rmfakecloud-proxy-rs did not say how it went"; ok= ;;
+        esac
+        if [ -z "$ok" ]; then
             printf '%s\n' "$said" | tail -n 5 >&2
+            if [ -n "$before" ] && [ "$before" != "$want" ]; then
+                reset
+                if rs_install "$before" </dev/null >/dev/null 2>&1; then
+                    echo "homecloud-link: the cloud proxy's settings before were put back" >&2
+                else
+                    echo "homecloud-link: the cloud proxy's settings before could not be put back" >&2
+                fi
+            fi
             systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
             exit 4
         fi
         systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
-        line=$(printf '%s\n' "$said" | tail -n 1)
-        case "$line " in
-            "rmfakecloud-proxy "*" restart="*) ;;
-            *) echo "homecloud-link: rmfakecloud-proxy-rs did not say how it went" >&2; exit 4 ;;
-        esac
-        rm -f "$staged/rmfakecloud-proxy"
         echo "homecloud-link rs-proxy $line mods=$(loaded)$crashed"
-        ;;
-    rs-tripletap)
-        # triple-tap by xovi-tripletap-rs's own commands: install (by the pinned build the link kept, which copies
-        # itself into its place beside the shell version's files and puts its own service in place of theirs; with
-        # none kept, by the one in place), repair (its service back after a software update) or uninstall. It never
-        # stops the interface, so no guard.
-        case $arg in
-            install)
-                xovi || { echo "homecloud-link: xovi is not installed" >&2; exit 1; }
-                bin=$staged/xovi-tripletap
-                pinned_rs "$bin" xovi-tripletap || bin=$tripletap_rs
-                [ "$bin" != "$tripletap_rs" ] || rs_tripletap || { echo "homecloud-link: xovi-tripletap-rs is not on the tablet" >&2; exit 1; }
-                ;;
-            repair | uninstall)
-                rs_tripletap || { echo "homecloud-link: xovi-tripletap-rs is not on the tablet" >&2; exit 1; }
-                bin=$tripletap_rs ;;
-            *) echo "homecloud-link: rs-tripletap takes install, repair or uninstall" >&2; exit 2 ;;
-        esac
-        if ! said=$("$bin" "$arg" </dev/null 2>&1); then
-            printf '%s\n' "$said" | tail -n 5 >&2
-            exit 4
-        fi
-        line=$(printf '%s\n' "$said" | tail -n 1)
-        case "$line " in
-            "xovi-tripletap "*" restart="*) ;;
-            *) echo "homecloud-link: xovi-tripletap-rs did not say how it went" >&2; exit 4 ;;
-        esac
-        rm -f "$staged/xovi-tripletap"
-        echo "homecloud-link rs-tripletap $line"
         ;;
     tripletap-file)
         # one file of rmitchellscott's xovi-tripletap v1.1.1 (GPL-3.0), from the input, into /home/root/xovi-tripletap;
@@ -751,7 +1007,7 @@ case $action in
         ;;
     client-remove)
         # a file an integration's client no longer uses, from a closed list: the icons of rMObsidian's old archive
-        # entry, which the Home cloud patch draws itself now, and rMPaprika's AppLoad copy
+        # entry, which the Home cloud patch draws itself now
         case $arg in
             rmobsidian/archive-cloud.svg | rmobsidian/archive-server.svg) rm -f "/home/root/.config/$arg" ;;
             # rMPaprika's AppLoad copy, where its own sidebar entry opens the app (3.29.1 and later): moved aside
@@ -766,6 +1022,54 @@ case $action in
             *) echo "homecloud-link: not a file the link removes" >&2; exit 2 ;;
         esac
         echo "homecloud-link removed $arg"
+        ;;
+    keepawake)
+        # rmKeepAwake's own on, off or status: its one status line, read from the tablet and never kept here. Beside
+        # anything: on and off write only its switch file, and the service takes the change. Without the program the
+        # line says so, with its exit code 3, as the program itself does.
+        if [ ! -x "$keepawake_bin" ]; then
+            echo "rmkeepawake status installed=no switch=off holding=no reasons=none until=0 poked=0"
+            exit 3
+        fi
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 20 "$keepawake_bin" "$arg" </dev/null
+        else
+            "$keepawake_bin" "$arg" </dev/null
+        fi
+        exit $?
+        ;;
+    keepawake-file)
+        # rmKeepAwake's program for an install, from the input, at most 16 MB, kept only when its sha256 is the one the
+        # server pinned; it is built for aarch64 only
+        if [ "$(uname -m)" != aarch64 ]; then
+            echo "homecloud-link: Keep awake is built for the Paper Pro family only" >&2
+            exit 5
+        fi
+        mkdir -p "${keepawake_new%/*}"
+        receive "$keepawake_new" 16777216 "$arg"
+        chmod 700 "$keepawake_new.homecloud"
+        mv "$keepawake_new.homecloud" "$keepawake_new"
+        echo "homecloud-link written $keepawake_new"
+        ;;
+    keepawake-setup)
+        # rmKeepAwake's own install (of the program just sent), repair or uninstall: it writes its folder, its service
+        # and the link that enables it, and never restarts the interface. Its last line says how it went.
+        if [ "$arg" = install ]; then prog=$keepawake_new; else prog=$keepawake_bin; fi
+        if [ ! -x "$prog" ]; then
+            if [ "$arg" = install ]; then echo "homecloud-link: Keep awake's program was not sent" >&2; exit 1; fi
+            echo "homecloud-link: Keep awake is not installed" >&2
+            exit 3
+        fi
+        out=$("$prog" "$arg" </dev/null 2>&1)
+        code=$?
+        [ "$arg" != install ] || rm -f "$keepawake_new"
+        printf '%s\n' "$out"
+        last=$(printf '%s\n' "$out" | grep '^rmkeepawake \(installed\|repaired\|uninstalled\) restart=no' | tail -n 1)
+        if [ "$code" -ne 0 ] || [ -z "$last" ]; then
+            echo "homecloud-link: Keep awake's $arg failed: $(printf '%s\n' "$out" | tail -n 1)" >&2
+            exit 1
+        fi
+        echo "homecloud-link keepawake $arg done"
         ;;
     converter-remove)
         # rm-convert taken off: the Convert entry, the start hook and the program, then its unit stopped; the
@@ -847,14 +1151,7 @@ case $action in
             echo "homecloud-link: xochitl.conf did not keep the change; the copy was put back" >&2
             exit 4
         fi
-        # the five newest copies are kept: their names sort by the time they were made
-        set +f
-        n=0
-        for old in /home/root/.homecloud/backup/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
-        for old in /home/root/.homecloud/backup/xochitl.conf.*; do
-            if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
-        done
-        set -f
+        prune_copies /home/root/.homecloud/backup
         echo "homecloud-link updates autoupdate=$now engine=${engine:-none} backup=$kept mods=$started$crashed"
         ;;
     tailnet-ssh)
@@ -875,8 +1172,9 @@ case $action in
 cat /sys/devices/platform/lpgpr/secboot /sys/devices/platform/lpgpr/facmode 2>/dev/null | grep -q -e unlocked -e on || exit 0
 systemctl is-active --quiet homecloud-ssh && exit 0
 systemctl reset-failed homecloud-ssh 2>/dev/null
+# until Tailscale is up (after a software update, its package waits for Re-enable) it waits without failing
 exec systemd-run --unit=homecloud-ssh --property=Restart=always --property=RestartSec=15 /bin/sh -c \
-    'ip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk "{ print \$4 }" | cut -d/ -f1); [ -n "$ip" ] || exit 1; exec /usr/sbin/dropbear -F -E -s -G root -p "$ip:2222" -r /etc/dropbear/dropbear_ed25519_host_key'
+    'while ip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk "{ print \$4 }" | cut -d/ -f1); [ -z "$ip" ]; do sleep 30; done; exec /usr/sbin/dropbear -F -E -s -G root -p "$ip:2222" -r /etc/dropbear/dropbear_ed25519_host_key'
 HOOK
                 chmod 755 "$hook.homecloud"
                 mv -f "$hook.homecloud" "$hook"
@@ -894,16 +1192,22 @@ HOOK
         hooked=no
         [ -f "$hook" ] && hooked=yes
         address=$(tailnet)
-        echo "homecloud-link tailnet-ssh hook=$hooked unit=$(systemctl is-active homecloud-ssh 2>/dev/null | tr -dc "[:lower:]") address=${address:+$address:2222}"
+        # whether Tailscale SSH itself answers port 22 on the tailnet, from Tailscale's own settings (from dispatcher 59)
+        tssh=unknown
+        if command -v tailscale >/dev/null 2>&1 && prefs=$(timeout 10 tailscale debug prefs 2>/dev/null); then
+            tssh=no
+            echo "$prefs" | grep -q '"RunSSH": *true' && tssh=yes
+        fi
+        echo "homecloud-link tailnet-ssh hook=$hooked unit=$(systemctl is-active homecloud-ssh 2>/dev/null | tr -dc "[:lower:]") address=${address:+$address:2222} tssh=$tssh"
         ;;
-    os-state | os-check | os-install | os-done | os-switch)
+    os-state | os-check | os-install | os-done | os-switch | os-reboot)
         # the words first, before the slots are looked at
         case "$action $arg" in
-            "os-check 2" | "os-check 3" | "os-switch 2" | "os-switch 3" | "os-install "[0-9]* | "os-state " | "os-done ") ;;
+            "os-check 2" | "os-check 3" | "os-switch 2" | "os-switch 3" | "os-install "[0-9]* | "os-state " | "os-done " | "os-reboot 2" | "os-reboot 3") ;;
             *) echo "homecloud-link: $action takes other words" >&2; exit 2 ;;
         esac
         case $arg in *[!0-9]*) echo "homecloud-link: $action takes other words" >&2; exit 2 ;; esac
-        if [ "$action" = os-switch ]; then
+        if [ "$action" = os-switch ] || [ "$action" = os-reboot ]; then
             case $want in "" | [0-9]*/[0-9a-z]*) ;; *) echo "homecloud-link: $action takes other words" >&2; exit 2 ;; esac
         fi
         # the tablet's two system slots, for the OS tools of a Paper Pro on 3.22 or later. os-state and os-check only
@@ -978,7 +1282,7 @@ HOOK
         [ "$other" = 2 ] && running=3
         case $action in
             os-state)
-                echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install hw=${hw:-none} boot=$(bootsum "$running")"
+                echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install hw=${hw:-none} boot=$(bootsum "$running") battery=$(power | tr ' ' /)"
                 ;;
             os-check)
                 [ "$arg" = "$other" ] || { echo "homecloud-link: only the slot that is not running is checked" >&2; exit 2; }
@@ -996,11 +1300,13 @@ HOOK
                 [ "$install" = none ] || { echo "homecloud-link: an install ran and is not read yet" >&2; exit 4; }
                 if [ "$pending" = 1 ] || [ "$active" != "$next" ]; then echo "homecloud-link: the tablet already starts another slot at its next restart" >&2; exit 4; fi
                 idle "$other" || { echo "homecloud-link: the other slot is mounted or held open, or fuser is missing to tell" >&2; exit 4; }
-                # the dispatcher runs with globbing off: it is on for this one read
-                set +f
-                battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
-                set -f
-                if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
+                enough_power
+                # the stock updater checks an image's signature with the key its arguments name (-k); without a key
+                # file named there by its path, and there (a comment or a variable does not count), nothing is installed
+                key=$(grep -v '^[[:space:]]*#' /usr/lib/swupdate/conf.d/09-swupdate-args 2>/dev/null |
+                    sed -n -e 's/[[:space:]]#.*//' -e 's/.*-k[[:space:]][[:space:]]*\(\/[^[:space:]"$]*\).*/\1/p' | head -n 1)
+                [ -n "$key" ] && [ -s "$key" ] ||
+                    { echo "homecloud-link: the tablet's updater names no key to check an image's signature with, so nothing was installed" >&2; exit 4; }
                 free=$(free_kb /home/root/)
                 if [ "${free:-0}" -lt $((arg / 1024 + 65536)) ]; then echo "homecloud-link: the tablet has $((${free:-0} / 1024)) MB free and the image needs $((arg / 1048576 + 64)) MB" >&2; exit 4; fi
                 mkdir -p "${image%/*}"
@@ -1067,6 +1373,36 @@ HOOK
                 now=$(/usr/sbin/rootdev --next-boot 2>/dev/null | clean)
                 echo "homecloud-link os-switch code=$code next=${now:-none}"
                 [ "$now" = "/dev/mmcblk0p$arg" ] || exit 4
+                ;;
+            os-reboot)
+                # the restart that boots slot N, the one an install or a switch made next, on the owner's own press.
+                # It runs only on what os-switch would boot: the slot that is not running, whose last install did not
+                # fail, whose filesystem is sound, which holds 3.22 or later, and which still holds the version and the
+                # boot partition the server saw working (os-reboot N VERSION/SHA256); refused while an install writes,
+                # when nothing waits for a restart, and on a battery below 50%. The crash guard holds through the
+                # shutdown, so the interface's stop on the way down starts nothing else: its masks are in /run, which
+                # the restart empties, and a restart that does not come leaves them to the next call's clearing of a
+                # run that is gone
+                [ "$install" = running ] && { echo "homecloud-link: an install is writing the other slot" >&2; exit 4; }
+                [ "$install" = failed ] && { echo "homecloud-link: the last install into slot $other failed, so the tablet is not restarted into it" >&2; exit 4; }
+                if [ "$pending" != 1 ] && [ "$active" = "$next" ]; then echo "homecloud-link: nothing waits for a restart" >&2; exit 4; fi
+                [ "$arg" = "$other" ] || { echo "homecloud-link: the restart boots slot $other, not $arg" >&2; exit 4; }
+                recent "$os" || { echo "homecloud-link: the tablet is restarted here only on 3.22 or later" >&2; exit 4; }
+                idle "$arg" || { echo "homecloud-link: that slot is mounted or held open, or fuser is missing to tell" >&2; exit 4; }
+                slot "$arg"
+                if [ "$fsck" != ok ] || [ "$version" = none ] || ! recent "$version"; then
+                    echo "homecloud-link: slot $arg did not pass its check (filesystem $fsck, version $version), so nothing restarts" >&2
+                    exit 4
+                fi
+                [ "$want" = "$version/$(bootsum "$arg")" ] ||
+                    { echo "homecloud-link: slot $arg is not as it was seen working, so nothing restarts" >&2; exit 4; }
+                bdev=$(bootdev "$arg")
+                bootable "$bdev" || { echo "homecloud-link: ${bdev##*/} holds no bootloader image the link knows, so nothing restarts" >&2; exit 4; }
+                enough_power
+                guard
+                systemctl reboot >/dev/null 2>&1 || { echo "homecloud-link: the tablet did not restart" >&2; exit 4; }
+                guarded=
+                echo "homecloud-link os-reboot yes"
                 ;;
         esac
         ;;
@@ -1495,14 +1831,7 @@ HOOK
             failed="the interface did not run steadily with the change, so xochitl.conf was put back as it was"
         fi
         [ -n "$before" ] && rm -f "$before"
-        # the five newest copies are kept: their names sort by the time they were made
-        set +f
-        n=0
-        for old in "$backups"/xochitl.conf.*; do [ -f "$old" ] && n=$((n + 1)); done
-        for old in "$backups"/xochitl.conf.*; do
-            if [ "$n" -gt 5 ] && [ -f "$old" ]; then rm -f "$old"; n=$((n - 1)); fi
-        done
-        set -f
+        prune_copies "$backups"
         if [ -n "$failed" ]; then
             echo "homecloud-link: $failed" >&2
             exit 4
@@ -1562,7 +1891,8 @@ HOOK
             "sidebar=$(sum "$xovi/rmpaprika-sidebar-3.29.qmd") installer=$(sum "$proxy") tripletap=${v:-none}" \
             "converter=$(sum /home/root/rm-convert/rm-convert)" \
             "proxyrs=$(if rs_proxy; then rs_said "$proxy_rs" rmfakecloud-proxy; else echo none; fi)" \
-            "tripletaprs=$(if rs_tripletap; then rs_said "$tripletap_rs" xovi-tripletap; else echo none; fi)"
+            "tripletaprs=$(if rs_tripletap; then rs_said "$tripletap_rs" xovi-tripletap; else echo none; fi)" \
+            "keepawake=$(if [ -x "$keepawake_bin" ]; then rs_said "$keepawake_bin" rmkeepawake; elif [ "$(uname -m)" != aarch64 ]; then echo nobuild; else echo none; fi)"
         ;;
     configs)
         # each client's config.qml as the tablet has it, for the server to check against what it accepts: the address
@@ -1597,7 +1927,19 @@ HOOK
         if [ -n "$(ls -A "$vellum/hooks/post-os-upgrade" 2>/dev/null)" ]; then
             if [ -e /etc/vellum/reenabled ]; then reenable=ok; else reenable=needed; fi
         fi
-        echo "homecloud-link vellum-state present=yes os=$os osver=$osver arch=$(uname -m) machine=$machine reenable=$reenable"
+        # the mods were set up for another OS than the one that runs
+        stale=no
+        [ -n "$os" ] && [ -n "$osver" ] && [ "$os" != "$osver" ] && stale=yes
+        echo "homecloud-link vellum-state present=yes os=$os osver=$osver arch=$(uname -m) machine=$machine reenable=$reenable stale=$stale"
+        # where Vellum fetches from, in order, and its keys: of each, the sha256 of the key's body alone, so the bytes
+        # of a private key never leave the tablet
+        sed -n 's/^[[:space:]]*\([^#[:space:]][^[:space:]]*\).*$/repo \1/p' "$vellum/etc/apk/repositories" 2>/dev/null
+        # (the dispatcher runs with set -f, so the folder is searched, not globbed; a link is not a file here)
+        find "$vellum/etc/apk/keys" -maxdepth 1 -type f 2>/dev/null | sort | while read -r k; do
+            echo "key $(basename "$k" | tr -dc 'A-Za-z0-9._-') $(sed '/^-----/d' "$k" | tr -d '\r\n ' | sha256sum | cut -d' ' -f1)"
+        done
+        echo "snapshot $(tr -dc '[:lower:]' <"$snap.state" 2>/dev/null || echo none)"
+        starts_line
         db=$vellum/lib/apk/db/installed
         awk '/^P:/ { p = substr($0, 3) } /^V:/ { print "installed " p " " substr($0, 3) }' "$db" 2>/dev/null
         sed -n 's/^\(..*\)$/world \1/p' "$vellum/etc/apk/world" 2>/dev/null
@@ -1611,35 +1953,153 @@ HOOK
                 echo "file $name $z $sum $path"
             done
         ;;
-    vellum-add | vellum-del | vellum-upgrade)
+    vellum-add | vellum-del | vellum-upgrade | vellum-reenable | vellum-uninstall)
         # one Vellum action on one package, or upgrade all; Vellum's own output passes through, and the last line
-        # says its exit code. A recipe's hooks may stop and start the interface, so it runs under the guard, and the
-        # interface is started again when it is down at the end.
-        case $arg in
-            "" | -* | *[!A-Za-z0-9._+-]*) echo "homecloud-link: not a package name" >&2; exit 2 ;;
-        esac
-        [ ${#arg} -le 64 ] && [ -z "$want" ] || { echo "homecloud-link: not a package name" >&2; exit 2; }
-        if [ "$arg" = all ] && [ "$action" != vellum-upgrade ]; then
-            echo "homecloud-link: all is for vellum-upgrade only" >&2
-            exit 2
-        fi
+        # says its exit code, the interface after it and whether it was taken back. From dispatcher 59 also: the
+        # system partition's mods set up again after an OS update (vellum-reenable, then its status), and Vellum taken
+        # off, with its packages (vellum-uninstall all) or keeping them (keep). Add and upgrade may name the version
+        # the server planned. Every word was checked before the lock.
         v=$vellum/bin/vellum
         [ -x "$v" ] || { echo "homecloud-link: Vellum is not installed" >&2; exit 6; }
-        steady
-        # one Vellum action at a time: the lock holds the run's pid, and a lock whose run is gone is taken over
-        if ! (set -C && me >"$vlock") 2>/dev/null; then
-            if alive "$vlock"; then
+        installed() { awk '/^P:/ { p = substr($0, 3) } /^V:/ { print p " " substr($0, 3) }' "$vellum/lib/apk/db/installed" 2>/dev/null; }
+        if [ -z "$worker" ]; then
+            steady
+            # a run a dropped link left going is still Vellum's
+            if systemctl is-active --quiet "$vunit.service" 2>/dev/null || systemctl is-active --quiet "$vunit-run.service" 2>/dev/null; then
                 echo "homecloud-link: another Vellum action runs" >&2
                 exit 5
             fi
-            rm -f "$vlock"
-            (set -C && me >"$vlock") 2>/dev/null || { echo "homecloud-link: another Vellum action runs" >&2; exit 5; }
+            # an action may start the interface twice (after Vellum, and after taking it back), and one start stays for a
+            # crash restart; without a journal to read, the link's own notes count alone, and it says so
+            journalctl -q -n 0 >/dev/null 2>&1 || echo "homecloud-link: the journal cannot be read; the interface's starts are counted from the link's notes alone" >&2
+            if [ "$(recent)" -ge 2 ]; then
+                echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; try again later" >&2
+                starts_line
+                exit 4
+            fi
+            mkdir -p "$vellum/state"
+            : >"$vlog"
+            rm -f "$vcode"
+            # the whole action in its own unit, this script in it, which takes the lock over from this run: this run
+            # only waits for it and passes on what it said
+            systemd-run --unit="$vunit" --collect --wait --quiet -p StandardInput=null -p "StandardOutput=append:$vlog" \
+                -p "StandardError=append:$vlog" -p "RuntimeMaxSec=$vtotal" --setenv=PATH="/usr/sbin:/usr/bin:/sbin:/bin" \
+                --setenv=SSH_ORIGINAL_COMMAND="$action $arg $want" --setenv=HOMECLOUD_PARENT="$(me)" \
+                /bin/sh "$0" --vellum-unit >/dev/null 2>&1
+            cat "$vlog"
+            if ! grep -q '^homecloud-link vellum ' "$vlog"; then
+                echo "homecloud-link: the Vellum unit ended without saying how" >&2
+                exit 4
+            fi
+            exit 0
         fi
+        # from here on this is the unit: it holds the lock and the guard until it ends, whatever becomes of the link
         guard
-        trap 'rm -f "$vlock"; finish' EXIT
-        reset
-        # Vellum with its own folder first on its PATH, no input, its errors with its output
-        vel() { env PATH="$vellum/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$v" "$@" </dev/null 2>&1; }
+        # each start of the interface: none that would be the 5th in 10 minutes
+        ui_on() {
+            room || { echo "homecloud-link: the interface was started $(recent) times in the last 10 minutes; it is not started again now, so a crash restart stays possible: start it from the tablet's page in 10 minutes" >&2; return 1; }
+            noted
+            if [ "${1:-}" = plain ] || ! xovi; then systemctl start xochitl.service; else "$mods" >/dev/null 2>&1; fi
+        }
+        # the starts systemd or a recipe's hook made while Vellum ran: its restarts, or another start time
+        when() { systemctl show -p ActiveEnterTimestampMonotonic --value xochitl.service 2>/dev/null; }
+        restarts() { n=$(systemctl show -p NRestarts --value xochitl.service 2>/dev/null); echo "${n:-0}"; }
+        seen=$(when)
+        crashes=$(restarts)
+        # whether the interface ran with the mods before the action: one that ran without them (a stock interface, or
+        # the first install of xovi's extensions) does not load what Vellum adds until its next start, so then it is
+        # judged alone
+        modsin=no
+        p=$(pidof xochitl) && grep -q xovi "/proc/$p/maps" 2>/dev/null && modsin=yes
+        look() {
+            now=$(when)
+            c=$(restarts)
+            if [ "$c" -gt "$crashes" ] 2>/dev/null; then
+                while [ "$crashes" -lt "$c" ]; do noted; crashes=$((crashes + 1)); done
+            elif [ "$now" != "$seen" ]; then
+                noted
+            fi
+            seen=$now
+            crashes=$c
+        }
+        # Vellum in a unit of its own, with its limits, its own folder first on its PATH and no input
+        vel() {
+            rm -f "$vstep"
+            : >"$vstep.running"
+            systemd-run --unit="$vunit-run" --collect --wait --quiet -p StandardInput=null -p "StandardOutput=append:$vlog" \
+                -p "StandardError=append:$vlog" -p "RuntimeMaxSec=$vtime" -p "MemoryMax=$vmem" \
+                --setenv=PATH="$vellum/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+                /bin/sh -c '"$0" "$@"; echo $? >"'"$vstep"'"' "$v" "$@" >/dev/null 2>&1
+            rm -f "$vstep.running"
+            look
+            c=$(tr -dc 0-9 <"$vstep" 2>/dev/null)
+            [ -n "$c" ] || echo "homecloud-link: vellum $1 was ended at its time or memory limit"
+            return "${c:-1}"
+        }
+        # what Vellum had, back: the world as it was and every package at the version it had, then checked against
+        # what was kept; it fails when any of that fails
+        take_back() {
+            ok=1
+            cp "$snap.world" "$vellum/etc/apk/world" || ok=
+            vel fix || ok=
+            pins=
+            while read -r name was; do
+                [ "$(installed | awk -v n="$name" '$1 == n { print $2; exit }')" = "$was" ] || pins="$pins $name=$was"
+            done <"$snap.installed"
+            # the pins are names and versions as Vellum's database has them, split on purpose into one word each
+            # shellcheck disable=SC2086
+            if [ -n "$pins" ]; then vel add $pins || ok=; fi
+            cp "$snap.world" "$vellum/etc/apk/world" || ok=
+            [ "$(installed | sort)" = "$(sort "$snap.installed")" ] || ok=
+            [ "$(cat "$vellum/etc/apk/world" 2>/dev/null)" = "$(cat "$snap.world")" ] || ok=
+            if [ -n "$ok" ]; then echo restored >"$snap.state"; else echo failed >"$snap.state"; fi
+            sync
+            [ -n "$ok" ]
+        }
+        # the interface without the mods after a take back, judged alone
+        plain_ui() {
+            stop_ui
+            if ui_on plain; then
+                started_ui
+                if settle ui; then ui=restored; else ui=down; fi
+            else
+                started_ui
+                ui=held
+            fi
+        }
+        ui=running
+        back=none
+        code=0
+        # an earlier action that did not finish (a power cut, a unit ended at its limit), or whose take back failed,
+        # is taken back first, from what it kept, before anything overwrites that
+        case $(cat "$snap.state" 2>/dev/null) in
+            kept | failed)
+                if [ "$action" != vellum-uninstall ]; then
+                    echo "homecloud-link: an earlier Vellum action did not finish; it is taken back first"
+                    if take_back; then
+                        back=earlier
+                    else
+                        echo "homecloud-link: the earlier action could not be taken back; nothing else runs" >&2
+                        # an interface that runs is left as it is; one that does not is started without the mods
+                        if systemctl is-active --quiet xochitl.service 2>/dev/null; then ui=running; else plain_ui; fi
+                        echo 4 >"$vcode"
+                        echo "homecloud-link vellum $action $arg code=4 ui=$ui back=failed"
+                        exit 0
+                    fi
+                fi
+                ;;
+        esac
+        # what Vellum has now, kept to take the action back, and noted as kept until the action ends
+        if cp "$vellum/etc/apk/world" "$snap.world.new" 2>/dev/null && installed >"$snap.installed.new" &&
+            mv -f "$snap.world.new" "$snap.world" && mv -f "$snap.installed.new" "$snap.installed"; then
+            echo kept >"$snap.state"
+            sync
+        else
+            echo "homecloud-link: what Vellum has could not be kept, so nothing changes" >&2
+            echo 4 >"$vcode"
+            echo "homecloud-link vellum $action $arg code=4 ui=$ui back=$back"
+            exit 0
+        fi
         case $action in
             vellum-add)
                 vel update || echo "homecloud-link: vellum update failed; adding from the index it has"
@@ -1647,7 +2107,9 @@ HOOK
                 code=$?
                 ;;
             vellum-del)
-                vel del "$arg"
+                # one or more names, given apart (word splitting with globbing off, each name checked before the lock)
+                # shellcheck disable=SC2046
+                vel del $(echo "$arg" | tr ',' ' ')
                 code=$?
                 ;;
             vellum-upgrade)
@@ -1655,18 +2117,82 @@ HOOK
                 if [ "$arg" = all ]; then vel upgrade -y; else vel upgrade -y "$arg"; fi
                 code=$?
                 ;;
+            vellum-reenable)
+                vel reenable
+                code=$?
+                # only the status says how it went: reenable itself always ends with 0; its last line is in the log
+                vel reenable status
+                echo "homecloud-link reenable $(tail -n 1 "$vlog" | tr -dc '[:lower:]')"
+                ;;
+            vellum-uninstall)
+                if [ "$arg" = all ]; then vel self uninstall --all -y; else vel self uninstall -y; fi
+                code=$?
+                ;;
         esac
-        # the interface runs again before the guard is lifted: a hook that stopped it does not leave it down
-        ui=running
-        # starting counts as running: a hook that restarted the interface is not started a second time
+        # the interface runs again: a hook that stopped it does not leave it down; starting counts as running
         now=$(systemctl is-active xochitl.service 2>/dev/null)
         if [ "$now" != active ] && [ "$now" != activating ] && [ "$now" != reloading ]; then
-            reset
-            if xovi; then "$mods" >/dev/null 2>&1; else systemctl start xochitl.service; fi
-            ui=started
-            systemctl is-active --quiet xochitl.service 2>/dev/null || ui=down
+            if ui_on; then
+                ui=started
+                systemctl is-active --quiet xochitl.service 2>/dev/null || ui=down
+            else
+                ui=held
+            fi
         fi
-        echo "homecloud-link vellum $action $arg code=$code ui=$ui"
+        # add, upgrade and del are taken back when Vellum failed, installed another version than planned, or left an
+        # interface that does not settle
+        case $action in
+            vellum-add | vellum-del | vellum-upgrade)
+                undo=
+                if [ "$code" != 0 ]; then
+                    echo "homecloud-link: vellum ended with $code; $action $arg is taken back" >&2
+                    undo=1
+                elif [ -n "$want" ]; then
+                    got=$(installed | awk -v n="$arg" '$1 == n { print $2; exit }')
+                    if [ "$got" != "$want" ]; then
+                        echo "homecloud-link: Vellum installed $arg ${got:-nothing}, not $want" >&2
+                        code=7
+                        undo=1
+                    fi
+                fi
+                # an interface that was not started again and ran without the mods is judged alone: what Vellum added
+                # loads at its next start
+                judge=
+                [ "$modsin" = no ] && [ "$ui" = running ] && judge=ui
+                if [ -z "$undo" ] && { [ "$ui" = held ] || ! settle "$judge"; }; then
+                    echo "homecloud-link: the interface did not settle after $action $arg; it is taken back" >&2
+                    code=7
+                    undo=1
+                fi
+                if [ -n "$undo" ]; then
+                    if take_back; then back=taken; else back=failed; [ "$code" = 0 ] && code=7; fi
+                    plain_ui
+                else
+                    echo ended >"$snap.state"
+                fi
+                ;;
+            vellum-reenable)
+                echo ended >"$snap.state"
+                ;;
+            vellum-uninstall)
+                # what was kept stays until Vellum is gone
+                if [ "$code" = 0 ]; then rm -f "$snap.state" "$snap.world" "$snap.installed"; else echo ended >"$snap.state"; fi
+                ;;
+        esac
+        # the one reset of the interface's start counter, once the action is over and the interface runs and has
+        # settled, still under the guard: a later crash of the interface then finds the counter as the link leaves it
+        case $ui in running | started | restored) systemctl reset-failed xochitl.service 2>/dev/null; : >"$starts" ;; esac
+        sync
+        echo "$code" >"$vcode"
+        echo "homecloud-link vellum $action $arg code=$code ui=$ui back=$back"
+        ;;
+    vellum-log)
+        # the last Vellum run's output and whether it still goes, for a server whose reading ended before it did
+        running=no
+        systemctl is-active --quiet "$vunit.service" 2>/dev/null && running=yes
+        tail -n 200 "$vlog" 2>/dev/null
+        code=$(tr -dc 0-9 <"$vcode" 2>/dev/null)
+        echo "homecloud-link vellum-log running=$running code=${code:-none}"
         ;;
     clients)
         # the sha256 of each integration's main file on the tablet, or none: rMObsidian's menu entry, rMPaprika's app
@@ -1685,6 +2211,18 @@ HOOK
             left=cleared
         fi
         echo "homecloud-link guard $left"
+        ;;
+    facts)
+        # what the server's readiness and health check read, in one line, beside anything and with no lock: the
+        # tablet's own battery and whether it charges, its clock, the room under /home/root in KB, and the
+        # interface's starts in this boot's last 10 minutes (a restart starts the count again, as systemd's does)
+        boot_only=-b
+        n=$(recent)
+        c=0
+        [ "$n" -lt 2 ] || c=$(clear_in)
+        [ "$n" -lt 2 ] || [ "$c" -ge 1 ] || c=1
+        b=$(power | tr ' ' /)
+        echo "homecloud-link facts battery=${b:-none} clock=$(date +%s) home-free=$(free_kb /home/root/) starts=$n clear-in=$c"
         ;;
     steady)
         # whether the interface runs without failing by itself, so the link may start it
@@ -1728,6 +2266,132 @@ HOOK
             *) echo "homecloud-link: trial takes begin, restart or verify" >&2; exit 2 ;;
         esac
         ;;
+    stock)
+        # the interface without the mods: xovi's own stock start, or the plain one without xovi; under the guard, its
+        # start limit reset first, as every start of the link
+        steady
+        guard
+        stop_ui
+        reset
+        if [ -x /home/root/xovi/stock ]; then /home/root/xovi/stock </dev/null >/dev/null 2>&1; else systemctl start xochitl.service; fi
+        started_ui
+        ui=running
+        systemctl is-active --quiet xochitl.service 2>/dev/null || ui=down
+        echo "homecloud-link stock $ui"
+        ;;
+    hashtab-rebuild | xovi-debug)
+        # qt-resource-rebuilder's hash table built again for the software that runs (the tablet asks for its passcode
+        # while it builds), or xovi's debug start for 30 seconds: the interface is stopped for it, its output passes
+        # through (the last 50 or 200 lines), it reads no input, and then the interface starts with the mods
+        if [ "$action" = hashtab-rebuild ]; then tool=/home/root/xovi/rebuild_hashtable limit=900 lines=50; else tool=/home/root/xovi/debug limit=30 lines=200; fi
+        [ -x "$tool" ] || { echo "homecloud-link: the tablet has no ${tool##*/}" >&2; exit 6; }
+        steady
+        guard
+        stop_ui
+        reset
+        out=/home/root/.homecloud/$action.log
+        mkdir -p /home/root/.homecloud
+        timeout "$limit" "$tool" </dev/null >"$out" 2>&1
+        code=$?
+        tail -n "$lines" "$out"
+        rm -f "$out"
+        start_ui
+        echo "homecloud-link $action code=$code $(loaded)$crashed"
+        ;;
+    sleep-screen)
+        # the picture the tablet shows asleep: a PNG of at most 8 MiB from the input, with the sha256 given, kept in
+        # /home/root/.homecloud and named by SleepScreenPath under [General] of xochitl.conf; reset takes the line
+        # and the picture away. A copy of xochitl.conf is kept first, and the line changes while the interface is
+        # stopped, as it keeps its settings in memory.
+        picture=/home/root/.homecloud/sleep-screen.png
+        grep -q '^\[General\]$' "$conf" 2>/dev/null || { echo "homecloud-link: xochitl.conf has no [General] section" >&2; exit 4; }
+        steady
+        mkdir -p /home/root/.homecloud/backup
+        if [ "$arg" != reset ]; then
+            receive "$picture" 8388608 "$arg"
+            if [ "$(dd if="$picture.homecloud" bs=8 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"' 2>/dev/null | tr -dc '0-9a-f')" != 89504e470d0a1a0a ]; then
+                rm -f "$picture.homecloud"
+                echo "homecloud-link: that is not a PNG" >&2
+                exit 4
+            fi
+            value=$picture
+        else
+            value=
+        fi
+        kept=$(copy_name /home/root/.homecloud/backup)
+        if ! cp -p "$conf" "$kept"; then
+            rm -f "$picture.homecloud"
+            echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2
+            exit 4
+        fi
+        chmod 600 "$kept"
+        prune_copies /home/root/.homecloud/backup
+        guard
+        stop_ui
+        reset
+        # the line under [General]: replaced, added at the section's end, or taken away for reset
+        awk -v v="$value" '
+            /^\[/ { if (general && !done && v != "") { print "SleepScreenPath=" v; done = 1 } general = ($0 == "[General]") }
+            general && /^SleepScreenPath=/ { if (!done && v != "") print "SleepScreenPath=" v; done = 1; next }
+            { print }
+            END { if (general && !done && v != "") print "SleepScreenPath=" v }
+        ' "$conf" >"$conf.homecloud"
+        # nothing but that one line may differ; the new picture takes the old one's place only with the line, the
+        # old one kept until the settings are written
+        changed=no
+        moved=no
+        rm -f "$picture.before"
+        if [ "$(grep -v '^SleepScreenPath=' "$conf" | sha256sum)" = "$(grep -v '^SleepScreenPath=' "$conf.homecloud" | sha256sum)" ] && sync; then
+            if [ -z "$value" ] || { { [ ! -f "$picture" ] || cp -p "$picture" "$picture.before"; } && mv -f "$picture.homecloud" "$picture" && moved=yes; }; then
+                mv -f "$conf.homecloud" "$conf" && changed=yes
+                sync
+            fi
+        fi
+        if [ "$changed" = yes ]; then
+            [ -z "$value" ] && rm -f "$picture"
+        else
+            rm -f "$conf.homecloud" "$picture.homecloud"
+            # the picture as it was: the old one back, or none when there was none
+            if [ "$moved" = yes ]; then
+                if [ -f "$picture.before" ]; then mv -f "$picture.before" "$picture"; else rm -f "$picture"; fi
+            fi
+        fi
+        rm -f "$picture.before"
+        start_ui
+        [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf did not come out as one changed line, so it stays as it was" >&2; exit 4; }
+        echo "homecloud-link sleep-screen ${value:-reset} $(loaded)$crashed"
+        ;;
+    unpair)
+        # the tablet unpaired on this server: the devicetoken and usertoken lines of xochitl.conf taken away, so it
+        # shows itself as not paired; their values are never read or said. A copy of the file is kept first, and the
+        # lines go while the interface is stopped, as it keeps its settings in memory. A tablet that holds neither is
+        # left as it is, its interface not restarted.
+        [ -f "$conf" ] || { echo "homecloud-link: the tablet has no xochitl.conf" >&2; exit 4; }
+        if ! grep -Eq '^(devicetoken|usertoken)=.' "$conf"; then
+            echo "homecloud-link unpaired already"
+        else
+            steady
+            mkdir -p /home/root/.homecloud/backup
+            kept=$(copy_name /home/root/.homecloud/backup)
+            cp -p "$conf" "$kept" || { echo "homecloud-link: the copy of xochitl.conf could not be kept, so nothing was changed" >&2; exit 4; }
+            chmod 600 "$kept"
+            prune_copies /home/root/.homecloud/backup
+            guard
+            stop_ui
+            reset
+            # every other line as it was, the file whole before it takes the old one's place
+            changed=no
+            if cp -p "$conf" "$conf.homecloud" && grep -Ev '^(devicetoken|usertoken)=' "$conf" >"$conf.homecloud" &&
+                [ "$(grep -c '' "$conf.homecloud")" = "$(grep -Evc '^(devicetoken|usertoken)=' "$conf")" ] && sync; then
+                mv -f "$conf.homecloud" "$conf" && changed=yes
+                sync
+            fi
+            [ "$changed" = yes ] || rm -f "$conf.homecloud"
+            start_ui
+            [ "$changed" = yes ] || { echo "homecloud-link: xochitl.conf could not be written, so it stays as it was" >&2; exit 4; }
+            echo "homecloud-link unpaired $(loaded)$crashed"
+        fi
+        ;;
     restart)
         # the interface restarts, through xovi's start when xovi is there, so the mods load
         steady
@@ -1754,6 +2418,38 @@ HOOK
         rm -f /home/root/.config/homecloud/config.qml
         grep -q 'command="/home/root/.homecloud/link.sh ' "$keys" 2>/dev/null || rm -f /home/root/.homecloud/link.sh
         echo "homecloud-link unlinked"
+        ;;
+    link-keys)
+        # the other link keys in authorized_keys, by their tags' ids: each line whose last word is a link tag
+        # (rmfakecloud-link-<id>) other than this key's, at most 16. Nothing else of the file is said.
+        others=
+        if [ -f "$keys" ]; then
+            others=$(awk -v me="$tag" '{ t = $NF } t ~ /^rmfakecloud-link-[A-Za-z0-9-]+$/ && length(t) <= 81 && t != me { print substr(t, 18) }' "$keys" |
+                sort -u | head -n 16 | tr '\n' ' ')
+        fi
+        echo "homecloud-link link-keys ${others% }"
+        ;;
+    link-keys-drop)
+        # the lines of the link keys named by their tags' ids taken out of authorized_keys: a line goes only when its
+        # last word is one of those tags, never this key's own, and every other line stays as it was. The file is
+        # written whole before it takes the old one's place, or stays as it was.
+        if [ ! -f "$keys" ]; then
+            echo "homecloud-link link-keys-drop 0"
+            exit 0
+        fi
+        named() { awk -v ids=",$arg," -v me="$tag" -v want="$1" '{ t = $NF; hit = t ~ /^rmfakecloud-link-[A-Za-z0-9-]+$/ && t != me && index(ids, "," substr(t, 18) ",") > 0 }
+            want == "count" { n += hit } want == "keep" && !hit { print } END { if (want == "count") print n + 0 }' "$keys"; }
+        gone=$(named count)
+        all=$(grep -c '' "$keys")
+        named keep > "$keys.homecloud"
+        have=$(grep -c '' "$keys.homecloud" 2>/dev/null)
+        if [ "$have" != "$((all - gone))" ] || ! grep -q " $tag\$" "$keys.homecloud" || ! chmod 600 "$keys.homecloud" || ! sync; then
+            rm -f "$keys.homecloud"
+            echo "homecloud-link: the other keys could not be written whole, so authorized_keys stays as it was" >&2
+            exit 4
+        fi
+        mv "$keys.homecloud" "$keys" || exit 4
+        echo "homecloud-link link-keys-drop $gone"
         ;;
     *)
         echo "homecloud-link: not an action of the link" >&2

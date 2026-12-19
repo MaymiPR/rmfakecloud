@@ -1,5 +1,5 @@
-//! The integrations' tablet clients, which a linked tablet installs from the Obsidian and Paprika pages: rMObsidian's
-//! menu entry and rMPaprika's app (with its sidebar entry when the release has one). Their files are fetched from the
+//! The integrations' tablet clients, which a linked tablet installs from the Obsidian and Paprika pages: rmObsidian's
+//! menu entry and rmPaprika's app (with its sidebar entry when the release has one). Their files are fetched from the
 //! owner's own repositories at the pins below when they are needed, checked against their sha256, and never kept in
 //! this repository or the image. Each pin is the one ui/src/ui/clientFiles.js offers for the manual setup
 //! (scripts/check_client_pins.sh checks that they agree).
@@ -8,11 +8,11 @@ use super::proxy::sha256;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// rMObsidian's menu entry for the software 3.29: its file, the commit it is fetched at, and its sha256.
+/// rmObsidian's menu entry for the software 3.29: its file, the commit it is fetched at, and its sha256.
 pub const RMOBSIDIAN_FILE: &str = "rmobsidian-3.29.qmd";
 pub const RMOBSIDIAN_REF: &str = "25641b3d4245e612fd40eea2d378e8ae947efcc90e26c1aef598de460441bede";
 pub const RMOBSIDIAN_SHA256: &str = "9b377eab6e900cc59e131988397dd0858e0bb3088394e82642f8df0bf6a31733";
-/// rMPaprika's app for AppLoad: the release's zip and its sha256, and the files taken from it with theirs.
+/// rmPaprika's app for AppLoad: the release's zip and its sha256, and the files taken from it with theirs.
 pub const RMPAPRIKA_ZIP_SHA256: &str = "30ecb6891f57f7bb93898087f663d4bebb8237639a01b1de2939173903101f3d";
 pub const RMPAPRIKA_APP: &[(&str, &str)] = &[
     ("manifest.json", "72b25e7492d8e3a6003b2db9e1c74b14571a2bdde526fb1c331e144c1e61dcc1"),
@@ -25,13 +25,13 @@ pub const RMPAPRIKA_DIR: &str = "/home/root/.config/rmpaprika";
 pub const APPLOAD_DIR: &str = "/home/root/xovi/exthome/appload/rmpaprika";
 pub const SIDEBAR_QML: &str = "/home/root/.local/share/rmpaprika/rmpaprika.qml";
 
-/// The icons of rMObsidian's archive entry before the Home cloud patch took it over: removed from the tablet when the
+/// The icons of rmObsidian's archive entry before the Home cloud patch took it over: removed from the tablet when the
 /// menu entry is installed.
 pub const OLD_ICONS: &[&str] = &["archive-cloud.svg", "archive-server.svg"];
 
 const LARGEST: usize = 4 << 20;
 
-/// A file of rMPaprika's app: its name, its bytes and its pinned sha256.
+/// A file of rmPaprika's app: its name, its bytes and its pinned sha256.
 pub type AppFile = (&'static str, Vec<u8>, &'static str);
 
 /// Downloads fetched before, by address: each is fetched once.
@@ -61,32 +61,31 @@ async fn fetch(what: &str, url: String, sum: &str) -> Result<Vec<u8>, String> {
 }
 
 fn rmobsidian_url() -> String {
-    format!("https://raw.githubusercontent.com/MaymiPR/rMObsidian/{RMOBSIDIAN_REF}/remarkable/{RMOBSIDIAN_FILE}")
+    format!("https://raw.githubusercontent.com/MaymiPR/rmObsidian/{RMOBSIDIAN_REF}/remarkable/{RMOBSIDIAN_FILE}")
 }
 
 fn rmpaprika_url() -> String {
-    let v = crate::tablet::RMPAPRIKA_VERSION;
-    format!("https://github.com/MaymiPR/rMPaprika/releases/download/{v}/rmpaprika-{v}-remarkable.zip")
+    crate::tablet::rmpaprika_asset(crate::tablet::RMPAPRIKA_TAG, crate::tablet::RMPAPRIKA_VERSION, "remarkable")
 }
 
-/// rMObsidian's menu entry at its pin.
+/// rmObsidian's menu entry at its pin.
 pub async fn rmobsidian() -> Result<Vec<u8>, String> {
-    fetch("rMObsidian's menu entry", rmobsidian_url(), RMOBSIDIAN_SHA256).await
+    fetch("rmObsidian's menu entry", rmobsidian_url(), RMOBSIDIAN_SHA256).await
 }
 
-/// rMPaprika's app at its release: each file of the app with its sha256.
+/// rmPaprika's app at its release: each file of the app with its sha256.
 pub async fn rmpaprika_app() -> Result<Vec<AppFile>, String> {
     #[cfg(test)]
     if let Some(app) = APP_STAND_IN.lock().unwrap().clone() {
         return Ok(app);
     }
-    let zip = fetch("rMPaprika's app", rmpaprika_url(), RMPAPRIKA_ZIP_SHA256).await?;
+    let zip = fetch("rmPaprika's app", rmpaprika_url(), RMPAPRIKA_ZIP_SHA256).await?;
     app_files(&zip)
 }
 
 fn app_files(zip: &[u8]) -> Result<Vec<AppFile>, String> {
     use std::io::Read;
-    let bad = |e: String| format!("rMPaprika's app could not be read: {e}");
+    let bad = |e: String| format!("rmPaprika's app could not be read: {e}");
     let mut zr = zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| bad(e.to_string()))?;
     let mut files = Vec::new();
     for (name, sum) in RMPAPRIKA_APP {
@@ -101,8 +100,8 @@ fn app_files(zip: &[u8]) -> Result<Vec<AppFile>, String> {
     Ok(files)
 }
 
-/// What is installed on the tablet, from the sums the dispatcher's `clients` says: rMObsidian's menu entry and
-/// rMPaprika's app, each as the version this server pins, "another version", or empty when it is not there.
+/// What is installed on the tablet, from the sums the dispatcher's `clients` says: rmObsidian's menu entry and
+/// rmPaprika's app, each as the version this server pins, "another version", or empty when it is not there.
 pub fn installed(said: &str) -> Option<(String, String)> {
     let mut sums = said.trim().strip_prefix("homecloud-link clients")?.split_whitespace();
     let (menu, app, sidebar) = (sums.next()?, sums.next()?, sums.next()?);

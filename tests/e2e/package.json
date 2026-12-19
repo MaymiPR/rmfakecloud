@@ -1,0 +1,9 @@
+{
+  "name": "rmfakecloud-e2e",
+  "license": "AGPL-3.0",
+  "private": true,
+  "description": "The MQTT client library mqtt.cjs checks the server's broker with",
+  "dependencies": {
+    "mqtt": "5.15.1"
+  }
+}

@@ -88,9 +88,15 @@ pub struct Storage {
     pub mirror: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
     /// One lock per user guards the root generation check-and-set.
     root_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One lock per user guards a profile's read, change and write, so two changes at once (an unpair and a password
+    /// change) both stay.
+    profile_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Former user names and the account each one belongs to now (`users/.renamed.json`). Tokens are
     /// signed with the name an account had at the time, so paired tablets keep working after a rename.
     renamed: std::sync::RwLock<HashMap<String, String>>,
+    /// Names of removed accounts (`users/.deleted.json`): never given to a new account, so a tablet paired with the
+    /// removed one does not sync into it.
+    deleted: std::sync::RwLock<std::collections::BTreeSet<String>>,
     /// One lock per user guards the refresh of the `.tree` cache, and holds the tree as it was last read or written,
     /// with the size and modification time the file had then.
     tree_locks: Mutex<HashMap<String, Arc<Mutex<KeptTree>>>>,
@@ -98,9 +104,84 @@ pub struct Storage {
     libraries: Mutex<HashMap<String, Arc<Mutex<rmapi::sync::Tree>>>>,
     /// Each user's blob crcs, read from `.crc32c` when first needed (see `crc`).
     crcs: Mutex<HashMap<String, crc::Crcs>>,
+    /// The free space tests pretend the data disk has.
+    #[cfg(test)]
+    pub fake_free: Mutex<Option<u64>>,
+    /// The upload cap tests set.
+    #[cfg(test)]
+    pub fake_cap: Mutex<Option<u64>>,
+}
+
+/// An upload that can not be taken: over the size cap, or the data disk is down to its floor.
+#[derive(Debug, PartialEq)]
+pub enum NoRoom {
+    TooLarge(u64),
+    /// below the floor, in bytes
+    DiskFull(u64),
+}
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoRoom::TooLarge(cap) => write!(f, "the upload is larger than {} MB, the most this server takes", cap >> 20),
+            NoRoom::DiskFull(floor) => write!(f, "the server's disk has less than {} MB free", floor >> 20),
+        }
+    }
+}
+impl std::error::Error for NoRoom {}
+
+/// The free space uploads leave on the data disk: `RM_DISK_FLOOR_MB`, 1024 by default.
+pub fn disk_floor() -> u64 {
+    std::env::var("RM_DISK_FLOOR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1024) << 20
+}
+
+/// The largest single upload: `RM_MAX_UPLOAD_MB`, 4096 by default (far above any document a reMarkable holds).
+pub fn max_upload() -> u64 {
+    std::env::var("RM_MAX_UPLOAD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0).unwrap_or(4096) << 20
+}
+
+/// Free bytes on the disk of `dir`; as much as can be when it can not be read.
+pub(crate) fn free_bytes(dir: &Path) -> u64 {
+    unlimited_unless_read(fs4::available_space(dir))
+}
+
+/// A free space that could not be read counts as unlimited: a failed reading never refuses an upload.
+fn unlimited_unless_read(free: std::io::Result<u64>) -> u64 {
+    free.unwrap_or(u64::MAX)
+}
+
+/// How often, in bytes received, an upload looks at the free space again.
+const ROOM_CHECK_EVERY: u64 = 32 << 20;
+
+/// Counts an upload as it arrives: refuses it past the size cap, and when the data disk goes below its floor.
+pub struct Upload<'a> {
+    st: &'a Storage,
+    cap: u64,
+    floor: u64,
+    pub received: u64,
+    next_check: u64,
+}
+
+impl Upload<'_> {
+    /// Takes `n` more bytes.
+    pub fn take(&mut self, n: u64) -> std::result::Result<(), NoRoom> {
+        self.received += n;
+        if self.received > self.cap {
+            return Err(NoRoom::TooLarge(self.cap));
+        }
+        if self.received >= self.next_check {
+            self.next_check = self.received + ROOM_CHECK_EVERY;
+            if self.st.free_space() < self.floor {
+                tracing::warn!("an upload was stopped: {}", NoRoom::DiskFull(self.floor));
+                return Err(NoRoom::DiskFull(self.floor));
+            }
+        }
+        Ok(())
+    }
 }
 
 const RENAMED_FILE: &str = ".renamed.json";
+const DELETED_FILE: &str = ".deleted.json";
 
 /// A file's size and modification time: while both are unchanged, a copy read from it is still the file.
 pub(crate) type FileStamp = (u64, std::time::SystemTime);
@@ -193,13 +274,52 @@ fn mkdir_private(p: &Path) -> Result<()> {
 
 impl Storage {
     pub fn new(cfg: Arc<Config>) -> Result<Storage> {
-        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), renamed: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default() };
+        let s = Storage { cfg, mirror: Default::default(), root_locks: Mutex::new(HashMap::new()), profile_locks: Default::default(), renamed: Default::default(), deleted: Default::default(), tree_locks: Default::default(), libraries: Default::default(), crcs: Default::default(),
+            #[cfg(test)]
+            fake_free: Default::default(),
+            #[cfg(test)]
+            fake_cap: Default::default(),
+        };
         let users = s.cfg.data_dir.join(USER_DIR);
         mkdir_private(&users).with_context(|| format!("cannot create the user path {}", users.display()))?;
         if let Ok(data) = std::fs::read(users.join(RENAMED_FILE)) {
             *s.renamed.write().unwrap() = serde_json::from_slice(&data).context("users/.renamed.json is damaged")?;
         }
+        if let Ok(data) = std::fs::read(users.join(DELETED_FILE)) {
+            *s.deleted.write().unwrap() = serde_json::from_slice(&data).context("users/.deleted.json is damaged")?;
+        }
         Ok(s)
+    }
+
+    /// Free bytes on the data disk; as much as can be when it can not be read (an unsupported filesystem), so that
+    /// uploads are never refused for a reading that failed.
+    pub fn free_space(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(v) = *self.fake_free.lock().unwrap() {
+            return v;
+        }
+        free_bytes(&self.cfg.data_dir)
+    }
+
+    /// Starts counting an upload: refused at once when the disk is already below its floor.
+    pub fn upload(&self) -> std::result::Result<Upload<'_>, NoRoom> {
+        #[allow(unused_mut)]
+        let mut cap = max_upload();
+        #[cfg(test)]
+        if let Some(c) = *self.fake_cap.lock().unwrap() {
+            cap = c;
+        }
+        self.upload_up_to(cap)
+    }
+
+    /// Starts counting an upload with a cap of its own instead of the largest upload.
+    pub fn upload_up_to(&self, cap: u64) -> std::result::Result<Upload<'_>, NoRoom> {
+        let floor = disk_floor();
+        if self.free_space() < floor {
+            tracing::warn!("an upload was refused: {}", NoRoom::DiskFull(floor));
+            return Err(NoRoom::DiskFull(floor));
+        }
+        Ok(Upload { st: self, cap, floor, received: 0, next_check: ROOM_CHECK_EVERY })
     }
 
     /// The account a user name from a token stands for today.
@@ -221,13 +341,13 @@ impl Storage {
         uid.to_string()
     }
 
-    fn user_exists(&self, uid: &str) -> bool {
+    pub(crate) fn user_exists(&self, uid: &str) -> bool {
         self.path_from_user(uid, PROFILE_NAME).map(|p| p.is_file()).unwrap_or(false)
     }
 
     /// True for a name an account used to have: it stays reserved, or old tokens would open the wrong account.
     pub fn is_former_name(&self, uid: &str) -> bool {
-        self.renamed.read().unwrap().keys().any(|k| k.eq_ignore_ascii_case(uid))
+        self.renamed.read().unwrap().keys().any(|k| k.eq_ignore_ascii_case(uid)) || self.deleted.read().unwrap().iter().any(|k| k.eq_ignore_ascii_case(uid))
     }
 
     /// Tells the S3 mirror (when there is one) that a file was written.
@@ -301,7 +421,7 @@ impl Storage {
             bail!("empty id");
         }
         if self.is_former_name(&u.id) {
-            bail!("the name {} belonged to an account that was renamed and can not be used again", u.id);
+            bail!("the name {} belonged to an account that was renamed or removed and can not be used again", u.id);
         }
         mkdir_private(&self.blob_dir(&u.id)?)?;
         let p = self.path_from_user(&u.id, PROFILE_NAME)?;
@@ -312,7 +432,45 @@ impl Storage {
         Ok(())
     }
 
+    /// The lock of an account's profile, keyed on the account's current name in lower case: a former name, or the
+    /// name in other letters (one folder on a file system that ignores case), finds the same lock.
+    fn profile_lock(&self, uid: &str) -> Arc<Mutex<()>> {
+        let key = self.current_uid(uid).to_lowercase();
+        self.profile_locks.lock().unwrap().entry(key).or_default().clone()
+    }
+
     pub fn update_user(&self, u: &User) -> Result<()> {
+        if u.id.is_empty() {
+            bail!("empty id");
+        }
+        let lock = self.profile_lock(&u.id);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_user(u)
+    }
+
+    /// Reads the account's profile, changes it with `change` and writes it, while no other change of that profile
+    /// runs: what another change wrote meanwhile is kept. Nothing is written when `change` fails. Every change of a
+    /// profile goes through here (or [`Storage::modify_user_or`]); `update_user` is for a profile made new.
+    pub fn modify_user<T>(&self, uid: &str, change: impl FnOnce(&mut User) -> Result<T>) -> Result<T> {
+        self.modify_user_or(uid, change)?
+    }
+
+    /// As [`Storage::modify_user`], for a change that may refuse with its own error `E`: then nothing is written and
+    /// the refusal comes back inside. The outer error is a profile that could not be read or written.
+    pub fn modify_user_or<T, E>(&self, uid: &str, change: impl FnOnce(&mut User) -> std::result::Result<T, E>) -> Result<std::result::Result<T, E>> {
+        let lock = self.profile_lock(uid);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut user = self.get_user(uid)?;
+        match change(&mut user) {
+            Ok(out) => {
+                self.write_user(&user)?;
+                Ok(Ok(out))
+            }
+            Err(refused) => Ok(Err(refused)),
+        }
+    }
+
+    fn write_user(&self, u: &User) -> Result<()> {
         if u.id.is_empty() {
             bail!("empty id");
         }
@@ -330,6 +488,12 @@ impl Storage {
         if new.is_empty() || new.len() > 64 || new.starts_with('.') || sanitize_uid(new) != new {
             bail!("that user name can not be used");
         }
+        // the profile is changed under the locks of both names (one lock for a change of letter case only), taken in
+        // one order so two renames can not wait on each other
+        let (a, b) = (self.profile_lock(old), self.profile_lock(new));
+        let (first, second) = if Arc::ptr_eq(&a, &b) { (a, None) } else if self.current_uid(old).to_lowercase() < new.to_lowercase() { (a, Some(b)) } else { (b, Some(a)) };
+        let _held = first.lock().unwrap_or_else(|e| e.into_inner());
+        let _held_too = second.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
         let mut user = self.get_user(old)?;
         let old = user.id.clone();
         let (from, to) = (self.user_path(&old)?, self.user_path(new)?);
@@ -339,13 +503,13 @@ impl Storage {
         }
         // going back to a name the same account had before is fine, taking somebody else's old name is not
         let mut names = self.renamed.read().unwrap().clone();
-        if names.iter().any(|(k, v)| k.eq_ignore_ascii_case(new) && *v != old) {
+        if names.iter().any(|(k, v)| k.eq_ignore_ascii_case(new) && *v != old) || self.deleted.read().unwrap().iter().any(|k| k.eq_ignore_ascii_case(new)) {
             bail!("the name {new} belonged to another account and can not be used again");
         }
         std::fs::rename(&from, &to)?;
         user.id = new.to_string();
         user.updated_at = chrono::Utc::now().fixed_offset();
-        if let Err(e) = self.update_user(&user) {
+        if let Err(e) = self.write_user(&user) {
             // do not leave a folder whose profile names somebody else
             let _ = std::fs::rename(&to, &from);
             return Err(e);
@@ -365,6 +529,14 @@ impl Storage {
             bail!("empty id");
         }
         let p = self.user_path(uid)?;
+        // the name is kept first: a removal that stops halfway still leaves it reserved
+        let mut names = self.deleted.read().unwrap().clone();
+        if names.insert(sanitize_uid(uid)) {
+            let file = self.cfg.data_dir.join(USER_DIR).join(DELETED_FILE);
+            write_atomic(&file, &serde_json::to_vec_pretty(&names)?)?;
+            self.mirrored(&file);
+            *self.deleted.write().unwrap() = names;
+        }
         if p.exists() {
             std::fs::remove_dir_all(p)?;
         }
@@ -533,8 +705,66 @@ pub(crate) mod testutil {
 
 #[cfg(test)]
 mod tests {
+    /// One profile has one lock, however its name is written: in other letters (one folder where the file system
+    /// ignores case) or by a former name after a rename; a change made meanwhile stays through the rename.
+    #[test]
+    fn a_profile_has_one_lock_by_any_of_its_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let st = super::Storage::new(std::sync::Arc::new(cfg)).unwrap();
+        st.update_user(&crate::user::User::new("alice", "CHANGE_ME").unwrap()).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.profile_lock("alice"), &st.profile_lock("ALICE")));
+        assert!(!std::sync::Arc::ptr_eq(&st.profile_lock("alice"), &st.profile_lock("bob")));
+        st.modify_user("alice", |u| {
+            u.revoke_device("tablet1");
+            Ok(())
+        })
+        .unwrap();
+        st.rename_user("alice", "alicia").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.profile_lock("alice"), &st.profile_lock("Alicia")), "the former name finds the new name's lock");
+        let u = st.get_user("alicia").unwrap();
+        assert!(u.revoked_devices.contains_key("tablet1"), "the unpair stays through the rename");
+        // a rename back takes the two locks in the same order, and is not held up by them
+        st.rename_user("alicia", "alice").unwrap();
+        assert!(st.get_user("alice").unwrap().revoked_devices.contains_key("tablet1"));
+    }
+
+    /// Every change of a stored profile reads it, changes it and writes it under its lock: outside the tests only the
+    /// command line, a process of its own that makes or replaces an account, writes a profile with `update_user`.
+    #[test]
+    fn every_profile_change_takes_the_lock() {
+        let mut found = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") && !name.ends_with("_test.rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                    let code = code.split("#[cfg(test)]\nmod ").next().unwrap();
+                    for (n, line) in code.lines().enumerate() {
+                        if line.contains(".update_user(") {
+                            found.push(format!("{}:{}", p.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.len() == 1 && found[0].replace('\\', "/").trim_start_matches('/').starts_with("src/cli.rs:"), "a profile written without its lock: {found:?}");
+    }
     use super::testutil::storage;
     use super::*;
+
+    /// A free space that can not be read (an unsupported filesystem) refuses no upload.
+    #[test]
+    fn an_unreadable_free_space_refuses_nothing() {
+        assert_eq!(unlimited_unless_read(Err(std::io::Error::other("not supported"))), u64::MAX);
+        assert!(free_bytes(&std::env::temp_dir()) < u64::MAX);
+    }
 
     #[test]
     fn users_crud() {

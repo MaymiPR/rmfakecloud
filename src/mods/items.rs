@@ -30,6 +30,11 @@ pub struct Item {
     pub needs: &'static [&'static str],
     /// it is loaded by xovi with the interface: the first one installed offers triple-tap
     pub is_mod: bool,
+    /// its link action stops and starts the tablet's app (the link's `restarts_interface`)
+    pub restarts: bool,
+    /// what the owner should know before it goes on, said in the dialog
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 /// Item names start with this, so none is taken for one of Vellum's packages (Vellum has its own tripletap).
@@ -39,13 +44,15 @@ pub const TRIPLETAP: &str = "homecloud-tripletap";
 pub const ITEMS: &[Item] = &[
     Item {
         name: "homecloud-pages",
-        title: "Home cloud page and pairing",
+        title: "Home cloud patches",
         why: "The Home cloud page in the tablet's settings, and pairing without typing the code.",
         piece: "patches",
         install: "install-patches",
         remove: None,
         needs: &["xovi", "qt-resource-rebuilder"],
         is_mod: true,
+        restarts: true,
+        note: None,
     },
     Item {
         name: TRIPLETAP,
@@ -56,6 +63,8 @@ pub const ITEMS: &[Item] = &[
         remove: None,
         needs: &["xovi"],
         is_mod: false,
+        restarts: true,
+        note: None,
     },
     Item {
         name: "homecloud-obsidian",
@@ -66,16 +75,20 @@ pub const ITEMS: &[Item] = &[
         remove: None,
         needs: &["xovi", "qt-resource-rebuilder"],
         is_mod: true,
+        restarts: true,
+        note: None,
     },
     Item {
         name: "homecloud-paprika",
-        title: "rMPaprika",
+        title: "rmPaprika app",
         why: "Recipes, pantry and groceries from Paprika on the tablet. Needs the Paprika integration.",
         piece: "paprika",
         install: "install-paprika",
         remove: None,
         needs: &["xovi", "qt-resource-rebuilder", "appload"],
         is_mod: true,
+        restarts: true,
+        note: None,
     },
     Item {
         name: "homecloud-converter",
@@ -86,6 +99,20 @@ pub const ITEMS: &[Item] = &[
         remove: Some("remove-converter"),
         needs: &["xovi", "qt-resource-rebuilder"],
         is_mod: true,
+        restarts: false,
+        note: None,
+    },
+    Item {
+        name: "homecloud-keepawake",
+        title: "Keep awake",
+        why: "Keeps the tablet from locking and sleeping, for a while or until it is turned off.",
+        piece: "keepawake",
+        install: "install-keepawake",
+        remove: Some("remove-keepawake"),
+        needs: &[],
+        is_mod: false,
+        restarts: false,
+        note: Some("The tablet stays unlocked and uses battery while this is on."),
     },
 ];
 
@@ -127,6 +154,8 @@ pub fn rows(pieces: &BTreeMap<&'static str, crate::link::pieces::Piece>) -> Vec<
                 "chosen": false,
                 "kept": false,
                 "removable": it.remove.is_some(),
+                // a software update took its system files: its Repair, on the Tools tab, puts them back
+                "repair": p.is_some_and(|p| p.repair),
                 "license": "",
                 "url": "",
                 "size": 0,

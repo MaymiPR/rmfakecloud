@@ -87,23 +87,25 @@ certificate authority, and no device on that network can reach reMarkable's clou
 
 ## Pairing
 
-1. In the web ui, open **Devices**, **Other ways to connect**, **Pair with a code**. It shows a one-time code of
+1. In the web ui, open **Settings**, **Devices and apps**, **Other ways to connect**, **Pair with a code**. It shows a one-time code of
    eight letters, made when the row opens.
 2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
    to pair or connect, and type the code.
 
-**Check:** **Devices** lists the reMarkable, and the reMarkable's sync status shows no error.
+**Check:** **Devices and apps** lists the reMarkable, and the reMarkable's sync status shows no error.
 
 ### From a terminal, with "Set up from a computer"
 
-On a reMarkable with SSH and rmfakecloud-proxy installed, **Devices**, **Other ways to connect**, **Set up from a
+On a reMarkable with SSH and rmfakecloud-proxy installed, **Settings**, **Devices and apps**, **Other ways to connect**, **Set up from a
 computer** downloads
 `homecloud-setup.sh` from this server ([`tablet/setup.sh`](../../tablet/setup.sh) with the reMarkable patches
 added) and shows two commands for a computer: they copy it to `/home/root/` on the reMarkable and run it there with
-the pairing code. The script prints each change and makes it only after `y`:
+the pairing code. The second command first checks the copy against the script's sha256, which the page shows, with
+[`sha256sum -c`](https://www.gnu.org/software/coreutils/manual/html_node/sha2-utilities.html), and runs it only when
+it matches. The script prints each change and makes it only after `y`:
 
 1. the Home cloud panel and pairing patches into xovi's `qt-resource-rebuilder` folder, when xovi is there, and,
-   when the server has it, rMPaprika's sidebar entry (see [Paprika](../usage/paprika.md#the-sidebar-entry));
+   when the server has it, rmPaprika's sidebar entry (see [Paprika](../usage/paprika.md#the-sidebar-entry));
 2. the cloud proxy's step, `/home/root/rmfakecloud/install.sh install <address>`, which writes the hosts entries, the
    certificate authority and the proxy's service, then, where Vellum is installed, `/home/root/.vellum/bin/mount-restore`,
    which makes the system partition read-only again after the installer; the address is the one it asks for, or
@@ -120,7 +122,7 @@ It never touches the bootloader, the partitions, the update mechanism or the fir
 step 2 only, `sh /home/root/homecloud-setup.sh --repair`: a software update replaces the hosts file and the
 certificate store, and keeps `/home`.
 
-Two options run it without questions, for the cloud only (never rMPaprika's sidebar entry):
+Two options run it without questions, for the cloud only (never rmPaprika's sidebar entry):
 
 - `--plan` prints each change it would make and makes none;
 - `--yes` makes the changes under `/home/root` (the patches and the pairing code) without asking, and leaves the

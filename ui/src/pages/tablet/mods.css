@@ -1,0 +1,63 @@
+/* The Mods tab's own pieces (docs/design/screens-tablet.js, Mods): the mod row and the tab's tools. The list beside its
+   preview, the selection bar, the plan and the facts are the kit's. Tokens only. */
+
+.mods-page .mods-gap { margin-bottom: var(--s-3); }
+.mods-page .k-notice { margin-bottom: var(--s-3); }
+
+/* search, the order and Settings; then the views; then what narrows the list: kind, developer, fit, kept up */
+.mods-tools { display: flex; gap: var(--s-3); align-items: center; flex-wrap: wrap; margin-bottom: var(--s-3); }
+.mods-find { flex: 1; min-width: 180px; }
+.mods-find input { width: 100%; }
+.mods-fit { display: flex; align-items: center; gap: var(--s-2); color: var(--c-faint); font-size: var(--fs-sm); }
+
+/* one mod, the kit's Row: chosen and open are marked; the line stays one line where there is room */
+.mods-row.sel { background: var(--c-accent-soft); }
+.mods-row.open { box-shadow: inset 3px 0 0 var(--c-accent); }
+.mods-row .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mods-nobox { display: inline-block; width: 18px; }
+.mods-name { border: 0; background: none; padding: 0; font: inherit; font-weight: var(--fw-strong); color: inherit; cursor: pointer; text-align: left; }
+.mods-name:hover { color: var(--c-accent); }
+@media (max-width: 480px) {
+  .mods-row { flex-wrap: wrap; }
+  .mods-row .s { white-space: normal; }
+}
+
+/* the preview */
+.mods-pv h2 { margin: 0; font-size: var(--fs-lg); }
+.mods-pv-head { display: flex; gap: var(--s-3); align-items: flex-start; }
+.mods-pv-head .mods-body { flex: 1; min-width: 0; }
+.mods-pv-acts { display: flex; gap: var(--s-2); flex-wrap: wrap; margin: var(--s-3) 0; }
+.mods-link { border: 0; background: none; padding: 0; font: inherit; color: var(--c-accent); cursor: pointer; }
+.mods-tabs { display: flex; gap: var(--s-1); border-bottom: 1px solid var(--c-line); margin: var(--s-4) 0 var(--s-3); }
+.mods-tabs button { border: 0; background: none; font: inherit; padding: var(--s-2) var(--s-3); color: var(--c-muted); cursor: pointer; border-bottom: 2px solid transparent; }
+.mods-tabs button.on { color: var(--c-text); border-bottom-color: var(--c-accent); }
+.mods-more { display: flex; gap: var(--s-3); flex-wrap: wrap; }
+.mods-offer { display: flex; gap: var(--s-2); align-items: flex-start; margin-top: var(--s-3); }
+
+/* the selection bar follows the theme; a run in it (the kit's progress and steps, or its result) takes its full width */
+.mods-page .k-selbar { background: var(--c-surface); color: var(--c-text); border: 1px solid var(--c-line); margin-top: var(--s-4); }
+.mods-page .k-selbar .btn.quiet { color: var(--c-text); }
+.mods-page .k-selbar > .k-progress, .mods-page .k-selbar > .k-result { flex: 1 1 100%; min-width: 0; padding: var(--s-2) 0 0; background: none; }
+.mods-page .k-selbar .k-result .main { min-width: 0; }
+/* room between Update all, Update everything and the list */
+.mods-page .update-everything { margin-bottom: var(--s-4); }
+.mods-page .mods-list { margin-top: var(--s-2); }
+
+/* a mod's page: its pictures in a row that scrolls, and its versions */
+.mods-pics { display: flex; gap: var(--s-2); overflow-x: auto; margin: var(--s-3) 0; padding-bottom: var(--s-1); }
+.mods-pics a { flex: none; }
+.mods-pics img { display: block; height: 180px; max-width: 280px; object-fit: contain; border: 1px solid var(--c-line); border-radius: var(--r-md); background: var(--c-raised); }
+.mods-versions { list-style: none; padding: 0; margin: 0; font-size: var(--fs-sm); border: 1px solid var(--c-line); border-radius: var(--r-md); }
+.mods-versions li { display: grid; grid-template-columns: minmax(80px, auto) 1fr; gap: 2px var(--s-3); padding: 8px var(--s-3); }
+.mods-versions li + li { border-top: 1px solid var(--c-line); }
+.mods-versions li > :nth-child(n + 3) { grid-column: 2; }
+.mods-pv { overflow-wrap: anywhere; }
+.mods-pv .k-facts { grid-template-columns: minmax(90px, auto) minmax(0, 1fr); }
+.mods-readme img { max-width: 100%; height: auto; }
+.mods-readme pre { overflow-x: auto; }
+
+/* beside a half-screen window or narrower, a mod's page is a page of its own over the list, not a short sheet */
+@media (max-width: 1100px) {
+  .mods-page .k-pane { top: 0; max-height: none; height: 100dvh; border-radius: 0; padding: var(--s-4) max(var(--s-4), calc((100% - 760px) / 2)); }
+  .mods-page .k-pane-close { position: sticky; top: 0; z-index: 1; background: var(--c-surface); }
+}

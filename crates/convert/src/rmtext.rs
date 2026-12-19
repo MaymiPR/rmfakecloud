@@ -9,7 +9,7 @@
 //! with the reMarkable's.
 //!
 //! The block format follows rmscene (github.com/ricklupton/rmscene); the extra values that software 3.29 stores
-//! with list and heading styles were measured on a Paper Pro Move (rMObsidian).
+//! with list and heading styles were measured on a Paper Pro Move (rmObsidian).
 
 use super::difflib::{self, Tag};
 use super::mdline::{self, char_code, code_char};
@@ -683,7 +683,7 @@ impl Text {
         Some((code, parse_fields(&extra), extra))
     }
 
-    /// The text as Markdown, the way rMObsidian writes page notes.
+    /// The text as Markdown, the way rmObsidian writes page notes.
     pub fn markdown(&self) -> String {
         let mut lines = Vec::new();
         let mut counters: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
@@ -1343,7 +1343,7 @@ mod tests {
 
     #[test]
     fn markdown_as_rmobsidian_reads_it() {
-        // as rMObsidian's own text_to_markdown reads these pages
+        // as rmObsidian's own text_to_markdown reads these pages
         let want = [
             ("Bold_Heading_Bullet_Normal", "### A\n# new line\n- B is a letter of the alphabet\nC"),
             ("Normal_AB", "AB"),
@@ -1367,7 +1367,7 @@ mod tests {
         }
     }
 
-    /// Prints each page of a chain of edits as hex, for tests/livesync's comparison with rMObsidian's Python code:
+    /// Prints each page of a chain of edits as hex, for tests/livesync's comparison with rmObsidian's Python code:
     /// RM_XC_CHAIN=<json list of Markdown texts> RM_XC_AUTHOR=<uuid>, from a blank page or the page RM_XC_START.
     #[test]
     #[ignore]

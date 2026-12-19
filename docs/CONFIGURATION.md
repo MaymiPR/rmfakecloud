@@ -11,26 +11,31 @@ or no is on with `1` or `true`.
 | `JWT_SECRET_KEY` | a key made once and kept in `DATADIR/jwt.key` | Signs every login and every paired device. At least 32 bytes: the server does not start with a shorter one or with `CHANGE_ME`. Make one with `openssl rand -base64 48`. Unset, the server makes a random key at its first start and keeps it in `jwt.key` in the data folder (mode 0600), so keep that file with the data folder. A new key signs everybody out and every reMarkable has to be paired again |
 | `STORAGE_URL` | `https://local.appspot.com` | The address the reMarkable reaches the server at, as the reMarkable sees it: your HTTPS address. Software 3.15 and later accept only `https://` without a port |
 | `PORT` | `3000` | The port the server listens on |
-| `LISTEN_ADDRESS` | `0.0.0.0` | The address the server listens on, for HTTP and MQTT: every IPv4 interface by default, `127.0.0.1` for this machine only, `::` for every IPv6 interface |
+| `LISTEN_ADDRESS` | `0.0.0.0` | The address the server listens on: every IPv4 interface by default, `127.0.0.1` for this machine only, `::` for every IPv6 interface. MQTT listens there too when `TLS_CERT` and `TLS_KEY` are set ([Screen sharing](#screen-sharing)) |
 | `DATADIR` | `data` in the working folder; `/data` in the image | Where accounts, documents and history are kept |
 | `LOGLEVEL` | `info` | `debug` logs every request, `warn` and `error` log less. What the Obsidian integration changes, and for which request, is logged with `warn` too ([the log](usage/obsidian.md#the-log)); `error` leaves it out |
 | `LOGFORMAT` | text | `json` writes one JSON object per line |
 | `RM_LOGFILE` | | Also writes the log to this file |
+| `RM_MAX_CONNECTIONS` | `1024` | Connections open at once; one more is closed at once. This machine (loopback) keeps 8 of them for itself, so the image's health check and a browser here always get in. A request's headers have 30 seconds to arrive over HTTP/1; an HTTP/2 connection is pinged every 60 seconds and closed when no answer comes within 20, and takes 32 requests at once with at most 64 KB of headers each; more wait at the client. A connection with no request open for 5 minutes is closed, also when it answers pings; a websocket counts as an open request. A request body that sends nothing for 60 seconds is ended, and a connection whose client takes nothing of its answer for 60 seconds is closed; data that keeps moving, however slowly, has no time limit; a reverse proxy in front can set one, as nginx does with [`client_body_timeout`](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout) |
+| `RM_MAX_CONNECTIONS_PER_ADDRESS` | `64` | Connections open at once from one address, and requests open at once on all of them together (one more is answered 429), except this machine and a trusted proxy (`RM_TRUSTED_PROXIES`). An IPv6 address counts by its /64. MQTT has the same cap on its own connections. Behind a trusted proxy, the requests open at once from one client, by its forwarded address; one more is answered 429 |
 | `RM_HTTPS_COOKIE` | off | Sends the sign-in cookie over HTTPS only. Turn it on behind an HTTPS reverse proxy; the server warns at start while it is off |
 | `RM_TRUST_PROXY` | off | Takes the client's address from `X-Forwarded-For` (or `X-Real-IP`) when the connection comes from a trusted proxy: the rightmost address that is not itself a trusted proxy. Turn it on only behind a reverse proxy |
-| `RM_TRUSTED_PROXIES` | this machine (`127.0.0.1`, `::1`) | The proxies' addresses or networks, separated by commas: `192.0.2.7, 198.51.100.0/24`. A proxy that reaches the server in a container comes from the network's gateway, which the log names at the first forwarded request and [`docker network inspect`](https://docs.docker.com/reference/cli/docker/network/inspect/) shows. A connection from anywhere else is taken at its own address, whatever it sends |
+| `RM_HOME_NETWORKS` | not set | The home networks a tablet may be linked on with its root password, separated by commas: `192.168.1.0/24`. Private networks only. When set, the password goes only to a tablet address in one of them; when not set, to one on a network the server reaches directly. A server in a container sees only the container's networks, so without this setting it cannot tell the home network and takes any private address; `deploy/env.example` sets it, as `192.168.1.0/24`, to change to yours ([tablet-link.md](remarkable/tablet-link.md#with-the-root-password)) |
+| `RM_TRUSTED_PROXIES` | this machine (`127.0.0.1`, `::1`) | The proxies' addresses or networks, separated by commas: `192.0.2.7, 198.51.100.0/24`. A proxy in another container on the same network comes from that container's own address, and a proxy on the host from the network's gateway; the log names the address at the first sign-in through the proxy, and [`docker network inspect`](https://docs.docker.com/reference/cli/docker/network/inspect/) shows both. A connection from anywhere else is taken at its own address, whatever it sends |
 | `TLS_CERT`, `TLS_KEY` | | A certificate and its key: the server then speaks HTTPS itself. Set both or neither |
 | `HASH_SCHEMA_VERSION` | `3` | The hash tree format of sync 1.5: `3` or `4` |
 | `RM_SHARING` | administrators | Who may **Share a copy** with another account: administrators only, or every account with `all` |
 | `RM_OUTBOUND_ALLOW` | | Names or addresses, comma separated, that every account's integrations (WebDAV, FTP, a NAS, a webhook, a calendar) may reach inside this server's own network. Without it, only an administrator's integrations reach loopback, private, link-local and tailnet (100.64.0.0/10) addresses |
-| `OPEN_REGISTRATION` | off | Accepts new accounts at `/ui/api/register`, from the server's own machine only (the connection, and behind a proxy the forwarded client too). The web ui has no page for it; administrators add accounts under **Users and server** |
+| `RM_MAX_UPLOAD_MB` | `4096` | The largest upload, in MB: a document from the web ui (all the files of one upload together) or a file from a reMarkable. A larger one is refused |
+| `RM_DISK_FLOOR_MB` | `1024` | The free space, in MB, uploads leave on the data disk: an upload is refused, or stopped, when less is free |
+| `OPEN_REGISTRATION` | off | Accepts new accounts at `/ui/api/register`, from the server's own machine only (the connection, and behind a proxy the forwarded client too). The web ui has no page for it; administrators add accounts under **Settings**, **Users and server** |
 
 ## Notebooks in the web ui
 
 | Variable | Default | What it does |
 |---|---|---|
 | `RM_PAGE_SIZE` | `1404x1872` | The paper assumed for notebook pages that do not say their size, in the tablet's units: `954x1696` for a Paper Pro Move, `1620x2160` for a Paper Pro. Current software writes the size into each page, so this is rarely needed |
-| `RM_TEMPLATES_DIR` | `templates` in `DATADIR` | The folder of the reMarkable's `.template` files that pages are drawn over. Administrators add them under **Users and server**, **Fonts and templates** ([INSTALL.md](INSTALL.md#page-templates)) |
+| `RM_TEMPLATES_DIR` | `templates` in `DATADIR` | The folder of the reMarkable's `.template` files that pages are drawn over. Administrators add them under **Settings**, **Users and server**, **Fonts and templates** ([INSTALL.md](INSTALL.md#page-templates)) |
 
 [RENDERING.md](RENDERING.md) describes how pages are drawn.
 
@@ -120,13 +125,16 @@ The reMarkable shows its screen in the web ui's **Screen share** page, over WebR
 | Variable | Default | What it does |
 |---|---|---|
 | `ICE_SERVERS` | Google's public STUN server | WebRTC servers as JSON: `[{"urls":["stun:stun.l.google.com:19302"]}]`, or with TURN, `[{"urls":["turn:turn.example.com:3478"],"username":"CHANGE_ME","credential":"CHANGE_ME"}]`. A TURN server is needed when the reMarkable and the browser are on different networks |
-| `MQTT_PORT` | `8883` | The MQTT port, for software before 3.27. It takes 256 connections at once, 16 for one account |
+| `MQTT_PORT` | `8883` | The MQTT port, for software before 3.27. It takes 256 connections at once, `RM_MAX_CONNECTIONS_PER_ADDRESS` from one address and 16 for one account; a TLS handshake has 15 seconds |
+| `MQTT_LISTEN_ADDRESS` | `LISTEN_ADDRESS` with `TLS_CERT` and `TLS_KEY`, else `127.0.0.1` | The address MQTT listens on. Without TLS, MQTT carries the tablet's token readable, so by default it is reachable from this machine only: a proxy here that ends TLS for it. A proxy in another container needs `0.0.0.0` here, and the port must stay off the host's network |
 
 - **Software 3.27 and later** start a session over the normal HTTPS connection. Nothing to set up.
-- **Software before 3.27** uses MQTT, which needs `TLS_CERT` and `TLS_KEY` (without them it is plain TCP, and the
-  tablet's token crosses the network readable), the port in `MQTT_PORT` reachable from the reMarkable (the Compose
-  example does not publish it: add `- "8883:8883"` under `ports` for it), and `vernemq-prod.cloud.remarkable.engineering` pointed at the server. A reverse proxy has to pass
-  it as TCP, not HTTP:
+- **Software before 3.27** uses MQTT, with `vernemq-prod.cloud.remarkable.engineering` pointed at the server. The
+  connection has to be TLS, since it carries the tablet's token: either set `TLS_CERT` and `TLS_KEY`, and MQTT then
+  listens on `LISTEN_ADDRESS` with them, or let a proxy end TLS and pass plain MQTT to the server's `MQTT_PORT`. The
+  Compose example publishes no MQTT port; with `TLS_CERT` and `TLS_KEY` set, add `- "8883:8883"` under `ports` for
+  it, never without them. A reverse proxy has to pass it as TCP, not HTTP; this one passes the tablet's TLS through
+  to a server that has `TLS_CERT` and `TLS_KEY`:
 
   ```nginx
   stream {
@@ -182,6 +190,8 @@ The server's program also manages accounts. In Docker, run it inside the contain
 | `setuser -u NAME -s=false` | Switches the account to the old sync (1.0); `-s` switches it back. New accounts use sync 1.5 |
 | `root history USER` | Lists the account's library roots (sync 1.5), oldest first: generation, time, hash and how many documents, the current one marked, and a root held back (below) with what it would leave |
 | `root rollback USER GENERATION` | Makes that generation's root the account's root again, as a new generation, so every device syncs back to it |
+| `backups` | Lists the tablet backups no account owns, which no page shows: those kept before backups had owners, on a server with more than one account |
+| `backups assign DEVICE USER` | Gives each of the device's backups that no account owns to the account, and prints which |
 | `root allow USER` | Takes the held root: the one a device sent that would have removed nearly every document |
 
 A root a device sends is not taken when it removes every document of five or more, or nine in ten of fifty or more:
@@ -191,7 +201,7 @@ was meant; `root rollback` goes back further. See [usage/diff-sync.md](usage/dif
 `setuser` sets the administrator role every time it runs, as the Go server's did: without `-a` the account is not an
 administrator afterwards.
 
-The same is in the web ui under **Users and server**, and each person changes their own password under **Account**.
+The same is in the web ui under **Settings**, **Users and server**, and each person changes their own password under **Settings**, **Your account**.
 
 ## The data folder
 
@@ -207,6 +217,6 @@ The same is in the web ui under **Users and server**, and each person changes th
 | `rmfakecloud.db` | History, sent emails, shares, device names, the archive list, the text of pages for search. Deleting it loses those lists (the text is read again), never a document |
 | `templates/` | The reMarkable's page templates, copied from it. Only this server reads them |
 | `tablets/<device>/` | The tablet link of a reMarkable: this server's SSH key for it (0600), the pinned host key and the address ([remarkable/tablet-link.md](remarkable/tablet-link.md)) |
-| `fonts/` | The owner's copies of the reMarkable's fonts, added under **Users and server**, **Fonts and templates**. Only this server reads them |
+| `fonts/` | The owner's copies of the reMarkable's fonts, added under **Settings**, **Users and server**, **Fonts and templates**. Only this server reads them |
 
 The folder layout is the original Go server's, so either server can run on the same folder.

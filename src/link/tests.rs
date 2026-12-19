@@ -49,11 +49,26 @@ struct State {
     /// the integrations' client files the dispatcher kept, by name with their content, and whether AppLoad is missing
     clients: Vec<(String, Vec<u8>)>,
     vellum: Vec<String>,
+    /// the session of the next Vellum write ends without an exit status, as a dropped link does; then vellum-log runs
+    drops_vellum: bool,
+    /// what vellum-reenable says of the interface after it, and of a take back (running and none when empty)
+    reenable_ui: &'static str,
+    reenable_back: &'static str,
+    vellum_logs: u32,
     no_appload: bool,
     restarted: u32,
     /// the pairing code written, and the address the proxy was installed for
     code: String,
     proxy: String,
+    /// rmfakecloud-proxy-rs on the tablet, as `pieces` says its version (empty: not there), whether it is a build the
+    /// dispatcher pins, and whether its install restarts the interface
+    proxyrs: &'static str,
+    proxyrs_unknown: bool,
+    proxyrs_restarts: bool,
+    /// its install fails midway, and the dispatcher puts its settings before back
+    proxyrs_fails: bool,
+    /// the other link keys in authorized_keys, by their tags' ids
+    link_keys: Vec<String>,
     /// the sha256 of the proxy's installer on the tablet, and whether one was written
     installer: String,
     installer_written: bool,
@@ -63,18 +78,22 @@ struct State {
     passwords: u32,
     /// root has no password login, as on a device that only takes keys
     keys_only: bool,
+    /// a Tailscale node that is not a reMarkable: another model, no xochitl
+    not_a_tablet: bool,
     /// the dispatcher refuses a put back at once, before it reads its input, with this message
     refuse_restore: Option<&'static str>,
     /// the backup's one document holds this many bytes, more than an SSH window
     backup_pad: usize,
     /// the tablet takes a put back's input this many bytes at a time and then stops reading
     restore_stops_after: Option<usize>,
-    /// the Rust tools' versions as their status lines say them (`1.0.0`, `1.0.0+repair`), empty when not there; the
-    /// builds the link kept, by name; and every rs-proxy and rs-tripletap command run
-    proxyrs: String,
-    tripletaprs: String,
-    rs_files: Vec<String>,
-    rs_ran: Vec<String>,
+    /// logins with the link's key
+    logins: u32,
+    /// rmKeepAwake on the tablet: its version (empty: not installed), its switch, whether it needs its repair, and
+    /// whether a program for its install was sent
+    keepawake: String,
+    keepawake_on: bool,
+    keepawake_repair: bool,
+    keepawake_sent: bool,
 }
 
 #[derive(Clone)]
@@ -159,7 +178,7 @@ impl Tablet {
                         (0, "homecloud-link tailnet-ssh hook=no unit=inactive address=100.100.1.2:2222\n".into(), String::new())
                     }
                 }
-                "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=chiappa/1.0 boot=1111111111111111111111111111111111111111111111111111111111111111\n".into(), String::new()),
+                "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=chiappa/1.0 boot=1111111111111111111111111111111111111111111111111111111111111111 battery=76/1\n".into(), String::new()),
                 "os-check 2" => (0, "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2 boot=2222222222222222222222222222222222222222222222222222222222222222\n".into(), String::new()),
                 "os-done" => (0, "log Software updated\nhomecloud-link os-done result=done slot=2 pending=1 version=3.30.0.1 boot=2222222222222222222222222222222222222222222222222222222222222222\n".into(), String::new()),
                 c if c.starts_with("os-") => {
@@ -210,6 +229,32 @@ impl Tablet {
                     self.state.lock().unwrap().keys.clear();
                     (0, "homecloud-link unlinked\n".into(), String::new())
                 }
+                "stock" | "hashtab-rebuild" | "xovi-debug" | "vellum-reenable" | "vellum-uninstall keep" | "vellum-uninstall all" => {
+                    self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
+                    match command {
+                        "stock" => (0, "homecloud-link stock running\n".into(), String::new()),
+                        "hashtab-rebuild" => (0, "[qtrb] hashtab saved\nhomecloud-link hashtab-rebuild code=0 yes\n".into(), String::new()),
+                        "xovi-debug" => (0, "xovi: loaded\nhomecloud-link xovi-debug code=124 yes\n".into(), String::new()),
+                        "vellum-reenable" => {
+                            let st = self.state.lock().unwrap();
+                            let (ui, back) = (if st.reenable_ui.is_empty() { "running" } else { st.reenable_ui }, if st.reenable_back.is_empty() { "none" } else { st.reenable_back });
+                            (0, format!("reenabled\nhomecloud-link reenable ok\nhomecloud-link vellum vellum-reenable  code=0 ui={ui} back={back}\n"), String::new())
+                        }
+                        _ => (0, format!("removed\nhomecloud-link vellum vellum-uninstall {} code=0 ui=running\n", &command[17..]), String::new()),
+                    }
+                }
+                "unpair" => {
+                    self.state.lock().unwrap().ran.push((command.to_string(), String::new()));
+                    (0, "homecloud-link unpaired yes\n".into(), String::new())
+                }
+                c if c.starts_with("sleep-screen ") => {
+                    let word = &c[13..];
+                    self.state.lock().unwrap().ran.push((c.to_string(), super::proxy::sha256(input)));
+                    if word != "reset" && word != super::proxy::sha256(input) {
+                        return (4, String::new(), "homecloud-link: the file did not arrive whole\n".into());
+                    }
+                    (0, format!("homecloud-link sleep-screen {} yes\n", if word == "reset" { "reset" } else { super::SLEEP_SCREEN }), String::new())
+                }
                 "steady" => match self.state.lock().unwrap().failing {
                     true => (3, String::new(), "homecloud-link: the interface is failing by itself\n".into()),
                     false => (0, "homecloud-link steady\n".into(), String::new()),
@@ -248,6 +293,44 @@ impl Tablet {
                     let sum = |name: &str| st.clients.iter().find(|(n, _)| n == name).map_or("none".to_string(), |(_, b)| super::proxy::sha256(b));
                     (0, format!("homecloud-link clients {} {} {}\n", sum("rmobsidian/rmobsidian-3.29.qmd"), sum("rmpaprika/manifest.json"), sum("rmpaprika/rmpaprika-sidebar-3.29.qmd")), String::new())
                 }
+                c if c.starts_with("keepawake ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.keepawake.is_empty() {
+                        return (3, "rmkeepawake status installed=no switch=off holding=no reasons=none until=0 poked=0\n".into(), String::new());
+                    }
+                    match c {
+                        "keepawake on" => st.keepawake_on = true,
+                        "keepawake off" => st.keepawake_on = false,
+                        _ => {}
+                    }
+                    let (sw, held, why) = if st.keepawake_on { ("on", "yes", "switch") } else { ("off", "no", "none") };
+                    let repair = if st.keepawake_repair { "needed" } else { "no" };
+                    (0, format!("rmkeepawake status version={} installed=yes unit=yes enabled=yes active=yes repair={repair} switch={sw} holding={held} reasons={why} until=0 poked=0 pen=event2\n", st.keepawake), String::new())
+                }
+                c if c.starts_with("keepawake-file ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if c.trim_start_matches("keepawake-file ") != super::proxy::sha256(input) {
+                        return (4, String::new(), "homecloud-link: the program did not arrive whole; the old file stays\n".into());
+                    }
+                    st.keepawake_sent = true;
+                    (0, "homecloud-link written /home/root/.homecloud/rmkeepawake.new\n".into(), String::new())
+                }
+                c if c.starts_with("keepawake-setup ") => {
+                    let mut st = self.state.lock().unwrap();
+                    let verb = c.trim_start_matches("keepawake-setup ");
+                    match verb {
+                        "install" if !std::mem::take(&mut st.keepawake_sent) => return (1, String::new(), "homecloud-link: Keep awake's program was not sent\n".into()),
+                        "install" => st.keepawake = "0.1.0".into(),
+                        _ if st.keepawake.is_empty() => return (3, String::new(), "homecloud-link: Keep awake is not installed\n".into()),
+                        "repair" => st.keepawake_repair = false,
+                        _ => {
+                            st.keepawake.clear();
+                            st.keepawake_on = false;
+                        }
+                    }
+                    let done = match verb { "install" => "installed", "repair" => "repaired", _ => "uninstalled" };
+                    (0, format!("rmkeepawake {done} restart=no\nhomecloud-link keepawake {verb} done\n"), String::new())
+                }
                 "tripletap-version" => {
                     let st = self.state.lock().unwrap();
                     (0, format!("homecloud-link tripletap {}\n", if st.tripletap.is_empty() { "none" } else { &st.tripletap }), String::new())
@@ -279,8 +362,30 @@ impl Tablet {
                     self.state.lock().unwrap().code = c.trim_start_matches("code ").to_string();
                     (0, "homecloud-link written /home/root/.config/homecloud/pair-code\n".into(), String::new())
                 }
+                c if c.starts_with("rs-proxy install ") => {
+                    let mut st = self.state.lock().unwrap();
+                    if st.proxyrs.is_empty() {
+                        return (1, String::new(), "homecloud-link: rmfakecloud-proxy-rs is not on the tablet\n".into());
+                    }
+                    if st.proxyrs_unknown {
+                        return (5, String::new(), "homecloud-link: the tablet's rmfakecloud-proxy is not a build this server knows\n".into());
+                    }
+                    if st.proxyrs_fails {
+                        return (4, String::new(), "writing /etc/hosts failed\nhomecloud-link: the cloud proxy's settings before were put back\n".into());
+                    }
+                    if st.failing {
+                        return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
+                    }
+                    st.proxy = c.trim_start_matches("rs-proxy install ").to_string();
+                    let restart = if st.proxyrs_restarts { st.restarted += 1; "done" } else { "no" };
+                    let mods = if st.mods.is_empty() { "yes" } else { st.mods };
+                    (0, format!("homecloud-link rs-proxy rmfakecloud-proxy installed upstream={} restart={restart} mods={mods}\n", st.proxy), String::new())
+                }
                 c if c.starts_with("proxy ") => {
                     let mut st = self.state.lock().unwrap();
+                    if !st.proxyrs.is_empty() {
+                        return (5, String::new(), "homecloud-link: rmfakecloud-proxy-rs is on the tablet: the Go proxy does not replace it\n".into());
+                    }
                     if st.failing {
                         return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
                     }
@@ -301,7 +406,9 @@ impl Tablet {
                     self.state.lock().unwrap().removed.push("rm-convert".into());
                     (0, "homecloud-link removed rm-convert\n".into(), String::new())
                 }
+                "facts" => (0, "homecloud-link facts battery=76/1 clock=1800000000 home-free=2048000 starts=2 clear-in=90\n".into(), String::new()),
                 "vellum-state" => (0, "homecloud-link vellum-state present=yes os=3.29.1.0 osver=3.29.1.0 arch=aarch64 machine=x reenable=ok\ninstalled demo 1.0.0-r1\n".into(), String::new()),
+                "vellum-log" => (0, "vellum says add demo\nhomecloud-link vellum-log running=no code=0\n".into(), String::new()),
                 c if c.starts_with("vellum-") => {
                     self.state.lock().unwrap().vellum.push(c.to_string());
                     (0, format!("vellum says {c}\nhomecloud-link vellum {c} code=0 ui=running\n"), String::new())
@@ -324,54 +431,16 @@ impl Tablet {
                     let st = self.state.lock().unwrap();
                     let homecloud = st.patches.iter().rev().find(|(n, _)| n == "homecloud-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b.as_bytes()));
                     let entry = st.clients.iter().rev().find(|(n, _)| n == "rmobsidian/rmobsidian-3.29.qmd").map_or("none".to_string(), |(_, b)| super::proxy::sha256(b));
-                    let or_none = |v: &str| if v.is_empty() { "none".to_string() } else { v.to_string() };
-                    let mut said = format!(
-                        "homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian={entry} rmpaprika=none sidebar=none installer=none tripletap=none proxyrs={} tripletaprs={}",
-                        or_none(&st.proxyrs),
-                        or_none(&st.tripletaprs)
-                    );
+                    let mut said = format!("homecloud-link pieces homecloud={homecloud} pairing=none rmobsidian={entry} rmpaprika=none sidebar=none installer=none tripletap=none");
+                    if !st.proxyrs.is_empty() {
+                        said += &format!(" proxyrs={} tripletaprs=none", st.proxyrs);
+                    }
+                    let ka = if st.keepawake.is_empty() { "none".to_string() } else if st.keepawake_repair { format!("{}+repair", st.keepawake) } else { st.keepawake.clone() };
+                    said += &format!(" keepawake={ka}");
                     for (k, v) in &st.hand {
                         said = said.split(' ').map(|w| if w.starts_with(&format!("{k}=")) { format!("{k}={v}") } else { w.to_string() }).collect::<Vec<_>>().join(" ");
                     }
                     (0, said + "\n", String::new())
-                }
-                c if c.starts_with("rs-file ") => {
-                    let name = c.split(' ').nth(1).unwrap_or("").to_string();
-                    let mut st = self.state.lock().unwrap();
-                    if st.lose_input || input.is_empty() {
-                        return (4, String::new(), format!("homecloud-link: /home/root/.homecloud/rs/{name} did not arrive whole; the old file stays\n"));
-                    }
-                    st.rs_files.push(name.clone());
-                    (0, format!("homecloud-link written /home/root/.homecloud/rs/{name}\n"), String::new())
-                }
-                c if c.starts_with("rs-proxy ") || c.starts_with("rs-tripletap ") => {
-                    let mut st = self.state.lock().unwrap();
-                    let proxy = c.starts_with("rs-proxy ");
-                    if proxy && st.failing {
-                        return (3, String::new(), "homecloud-link: the interface is failing by itself\n".into());
-                    }
-                    st.rs_ran.push(c.to_string());
-                    let verb = c.split(' ').nth(1).unwrap_or("");
-                    let kept = st.rs_files.contains(&(if proxy { "rmfakecloud-proxy" } else { "xovi-tripletap" }).to_string());
-                    let had = if proxy { st.proxyrs.clone() } else { st.tripletaprs.clone() };
-                    let now = match verb {
-                        "install" if kept => "1.0.0".to_string(),
-                        "install" | "repair" if !had.is_empty() => had.trim_end_matches("+repair").to_string(),
-                        "uninstall" if !had.is_empty() => String::new(),
-                        _ => return (1, String::new(), "homecloud-link: the Rust tool is not on the tablet\n".into()),
-                    };
-                    let word = match verb { "install" => "installed", "repair" => "repaired", _ => "uninstalled" };
-                    if proxy {
-                        st.proxyrs = now;
-                        if verb == "install" {
-                            st.proxy = c.split(' ').nth(2).unwrap_or("").to_string();
-                        }
-                        st.restarted += 1;
-                        (0, format!("homecloud-link rs-proxy rmfakecloud-proxy {word} restart=done mods={}\n", if st.mods.is_empty() { "yes" } else { st.mods }), String::new())
-                    } else {
-                        st.tripletaprs = now;
-                        (0, format!("homecloud-link rs-tripletap xovi-tripletap {word} restart=no\n"), String::new())
-                    }
                 }
                 c if c.starts_with("client-remove ") => {
                     let name = c.split(' ').nth(1).unwrap_or("").to_string();
@@ -395,6 +464,14 @@ impl Tablet {
                     self.state.lock().unwrap().patches.push((name.to_string(), String::from_utf8_lossy(input).into_owned()));
                     (0, format!("homecloud-link written {XOVI_PATCHES}/{name}\n"), String::new())
                 }
+                "link-keys" => (0, format!("homecloud-link link-keys {}\n", self.state.lock().unwrap().link_keys.join(" ")), String::new()),
+                c if c.starts_with("link-keys-drop ") => {
+                    let mut st = self.state.lock().unwrap();
+                    let named: Vec<&str> = c[15..].split(',').collect();
+                    let before = st.link_keys.len();
+                    st.link_keys.retain(|t| !named.contains(&t.as_str()));
+                    (0, format!("homecloud-link link-keys-drop {}\n", before - st.link_keys.len()), String::new())
+                }
                 _ => (2, String::new(), "homecloud-link: not an action of the link\n".into()),
             };
         }
@@ -409,6 +486,9 @@ impl Tablet {
         st.ran.push((command.to_string(), input.clone()));
         if command == "cat /etc/os-release" {
             return (0, "ID=remarkable\nIMG_VERSION=\"3.29.1.0\"\n".into(), String::new());
+        }
+        if command == super::NODE_CHECK {
+            return (0, if st.not_a_tablet { "Raspberry Pi 4 Model B Rev 1.4\n".into() } else { "reMarkable Ferrari\nhomecloud-xochitl\n".into() }, String::new());
         }
         if command.contains("tailnet-ssh on") {
             return (0, st.tailnet_on.clone(), String::new());
@@ -448,6 +528,9 @@ impl server::Handler for Tablet {
     async fn auth_publickey(&mut self, user: &str, key: server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
         let known = user == "root" && self.state.lock().unwrap().keys.iter().any(|k| k.key_data() == key.public_key.key_data());
         self.by_key = known;
+        if known {
+            self.state.lock().unwrap().logins += 1;
+        }
         Ok(if known { Auth::Accept } else { Auth::reject() })
     }
 
@@ -490,6 +573,13 @@ impl server::Handler for Tablet {
         if command == "restart" && std::mem::take(&mut self.state.lock().unwrap().reboots) {
             session.close(channel)?;
             return Ok(());
+        }
+        if command.starts_with("vellum-add ") && std::mem::take(&mut self.state.lock().unwrap().drops_vellum) {
+            session.close(channel)?;
+            return Ok(());
+        }
+        if command == "vellum-log" {
+            self.state.lock().unwrap().vellum_logs += 1;
         }
         let (code, out, err) = self.answer(&command, &input);
         if !out.is_empty() {
@@ -536,6 +626,12 @@ async fn tablet_on(host: PrivateKey, greeting: &'static str, unforced: bool, dis
     (address, state)
 }
 
+/// Links as the owner does: with the fingerprint of the key Connect showed, ticked as theirs.
+async fn confirm_link(links: &Links, device: &str, password: Secret) -> Result<LinkInfo, LinkError> {
+    let shown = links.info(device).map(|i| fingerprint(&i.host_key)).unwrap_or_default();
+    links.link(device, password, &shown).await
+}
+
 fn host_key(seed: u8) -> PrivateKey {
     PrivateKey::from(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]))
 }
@@ -543,6 +639,8 @@ fn host_key(seed: u8) -> PrivateKey {
 const TEMPLATE: &str = r#"{"orientation": "portrait", "constants": [{"pitch": 70}], "items": [{"type": "group", "boundingBox": {"x": 0, "y": 140, "width": "templateWidth", "height": "pitch"}, "repeat": {"rows": "down"}, "children": [{"type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0]}]}]}"#;
 
 const DEVICE: &str = "00000000-0000-4000-8000-000000000001";
+/// The account the tests' backups are made and loaded by.
+const ACCOUNT: &str = "admin";
 
 #[tokio::test]
 async fn a_tablet_is_linked_checked_and_unlinked() {
@@ -555,7 +653,7 @@ async fn a_tablet_is_linked_checked_and_unlinked() {
     assert_eq!(fingerprint(&pending.host_key), host_key(1).public_key().fingerprint(HashAlg::Sha256).to_string());
     assert!(state.lock().unwrap().ran.is_empty(), "first contact writes nothing");
 
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.version == "3.29.1.0", "{linked:?}");
     let ran = state.lock().unwrap().ran.clone();
     assert_eq!(ran.len(), 2, "the dispatcher and the key line, on any software");
@@ -593,8 +691,9 @@ async fn a_changed_host_key_is_refused() {
     let (other, state) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
     info.address = other;
     links.save(DEVICE, &info).unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::HostKeyChanged);
-    assert_eq!(links.check(DEVICE).await.unwrap_err(), LinkError::HostKeyChanged);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::HostKeyChanged);
+    // a Check before the tablet proved itself gives its one answer, whatever went wrong
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), LinkError::Refused(super::NOT_PROVEN.into()));
     assert!(state.lock().unwrap().ran.is_empty(), "nothing is sent to a tablet whose key changed");
 }
 
@@ -606,7 +705,7 @@ async fn another_ssh_server_is_refused() {
     // one answer for another SSH server, a closed port or nothing: the form does not map the network
     let e = links.probe(DEVICE, &address).await.unwrap_err();
     assert_eq!(e, LinkError::NoTablet);
-    assert!(e.to_string().contains("Tailscale, USB or the command"));
+    assert!(e.to_string().contains("Tailscale or USB"));
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
     assert_eq!(links.probe(DEVICE, &closed).await.unwrap_err(), LinkError::NoTablet);
     assert!(links.info(DEVICE).is_none());
@@ -618,7 +717,7 @@ async fn a_key_that_runs_any_command_is_not_a_link() {
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", true).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotForced);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotForced);
     assert!(!links.info(DEVICE).unwrap().linked);
 }
 
@@ -638,19 +737,15 @@ async fn the_password_is_never_logged() {
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
     let typed = "a-wrong-password-7c1e";
-    let e = links.link(DEVICE, Secret::new(typed)).await.unwrap_err();
+    let e = confirm_link(&links, DEVICE, Secret::new(typed)).await.unwrap_err();
     assert_eq!(e, LinkError::PasswordRefused);
     tracing::info!("after the refusal: {e} {:?}", Secret::new(typed));
     let logged = String::from_utf8(logged.lock().unwrap().clone()).unwrap();
     assert!(logged.contains("after the refusal"), "the log is captured");
     assert!(!logged.contains(typed) && !e.to_string().contains(typed), "{logged}");
     assert!(!format!("{e:?}").contains(typed));
-    let proof = links.info(DEVICE).unwrap().proof;
-    let paste = paste_command(DEVICE, &links.key_line(DEVICE).unwrap(), &proof);
-    assert!(paste.contains("HOMECLOUD_LINK") && !paste.contains(typed));
     // the other keys arrive whole or the old file stays: grep's failure is not passed over
-    assert!(!paste.rsplit("HOMECLOUD_LINK").next().unwrap().contains("|| true") && install_commands(DEVICE, "x").iter().all(|(c, _)| !c.contains("|| true")));
-    assert!(proof.len() == 64 && paste.contains(&format!("echo '{proof}' > /home/root/.homecloud/link-proof")), "{paste}");
+    assert!(install_commands(DEVICE, "x").iter().all(|(c, _)| !c.contains("|| true")));
 }
 
 #[tokio::test]
@@ -659,7 +754,7 @@ async fn link_again_with_a_valid_key_over_a_non_usb_address_succeeds_without_a_p
     let links = Links::new(data.path());
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let before = state.lock().unwrap().passwords;
     // Link again over Wi-Fi: the link's own key and the pinned host key, no password
     let again = links.relink(DEVICE).await.unwrap();
@@ -695,7 +790,7 @@ async fn a_tablet_proves_itself_before_its_key_is_trusted() {
     let mut info = links.info(DEVICE).unwrap();
     info.address = "192.0.2.10".into();
     links.save(DEVICE, &info).unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotPrivate);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::NotPrivate);
     assert!(state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
     assert!(super::over_usb("10.11.99.1") && super::over_usb(" 10.11.99.1:22 ") && !super::over_usb("192.168.1.2") && !super::over_usb("10.11.99.10"));
     // the paste command's way: an answer without the command's secret (another machine at the address) links
@@ -704,7 +799,7 @@ async fn a_tablet_proves_itself_before_its_key_is_trusted() {
     let key = links.key(DEVICE).unwrap().public_key().clone();
     state.lock().unwrap().keys.push(key);
     state.lock().unwrap().proof = Some("0".repeat(64));
-    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(e)) if e.contains("secret")));
+    assert!(matches!(links.check(DEVICE).await, Err(LinkError::Refused(e)) if e.contains("did not prove itself")));
     let after = links.info(DEVICE).unwrap();
     assert!(!after.linked && after.host_key.is_empty() && after.proof.is_empty(), "nothing pinned");
     assert!(links.check(DEVICE).await.is_err(), "and nothing to reach without connecting again");
@@ -791,6 +886,9 @@ fn the_software_version_is_read_and_checked() {
     let sys = system_of("homecloud-link system os=3.29.1.0 active=/dev/mmcblk0p3 next=none pending=0 xoviversion= mods=yes\n").unwrap();
     assert_eq!(sys.into_iter().collect::<Vec<_>>(), [("active".into(), "/dev/mmcblk0p3".into()), ("mods".into(), "yes".into()), ("os".into(), "3.29.1.0".into()), ("pending".into(), "0".into())], "what the tablet could not read is left out");
     assert_eq!(system_of("something else"), None);
+    let long = "x".repeat(65);
+    let sys = system_of(&format!("homecloud-link system os=3.29.1.0 made=up engine={long} webui=true")).unwrap();
+    assert_eq!(sys.into_iter().collect::<Vec<_>>(), [("os".into(), "3.29.1.0".into()), ("webui".into(), "true".into())], "only the words the server reads, short");
     // a table's head as the tablet's own reads (3.29.1.0): its notice, then the software under its key
     let head = "000000000000000000000026486173687461622066696c6520666f7220514d4c444946462e20446f206e6f7420656469742ef45906d1817f427700000008332e32392e312e304b4054518d0bd3730000001d5f6461746554696d65436f6e7461696e65725469746c654865696768744e771e087317a1930000000f656e747279";
     assert_eq!(hashtab_software(head).as_deref(), Some("3.29.1.0"));
@@ -810,7 +908,7 @@ async fn the_tablet_s_templates_are_fetched() {
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     assert_eq!(links.run(DEVICE, Action::FetchTemplates, &Input { templates: templates.clone(), ..Input::default() }).await.unwrap_err(), LinkError::NotLinked);
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let written = state.lock().unwrap().ran.len();
     let result = links.run(DEVICE, Action::FetchTemplates, &Input { templates: templates.clone(), ..Input::default() }).await.unwrap();
     assert_eq!(result["saved"], serde_json::json!(["Lines"]));
@@ -831,7 +929,7 @@ async fn an_older_dispatcher_asks_for_the_link_again() {
     let links = Links::new(data.path());
     let (address, _) = tablet_with(host_key(1), "SSH-2.0-dropbear_2025.89", false, 1).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::Outdated);
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err(), LinkError::Outdated);
 }
 
 #[test]
@@ -879,7 +977,7 @@ async fn a_tablet_that_says_unlocked_first_is_linked() {
     let (inner, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     let address = saying("unlocked\r\n", Some(inner)).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap().linked);
+    assert!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap().linked);
 }
 
 #[tokio::test]
@@ -916,7 +1014,7 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
     let links = Links::new(data.path());
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let ran = state.lock().unwrap().ran.len();
 
     let plan = Action::InstallPatches.plan();
@@ -939,8 +1037,16 @@ async fn the_patches_are_installed_and_the_interface_restarts_only_within_the_li
     };
     assert!(token.len() >= 32 && !result.to_string().contains(&token) && !std::fs::read_to_string(data.path().join(DEVICE).join("link.json")).unwrap_or_default().contains(&token));
     assert_eq!(links.cloud_user(&token), Some((DEVICE.to_string(), "admin".to_string())));
+    // after the software changed, the patches installed again no longer wait; a failed run changes nothing
+    let mut info = links.info(DEVICE).unwrap();
+    (info.software_from, info.version) = ("3.20.0.1".into(), "3.29.1.0".into());
+    links.save(DEVICE, &info).unwrap();
+    assert!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.is_err());
+    assert!(links.info(DEVICE).unwrap().redone.is_empty());
     // installed again: a new token, and the one before no longer works
     links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    let after = links.info(DEVICE).unwrap();
+    assert!(!redo_left(&after).contains(&"patches") && (after.software_from.is_empty() || after.redone.contains("patches")), "{after:?}");
     assert!(links.cloud_user(&token).is_none());
     {
         let st = state.lock().unwrap();
@@ -1024,7 +1130,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert!(unpaired(&id) && valid_device(&id) && links.info(&id).unwrap().owner == "admin");
     links.probe(&id, &address).await.unwrap();
     assert_eq!(links.info(&id).unwrap().owner, "admin", "first contact keeps who began the link");
-    let linked = links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.dispatcher == DISPATCHER_VERSION);
 
     let plan = Action::Pair.plan_for("http://192.0.2.10:3000");
@@ -1034,10 +1140,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     let bad = Input { upstream: "https://local.appspot.com".into(), ..Input::default() };
     assert!(matches!(links.run(&id, Action::Pair, &bad).await, Err(LinkError::Refused(_))));
     assert!(state.lock().unwrap().code.is_empty());
-    // the Rust proxy's pinned build, as if downloaded (the tests reach no network)
-    let (_, sum) = super::rstools::PROXY.for_board("reMarkable Chiappa").unwrap();
-    super::rstools::preload(sum, b"made up proxy");
-    // a file that does not arrive whole stops Pair before the proxy and any restart
+    // a patch that does not arrive whole stops Pair before the proxy and any restart
     state.lock().unwrap().lose_input = true;
     let err = links.run(&id, Action::Pair, &input).await.unwrap_err();
     assert!(err.to_string().contains("did not arrive whole"), "{err}");
@@ -1051,19 +1154,17 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert_eq!(links.run(&id, Action::Pair, &input).await.unwrap_err(), LinkError::Failing);
     assert!(state.lock().unwrap().code.is_empty() && state.lock().unwrap().patches.is_empty());
     state.lock().unwrap().failing = false;
-    // the tablet has the Rust proxy at the pinned version already: it is not written again, only installed for this
-    // server by itself, which restarts the interface once
-    state.lock().unwrap().proxyrs = super::rstools::PROXY.version.into();
+    // the tablet has the pinned installer already: it is not downloaded or written again
+    state.lock().unwrap().installer = super::proxy::for_board("reMarkable Chiappa").unwrap().1.to_string();
     let result = links.run(&id, Action::Pair, &input).await.unwrap();
     assert_eq!(result["written"].as_array().unwrap().len(), 3, "the patches and their config.qml");
     assert_eq!(result["installer"], false);
     assert_eq!(result["token"], true, "Pair says the tablet still holds a device token");
     {
         let st = state.lock().unwrap();
-        assert!(!st.installer_written && st.rs_files.is_empty());
+        assert!(!st.installer_written);
         assert_eq!(st.code, "abcdefgh");
-        assert_eq!(st.rs_ran, ["rs-proxy install http://192.0.2.10:3000"]);
-        assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 1));
+        assert_eq!((st.proxy.as_str(), st.restarted), ("http://192.0.2.10:3000", 2));
     }
     // the page waits for the tablet while the code works
     let waiting = links.info(&id).unwrap();
@@ -1079,34 +1180,31 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert_eq!((result["again"].as_bool(), result["token"].as_bool()), (Some(true), Some(true)));
     {
         let mut st = state.lock().unwrap();
-        assert_eq!((st.code.as_str(), st.restarted, st.patches.len()), ("ijklmnop", 1, 0));
+        assert_eq!((st.code.as_str(), st.restarted, st.patches.len()), ("ijklmnop", 2, 0));
         st.failing = false;
     }
-    assert!(!links.paired("abcdefgh", "RM03A0000000000"), "the code before is not this link's any more");
+    assert!(!links.paired("abcdefgh", "RM03A0000000000", ACCOUNT), "the code before is not this link's any more");
     // once the code ran out, Pair does it all again
     let mut old = links.info(&id).unwrap();
     old.pair_at = "2020-01-01T00:00:00Z".into();
     links.save(&id, &old).unwrap();
     assert!(links.info(&id).unwrap().pairing_left().is_none());
     let input = Input { code: "abcdefgh".into(), ..input };
-    // and on a tablet with the Go proxy, the Rust one is written and installs itself over it
-    state.lock().unwrap().proxyrs.clear();
-    let result = links.run(&id, Action::Pair, &input).await.unwrap();
-    assert_eq!(result["installer"], true);
-    {
-        let st = state.lock().unwrap();
-        assert_eq!((st.rs_files.as_slice(), st.proxyrs.as_str(), st.restarted), (&["rmfakecloud-proxy".to_string()][..], "1.0.0", 2));
-    }
+    links.run(&id, Action::Pair, &input).await.unwrap();
+    assert_eq!(state.lock().unwrap().restarted, 4);
 
     // the tablet pairs with that code: the link is the device's now, and its key keeps its first tag
-    assert!(!links.paired("zzzzzzzz", "RM03A0000000000"), "another code is not this link's");
-    assert!(links.paired("abcdefgh", "RM03A0000000000"));
+    assert!(!links.paired("zzzzzzzz", "RM03A0000000000", ACCOUNT), "another code is not this link's");
+    assert!(links.paired("abcdefgh", "RM03A0000000000", ACCOUNT));
     assert!(links.info(&id).is_none());
     let joined = links.info("RM03A0000000000").unwrap();
     assert!(joined.linked && joined.owner.is_empty() && joined.pair_code.is_empty());
+    // the account that paired it is kept: the link is that account's, and no other's
+    assert_eq!(joined.account, ACCOUNT);
+    assert!(links.link_of("RM03A0000000000", ACCOUNT).is_some() && links.link_of("RM03A0000000000", "someone-else").is_none());
     assert!(links.key_line("RM03A0000000000").unwrap().ends_with(&format!("rmfakecloud-link-{id}")));
     assert!(links.check("RM03A0000000000").await.unwrap().linked, "the same key still works");
-    assert!(!links.paired("abcdefgh", "RM03B0000000000"), "a code joins once");
+    assert!(!links.paired("abcdefgh", "RM03B0000000000", ACCOUNT), "a code joins once");
 }
 
 #[tokio::test]
@@ -1114,20 +1212,37 @@ async fn a_tablet_added_again_takes_the_place_of_its_link_before() {
     let data = tempfile::tempdir().unwrap();
     let links = Links::new(data.path());
     // the tablet's link before, made on its device page
-    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let before = links.key_line(DEVICE).unwrap();
     // added again and paired with a code: the new link is the device's
     let id = links.create("admin").unwrap();
     links.probe(&id, &address).await.unwrap();
-    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap();
     let mut info = links.info(&id).unwrap();
     info.pair_code = "abcdefgh".into();
     links.save(&id, &info).unwrap();
-    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.paired("abcdefgh", DEVICE, ACCOUNT));
     assert!(links.info(&id).is_none() && links.key_line(DEVICE).unwrap() != before);
-    assert!(links.check(DEVICE).await.unwrap().linked, "the new key works");
+    // the old link's key is still on the tablet, beside one this server never made
+    assert_eq!(links.info(DEVICE).unwrap().replaced, vec![DEVICE.to_string()]);
+    state.lock().unwrap().link_keys = vec![DEVICE.into(), "new-ffffffffffff".into()];
+    let checked = links.check(DEVICE).await.unwrap();
+    assert!(checked.linked, "the new key works");
+    // the check takes the replaced link's line off, and says the unknown one without touching it
+    assert_eq!(state.lock().unwrap().link_keys, vec!["new-ffffffffffff".to_string()]);
+    assert!(checked.replaced.is_empty());
+    assert_eq!(checked.other_keys, vec!["new-ffffffffffff".to_string()]);
+    // a link this server has, waiting for its tablet, is not unknown
+    let waiting = links.create("admin").unwrap();
+    state.lock().unwrap().link_keys.push(waiting.clone());
+    assert_eq!(links.check(DEVICE).await.unwrap().other_keys, vec!["new-ffffffffffff".to_string()]);
+    // Remove takes off what the tablet names now that no link here has, and nothing else
+    assert_eq!(links.drop_other_keys(DEVICE).await.unwrap(), 1);
+    assert_eq!(state.lock().unwrap().link_keys, vec![waiting.clone()]);
+    assert!(links.info(DEVICE).unwrap().other_keys.is_empty());
+    assert_eq!(links.drop_other_keys(DEVICE).await.unwrap(), 0, "nothing left to remove");
 }
 
 #[tokio::test]
@@ -1136,15 +1251,39 @@ async fn one_action_runs_on_a_tablet_at_a_time_and_a_reboot_mid_action_is_said()
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
-    // while an action holds the tablet, a second one is refused at once, and nothing runs on the tablet
-    let held = links.hold(DEVICE).unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // while an action holds the tablet, a second one is refused at once, saying what holds it, and nothing runs on
+    // the tablet
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
     let ran = state.lock().unwrap().ran.len();
-    let started = std::time::Instant::now();
-    for result in [links.run(DEVICE, Action::Restart, &Input::default()).await.map(|_| ()), links.check(DEVICE).await.map(|_| ()), links.unlink(DEVICE).await.map(|_| ())] {
-        assert_eq!(result.unwrap_err(), LinkError::Busy);
+    // refused at once: each answers on its first poll, before anything waits on the tablet or a clock
+    use futures::FutureExt;
+    let at_once = |r: Option<Result<(), LinkError>>| r.expect("answered on its first poll, without waiting");
+    for result in [
+        at_once(links.run(DEVICE, Action::Restart, &Input::default()).map(|r| r.map(|_| ())).now_or_never()),
+        at_once(links.check(DEVICE).map(|r| r.map(|_| ())).now_or_never()),
+        at_once(links.unlink(DEVICE).map(|r| r.map(|_| ())).now_or_never()),
+    ] {
+        let e = result.unwrap_err();
+        assert_eq!(e, LinkError::HeldBy("a backup".into()));
+        assert_eq!(e.to_string(), "a backup runs on this tablet now: wait for it to finish, then try again");
     }
-    assert!(started.elapsed() < Duration::from_secs(1) && state.lock().unwrap().restarted == 0 && state.lock().unwrap().ran.len() == ran);
+    assert!(state.lock().unwrap().restarted == 0 && state.lock().unwrap().ran.len() == ran);
+    assert_eq!(links.holder(DEVICE).as_deref(), Some("a backup"));
+    drop(held);
+    // a read holding the tablet makes a press wait for it, not fail; another read is refused at once
+    let read = links.hold_as(DEVICE, "a read of the tablet").unwrap();
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), LinkError::HeldBy("a read of the tablet".into()));
+    let started = std::time::Instant::now();
+    let let_go = async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        drop(read);
+    };
+    let input = Input::default();
+    let (pressed, ()) = tokio::join!(links.run(DEVICE, Action::Restart, &input), let_go);
+    pressed.unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(400) && state.lock().unwrap().restarted == 1, "the press ran once the read ended");
+    let held = links.hold(DEVICE).unwrap();
     // another tablet is not held
     assert_eq!(links.check("RM03B0000000000").await.unwrap_err(), LinkError::NotLinked);
     drop(held);
@@ -1166,7 +1305,7 @@ async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_n
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(1), "SSH-2.0-dropbear_2025.89", false, 2).await;
     links.probe(DEVICE, &address).await.unwrap();
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.dispatcher == 2);
     let templates = data.path().join("templates");
     assert!(links.run(DEVICE, Action::FetchTemplates, &Input { templates, ..Input::default() }).await.is_ok());
@@ -1175,7 +1314,7 @@ async fn a_link_with_the_older_dispatcher_keeps_working_and_asks_again_for_the_n
     // dispatcher 3 to 9 listed no templates: linking again is asked for
     let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 9).await;
     links.probe("RM03B0000000000", &address).await.unwrap();
-    links.link("RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, "RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
     let templates = data.path().join("templates");
     assert_eq!(links.run("RM03B0000000000", Action::FetchTemplates, &Input { templates, ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
 }
@@ -1186,43 +1325,24 @@ async fn triple_tap_is_installed_from_its_pinned_files_and_shows_its_version() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    assert_eq!(links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap().tripletap, "", "not installed yet");
-    // xovi-tripletap-rs's pinned build, as if downloaded (the tests reach no network)
-    let (_, sum) = super::rstools::TRIPLETAP.for_board("reMarkable Chiappa").unwrap();
-    super::rstools::preload(sum, b"made up triple-tap");
-    // it never stops the interface, so a failing one does not hold it back, and nothing restarts
+    assert_eq!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap().tripletap, "", "not installed yet");
+    for (from, _, _) in super::tripletap::FILES {
+        super::tripletap::preload(from, b"made up");
+    }
+    // refused while the interface fails by itself, before anything is written
     state.lock().unwrap().failing = true;
+    assert_eq!(links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap_err(), LinkError::Failing);
+    assert!(state.lock().unwrap().tripletap_files.is_empty());
+    state.lock().unwrap().failing = false;
     let done = links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap();
-    assert_eq!((done["tripletap"].as_str(), done["mods"].as_bool()), (Some("1.0.0"), Some(true)));
-    {
-        let mut st = state.lock().unwrap();
-        assert_eq!((st.rs_files.as_slice(), st.rs_ran.as_slice()), (&["xovi-tripletap".to_string()][..], &["rs-tripletap install".to_string()][..]));
-        assert!(st.tripletap_files.is_empty() && st.restarted == 0, "no file of the shell triple-tap, no restart");
-        st.failing = false;
-        // after a software update it wants its repair: Update runs it, and nothing is written
-        st.tripletaprs = "1.0.0+repair".into();
-        st.rs_files.clear();
-    }
-    assert_eq!(links.info(DEVICE).unwrap().tripletap, "1.0.0");
-    links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap();
-    {
-        let mut st = state.lock().unwrap();
-        assert_eq!((st.rs_ran.last().unwrap().as_str(), st.rs_files.len(), st.tripletaprs.as_str()), ("rs-tripletap repair", 0, "1.0.0"));
-        // a newer one by hand is never taken back: it installs itself again
-        st.tripletaprs = "9.0.0".into();
-    }
-    let done = links.run(DEVICE, Action::InstallTripletap, &Input::default()).await.unwrap();
-    assert_eq!(done["tripletap"].as_str(), Some("9.0.0"));
-    assert!(state.lock().unwrap().rs_files.is_empty());
-    // Remove takes it off by its own uninstall
-    let plan = Action::RemoveTripletap.plan();
-    assert!(plan.check().is_ok() && Action::from_name("remove-tripletap") == Some(Action::RemoveTripletap) && !plan.steps.iter().any(|s| matches!(s, Step::Restart { .. })), "{plan:?}");
-    links.run(DEVICE, Action::RemoveTripletap, &Input::default()).await.unwrap();
+    assert_eq!((done["tripletap"].as_str(), done["mods"].as_bool()), (Some("v1.1.1"), Some(true)));
     {
         let st = state.lock().unwrap();
-        assert_eq!((st.rs_ran.last().unwrap().as_str(), st.tripletaprs.as_str()), ("rs-tripletap uninstall", ""));
+        // the Paper Pro's own evtest, one of each file
+        assert_eq!(st.tripletap_files, ["main.sh", "config.default", "enable.sh", "uninstall.sh", "xovi-tripletap.service", "evtest"]);
+        assert_eq!(st.restarted, 1);
     }
-    assert_eq!(links.info(DEVICE).unwrap().tripletap, "");
+    assert_eq!(links.info(DEVICE).unwrap().tripletap, "v1.1.1");
     // Check link reads it from the tablet
     state.lock().unwrap().tripletap.clear();
     assert_eq!(links.check(DEVICE).await.unwrap().tripletap, "");
@@ -1249,7 +1369,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert_eq!((linked.obsidian.as_str(), linked.paprika.as_str()), ("", ""), "nothing installed yet");
     super::clients::preload(b"made up entry");
     crate::tablet::preload_sidebar(vec![("rmpaprika-sidebar-3.29.qmd", "made up entry".into()), ("rmpaprika.qml", "made up app".into())]);
@@ -1267,7 +1387,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let cloud = Input { cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), ..Input::default() };
     links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
     state.lock().unwrap().clients.clear();
-    // rMObsidian's menu entry and config.qml, the icons it no longer uses removed, then a restart through xovi's start
+    // rmObsidian's menu entry and config.qml, the icons it no longer uses removed, then a restart through xovi's start
     let done = links.run(DEVICE, Action::InstallObsidian, &input).await.unwrap();
     assert_eq!((done["obsidian"].as_str(), done["mods"].as_bool()), (Some("25641b3d"), Some(true)));
     {
@@ -1290,7 +1410,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let reinstall = Input { replace: true, ..input.clone() };
     links.run(DEVICE, Action::InstallObsidian, &reinstall).await.unwrap();
     state.lock().unwrap().hand.clear();
-    // rMPaprika before 3.29.1: the app for AppLoad, the sidebar entry and config.qml
+    // rmPaprika before 3.29.1: the app for AppLoad, the sidebar entry and config.qml
     state.lock().unwrap().version = Some("3.29.0.85".into());
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool(), done["paprika"].as_str()), (Some(true), Some(true), Some(crate::tablet::RMPAPRIKA_VERSION)));
@@ -1317,6 +1437,16 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
     let done = links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap();
     assert_eq!((done["appload"].as_bool(), done["sidebar"].as_bool()), (Some(false), Some(true)));
     assert_eq!(*kept.lock().unwrap(), 6, "once more for the Reinstall");
+    // Update all: each piece written without its restart, which the run's last action makes once
+    for a in [Action::InstallObsidian, Action::InstallPaprika] {
+        let restarted = state.lock().unwrap().restarted;
+        let done = links.run(DEVICE, a, &Input { later: true, replace: true, ..input.clone() }).await.unwrap();
+        assert_eq!(done["restarted"], false, "{a:?}");
+        assert_eq!(state.lock().unwrap().restarted, restarted, "{a:?}: the interface is not restarted");
+    }
+    let restarted = state.lock().unwrap().restarted;
+    assert_eq!(links.run(DEVICE, Action::InstallPaprika, &input).await.unwrap()["restarted"], true);
+    assert_eq!(state.lock().unwrap().restarted, restarted + 1, "without later, the one restart");
     // Check link reads what is on the tablet: a menu entry of another commit, and the app
     let check = links.check(DEVICE).await.unwrap();
     assert_eq!((check.obsidian.as_str(), check.paprika.as_str()), ("another version", "another version"));
@@ -1336,7 +1466,7 @@ async fn the_integrations_clients_are_installed_with_a_new_token_kept_once_the_t
 fn the_proxy_writes_only_its_own_system_files() {
     let plan = Action::Reapply.plan_for("http://192.0.2.10:3000");
     assert!(plan.check().is_ok(), "{plan:?}");
-    assert_eq!(plan.steps.iter().filter(|s| matches!(s, Step::Write { path, .. } if !path.starts_with("/home/root/"))).count(), 5);
+    assert_eq!(plan.steps.iter().filter(|s| matches!(s, Step::Write { path, .. } if !path.starts_with("/home/root/"))).count(), 4);
     assert!(Action::Pair.plan_for("http://192.0.2.10:3000").check().is_ok());
     let tripletap = Action::InstallTripletap.plan();
     assert!(tripletap.check().is_ok(), "{tripletap:?}");
@@ -1391,10 +1521,17 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
              [ \"$2\" = xochitl.service ] && [ -f \"{root}/onstop\" ] && sh \"{root}/onstop\" ;; \
              mask) [ -f \"{root}/nomask\" ] && exit 1; echo \"systemctl $*\" >> \"{log}\"; : > \"{masked}\" ;; unmask) echo \"systemctl $*\" >> \"{log}\"; rm -f \"{masked}\" ;; \
              reset-failed) echo \"systemctl $*\" >> \"{log}\"; : > \"{unit}\" ;; \
-             is-active) echo \"systemctl $*\" >> \"{log}\"; [ \"$2\" = --quiet ] && {{ [ ! -f \"{root}/down\" ]; exit; }}; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
+             is-active) echo \"systemctl $*\" >> \"{log}\"; case \"$3\" in homecloud-vellum*) [ -f \"{root}/vrunning\" ]; exit ;; esac; [ \"$2\" = --quiet ] && {{ [ ! -f \"{root}/down\" ]; exit; }}; [ -f \"{root}/state\" ] && cat \"{root}/state\"; exit 0 ;; *) echo \"systemctl $*\" >> \"{log}\" ;; esac"
         ),
     );
     script("bin/pidof", "echo 123");
+    // systemd-run runs the command here and now, its output appended where StandardOutput= says
+    script(
+        "bin/systemd-run",
+        &format!(
+            "echo \"systemd-run $1\" >> \"{log}\"\nout=/dev/null\nwhile [ $# -gt 0 ]; do case \"$1\" in -p) case \"$2\" in StandardOutput=append:*) out=${{2#StandardOutput=append:}} ;; esac; shift 2 ;; --setenv=*) export \"${{1#--setenv=}}\"; shift ;; -*) shift ;; *) break ;; esac; done\n\"$@\" >> \"$out\" 2>&1 </dev/null"
+        ),
+    );
     // the tablet's bash runs triple-tap's scripts; here sh does (Windows' own bash.exe starts WSL)
     script("bin/bash", "exec sh \"$@\"");
     // BusyBox's head on the tablet has no -c
@@ -1411,6 +1548,11 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         .replace("/run/homecloud-vellum", &format!("{root}/run/homecloud-vellum"))
         .replace("\"/proc/", &format!("\"{root}/proc/"))
         .replace("/usr/share/remarkable/templates", &format!("{root}/usr/share/remarkable/templates"))
+        .replace("etc_units=/etc/systemd/system", &format!("etc_units={root}/etc/systemd/system"))
+        // the input devices are folders and files here: the pen's device a plain file, not a character device
+        .replace("/sys/class/input/event*", &format!("\"{root}/sys/class/input/\"event*"))
+        .replace("pen=/dev/input/", &format!("pen=\"{root}/dev/input/\""))
+        .replace("[ -c \"$pen\" ]", "[ -f \"$pen\" ]")
         // a trial watches the interface for a second here, not 15
         .replace("settle_for=15", "settle_for=1");
     std::fs::write(at("link.sh"), dispatcher).unwrap();
@@ -1418,6 +1560,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         use std::io::Write;
         std::fs::write(at("unit"), unit).unwrap();
         let _ = std::fs::remove_file(at("log"));
+        // each run here starts with no starts of the interface noted: the limit has a test of its own
+        let _ = std::fs::remove_file(at("run/homecloud-link.starts"));
         let mut child = Command::new("sh")
             .arg(unix(&at("link.sh")))
             .arg("rmfakecloud-link-test")
@@ -1454,8 +1598,8 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let reset = "systemctl reset-failed xochitl.service\n";
     // the units that reboot the tablet on a crash are masked before the stop, and unmasked once the interface runs
     // with the mods
-    let reload = "systemctl mask --runtime remarkable-fail.service emergency.target\n";
-    let unmask = "systemctl unmask --runtime remarkable-fail.service emergency.target\n";
+    let reload = "systemctl mask --runtime remarkable-fail.service emergency.target rm-emergency.service\n";
+    let unmask = "systemctl unmask --runtime remarkable-fail.service emergency.target rm-emergency.service\n";
     let stop = "systemctl stop xochitl.service guarded\n";
     for _ in 0..5 {
         let (code, said, log) = run("restart", "");
@@ -1463,6 +1607,36 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
         assert!(!at("masked").exists());
     }
     assert!(!at("run/homecloud-link.guard").exists(), "the run's own note of its masks goes with them");
+    // emergency.target's own file in /etc, as on the Paper Pro, outranks a runtime mask: it is held off by masking
+    // rm-emergency.service, which it requires; when it requires anything else, or that service's file is in /etc too,
+    // the masks do not hold, and nothing is stopped
+    std::fs::create_dir_all(at("etc/systemd/system")).unwrap();
+    std::fs::write(at("etc/systemd/system/emergency.target"), "[Unit]\nDescription=Emergency Mode\n\nRequires=rm-emergency.service\nAfter=rm-emergency.service\nAllowIsolate=yes\n").unwrap();
+    let (code, said, log) = run("restart", "");
+    assert_eq!((code, said.as_str(), log), (Some(0), "homecloud-link restarted yes", format!("{reload}{stop}{reset}xovi-start guarded\n{unmask}")));
+    for (target, other) in [("Requires=rm-emergency.service other.service\n", None), ("Requires=rm-emergency.service\n", Some("rm-emergency.service")), ("Wants=rm-emergency.service\n", None)] {
+        std::fs::write(at("etc/systemd/system/emergency.target"), format!("[Unit]\n{target}")).unwrap();
+        if let Some(o) = other {
+            std::fs::write(at(&format!("etc/systemd/system/{o}")), "[Service]\n").unwrap();
+        }
+        let _ = std::fs::remove_file(at("log"));
+        let out = Command::new("sh").arg(unix(&at("link.sh"))).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", "restart").stdin(std::process::Stdio::null()).output().unwrap();
+        let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+        assert_eq!(out.status.code(), Some(1), "{target}: {log}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("could not be held off") && !log.contains("systemctl stop") && !log.contains("mask --runtime") && !at("masked").exists(), "{target}: {log}");
+        let _ = std::fs::remove_file(at("etc/systemd/system/rm-emergency.service"));
+        let _ = std::fs::remove_file(at("log"));
+    }
+    // a unit of the list masked for good in /etc (a link to /dev/null) cannot start either; where sh makes no real
+    // links (Git for Windows copies), the case is left to Linux
+    let _ = std::fs::remove_file(at("etc/systemd/system/emergency.target"));
+    let link = unix(&at("etc/systemd/system/emergency.target"));
+    let made = Command::new("sh").arg("-c").arg(format!("ln -s /dev/null '{link}' && [ \"$(readlink '{link}')\" = /dev/null ]")).status().unwrap().success();
+    if made {
+        let (code, said, _) = run("restart", "");
+        assert_eq!((code, said.as_str()), (Some(0), "homecloud-link restarted yes"));
+    }
+    std::fs::remove_dir_all(at("etc")).unwrap();
     // a run killed where no trap runs leaves its masks: the next call of any kind clears them before its action, and
     // the guard action says so once
     std::fs::write(at("run/homecloud-link.guard"), "999999").unwrap();
@@ -1626,7 +1800,12 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(at("proc/sys/kernel/random/boot_id"), "boot-2\n").unwrap();
     assert!(run("status", "").1.starts_with("homecloud-link ok"));
     assert_eq!(std::fs::read(&at_home).unwrap(), broken, "a read, which takes no lock, puts nothing back");
-    assert_eq!(run("trial maybe", "").0, Some(2));
+    // a word the action does not take is refused before the lock: it puts nothing back
+    for bad in ["trial maybe", "updates maybe", "os-check 4", "restore 1234567890123 x", "conf-restore xochitl.conf.x", "vellum-add a;b", "code ABCDEFGH"] {
+        assert_eq!(run(bad, "").0, Some(2), "{bad}");
+    }
+    assert_eq!(std::fs::read(&at_home).unwrap(), broken, "a refused word takes no lock and starts no recovery");
+    assert_eq!(run("code abcdefgh", "").0, Some(0));
     assert_eq!(std::fs::read(&at_home).unwrap(), new, "put back by the first action after the restart that holds the lock");
     assert!(!at("home/root/.homecloud/trial").exists());
     // a trial left open in the same boot is put back when the next one begins
@@ -1721,16 +1900,16 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     let said = run("pieces", "").1;
     let pieces: Vec<(&str, &str)> = said.strip_prefix("homecloud-link pieces ").unwrap().split(' ').map(|kv| kv.split_once('=').unwrap()).collect();
     let keys: Vec<&str> = pieces.iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter", "proxyrs", "tripletaprs"], "{said}");
+    assert_eq!(keys, ["homecloud", "pairing", "rmobsidian", "rmpaprika", "sidebar", "installer", "tripletap", "converter", "proxyrs", "tripletaprs", "keepawake"], "{said}");
     let rmobsidian = super::proxy::sha256(entry);
     assert!(pieces.contains(&("homecloud", "none")) && pieces.contains(&("rmobsidian", rmobsidian.as_str())) && pieces.contains(&("rmpaprika", "none")), "{said}");
-    // the icons rMObsidian's entry no longer uses go, and nothing else can be removed
+    // the icons rmObsidian's entry no longer uses go, and nothing else can be removed
     std::fs::create_dir_all(at("home/root/.config/rmobsidian")).unwrap();
     std::fs::write(at("home/root/.config/rmobsidian/archive-cloud.svg"), "old").unwrap();
     assert_eq!(run("client-remove rmobsidian/archive-cloud.svg", "").1, "homecloud-link removed rmobsidian/archive-cloud.svg");
     assert!(!at("home/root/.config/rmobsidian/archive-cloud.svg").exists());
     assert_eq!(run("client-remove rmobsidian/archive-server.svg", "").0, Some(0), "one that is not there is no error");
-    // rMPaprika's AppLoad copy is moved aside into the backup folder, the one before it replaced; none is no error
+    // rmPaprika's AppLoad copy is moved aside into the backup folder, the one before it replaced; none is no error
     std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
     std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/manifest.json"), "new").unwrap();
     std::fs::create_dir_all(at("home/root/.homecloud/backup/appload-rmpaprika")).unwrap();
@@ -1784,11 +1963,32 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     std::fs::write(v("lib/apk/db/installed"), format!("C:Q1x=\nP:demo\nV:1.0.0-r1\nF:{0}/home/root/.vellum/licenses/demo\nR:LICENSE\nZ:Q1made=\nR:GONE\nZ:Q1gone=\n\nP:other\nV:2.0-r0\n", root.trim_start_matches('/'))).unwrap();
     std::fs::write(v("etc/apk/world"), "demo\nremarkable-os=3.29.1.0-r0\n").unwrap();
     std::fs::write(v("state/osver"), "3.29.1.0").unwrap();
-    script("home/root/.vellum/bin/vellum", &format!("{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\necho \"vellum says $*\"\necho \"vellum warns\" >&2\nexit $(cat \"{root}/vcode\" 2>/dev/null || echo 0)"));
+    std::fs::create_dir_all(v("etc/apk/keys")).unwrap();
+    std::fs::write(v("etc/apk/repositories"), "# made up\n/home/root/.vellum/local-repo\n\n  https://packages.vellum.delivery  extra\n").unwrap();
+    std::fs::write(v("etc/apk/keys/local.rsa"), "-----BEGIN MADE UP KEY-----\nPRIVATEmadeup\n-----END MADE UP KEY-----\n").unwrap();
+    std::fs::write(v("etc/apk/keys/packages.rsa.pub"), "-----BEGIN PUBLIC KEY-----\r\nMIIB madeup\nkeybody\n-----END PUBLIC KEY-----\n").unwrap();
+    // Vellum's stand-in: an add puts the name in the world file, and breaks the interface when asked; a fix mends it,
+    // and fails when asked; anything else ends with the code asked for
+    script(
+        "home/root/.vellum/bin/vellum",
+        &format!(
+            "{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\necho \"vellum says $*\"\necho \"vellum warns\" >&2\n\
+             case \"$1\" in add) echo \"$2\" >> \"{root}/home/root/.vellum/etc/apk/world\"; [ -f \"{root}/breaks\" ] && : > \"{root}/down\" ;; fix) rm -f \"{root}/down\"; [ -f \"{root}/fixfails\" ] && exit 1; exit 0 ;; esac\n\
+             exit $(cat \"{root}/vcode\" 2>/dev/null || echo 0)"
+        ),
+    );
     let (code, said, log) = run("vellum-state", "");
     let lines: Vec<&str> = said.lines().collect();
     assert_eq!(code, Some(0), "{said}");
-    assert!(lines[0].starts_with("homecloud-link vellum-state present=yes ") && lines[0].contains(" osver=3.29.1.0 ") && lines[0].ends_with(" reenable=unneeded"), "{}", lines[0]);
+    assert!(lines[0].starts_with("homecloud-link vellum-state present=yes ") && lines[0].contains(" osver=3.29.1.0 ") && lines[0].ends_with(" reenable=unneeded stale=no"), "{}", lines[0]);
+    // where it fetches from, its keys by their bodies' sums, and the last action's snapshot; then what it has
+    assert_eq!(lines[1..3], ["repo /home/root/.vellum/local-repo", "repo https://packages.vellum.delivery"]);
+    assert_eq!(lines[3], format!("key local.rsa {}", super::proxy::sha256(b"PRIVATEmadeup")));
+    assert_eq!(lines[4], format!("key packages.rsa.pub {}", super::proxy::sha256(b"MIIBmadeupkeybody")));
+    assert_eq!(lines[5], "snapshot none");
+    assert!(lines[6].starts_with("homecloud-link starts count="), "{}", lines[6]);
+    assert!(!said.contains("PRIVATEmadeup"), "a private key's bytes never leave the tablet");
+    let lines = &lines[6..];
     assert_eq!(lines[1..5], ["installed demo 1.0.0-r1", "installed other 2.0-r0", "world demo", "world remarkable-os=3.29.1.0-r0"]);
     let sha1 = |b: &[u8]| {
         use sha1::Digest;
@@ -1796,51 +1996,255 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     };
     assert!(lines[5].starts_with(&format!("file demo Q1made= {} /", sha1(b"made up\n"))) && lines[5].ends_with("/licenses/demo/LICENSE"), "{}", lines[5]);
     assert!(lines[6].starts_with("file demo Q1gone= missing /"), "{}", lines[6]);
-    assert!(!log.contains("vellum ") && !at("run/homecloud-vellum.lock").exists(), "Vellum is never run to read its state: {log}");
+    assert!(!log.contains("vellum ") && !at("run/homecloud-link.lock").exists(), "Vellum is never run to read its state: {log}");
     std::fs::write(v("hooks/post-os-upgrade/tun"), "").unwrap();
-    assert!(run("vellum-state", "").1.lines().next().unwrap().ends_with(" reenable=needed"), "a hook to run again after an OS update, not yet run");
+    assert!(run("vellum-state", "").1.lines().next().unwrap().ends_with(" reenable=needed stale=no"), "a hook to run again after an OS update, not yet run");
     // add: the index updated, then the package, under the guard, Vellum's output passed through with its code
     std::fs::write(at("state"), "active").unwrap();
     let (code, said, log) = run("vellum-add demo", "");
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("vellum says update") && said.contains("vellum says add demo") && said.contains("vellum warns"), "{said}");
-    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=0 ui=running"), "{said}");
-    assert!(log.contains("vellum update guarded\nvellum add demo guarded") && log.contains("systemctl unmask"), "{log}");
-    assert!(!at("run/homecloud-vellum.lock").exists() && !at("masked").exists(), "the lock and the masks are gone after");
-    // Vellum's own failure is said in code=, and the interface a hook left stopped is started again
+    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=0 ui=running back=none"), "{said}");
+    // the whole action in its unit, each Vellum run in one of its own, under the guard the unit holds
+    assert!(log.contains("homecloud-vellum-run.service\nsystemd-run --unit=homecloud-vellum\nsystemctl mask"), "{log}");
+    assert!(log.contains("systemd-run --unit=homecloud-vellum-run\nvellum update guarded\nsystemd-run --unit=homecloud-vellum-run\nvellum add demo guarded") && log.contains("systemctl unmask"), "Vellum runs in its own unit: {log}");
+    let reset_at = log.find("reset-failed xochitl.service").unwrap_or(0);
+    assert!(log.matches("reset-failed").count() == 1 && reset_at > log.find("vellum add demo").unwrap() && reset_at < log.find("systemctl unmask").unwrap(), "the start counter is reset once, after the action and under the guard: {log}");
+    // what it said and how it ended are kept for a server whose reading ended first
+    let (code, said, _) = run("vellum-log", "");
+    assert_eq!(code, Some(0));
+    assert!(said.contains("vellum says add demo") && said.ends_with("homecloud-link vellum-log running=no code=0"), "{said}");
+    assert_eq!(run("vellum-state", "").1.lines().find(|l| l.starts_with("snapshot ")), Some("snapshot ended"));
+    assert!(!at("run/homecloud-link.lock").exists() && !at("masked").exists(), "the lock and the masks are gone after");
+    // Vellum's own failure is said in code=, the interface a hook left stopped is started again, and the action is
+    // taken back, the interface then started without the mods
     std::fs::write(at("vcode"), "1").unwrap();
     std::fs::write(at("state"), "inactive").unwrap();
     let (code, said, log) = run("vellum-del demo", "");
     assert_eq!(code, Some(0));
-    assert!(said.ends_with("code=1 ui=started") && log.contains("vellum del demo guarded") && log.contains("xovi-start guarded"), "{said}\n{log}");
+    assert!(said.ends_with("code=1 ui=restored back=taken") && log.contains("vellum del demo guarded") && log.contains("xovi-start guarded"), "{said}\n{log}");
+    assert!(log.contains("vellum fix guarded") && log.contains("systemctl stop xochitl.service guarded\nsystemctl start xochitl.service\n"), "{log}");
     std::fs::write(at("vcode"), "0").unwrap();
     std::fs::write(at("state"), "active").unwrap();
     let (_, said, log) = run("vellum-upgrade all", "");
-    assert!(said.ends_with("code=0 ui=running") && log.contains("vellum upgrade -y guarded") && !log.contains("upgrade -y all"), "{log}");
+    assert!(said.ends_with("code=0 ui=running back=none") && log.contains("vellum upgrade -y guarded") && !log.contains("upgrade -y all"), "{said}\n{log}");
     assert!(run("vellum-upgrade demo", "").2.contains("vellum upgrade -y demo guarded"));
+    // the system partition's mods set up again after an OS update, its status said after; Vellum taken off
+    let vellum_stand_in = std::fs::read(at("home/root/.vellum/bin/vellum")).unwrap();
+    script("home/root/.vellum/bin/vellum", &format!("{guarded}\necho \"vellum $*$(guarded)\" >> \"{root}/log\"\nif [ \"$1 $2\" = \"reenable status\" ]; then echo ok; else echo \"vellum says $*\"; fi"));
+    let (code, said, log) = run("vellum-reenable", "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("vellum says reenable\nok\nhomecloud-link reenable ok\n") && said.ends_with("homecloud-link vellum vellum-reenable  code=0 ui=running back=none"), "{said}");
+    // each Vellum run in its own unit, the status after the reenable
+    let (first, second) = (log.find("vellum reenable guarded\n"), log.find("vellum reenable status guarded"));
+    assert!(first.is_some_and(|f| second.is_some_and(|s| f < s)) && log.matches("systemd-run --unit=homecloud-vellum-run").count() == 2, "{log}");
+    assert!(run("vellum-uninstall all", "").2.contains("vellum self uninstall --all -y guarded"));
+    assert!(run("vellum-uninstall keep", "").2.contains("vellum self uninstall -y guarded"));
+    for bad in ["vellum-uninstall some", "vellum-uninstall", "vellum-uninstall all extra", "vellum-reenable now", "vellum-uninstall ALL"] {
+        let (code, _, log) = run(bad, "");
+        assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
+    }
+    std::fs::write(at("home/root/.vellum/bin/vellum"), vellum_stand_in).unwrap();
     // names checked again; all is for upgrade only; another run holding the lock; a failing interface; no Vellum
-    for bad in ["vellum-add -x", "vellum-add a/b", "vellum-del all", "vellum-add", "vellum-add demo extra", "vellum-add $(reboot)"] {
+    for bad in ["vellum-add -x", "vellum-add a/b", "vellum-del all", "vellum-add", "vellum-add demo -1", "vellum-add demo 1/2", "vellum-del demo 1.0", "vellum-upgrade all 1.0", "vellum-add $(reboot)"] {
         let (code, _, log) = run(bad, "");
         assert_eq!((code, log.contains("vellum ")), (Some(2), false), "{bad}");
     }
     // a live run holds the lock: a shell's own pid, as sh sees it, with the boot and its start time
-    let lock = format!("{root}/run/homecloud-vellum.lock");
+    let lock = format!("{root}/run/homecloud-link.lock");
     let mut holder = Command::new("sh").arg("-c").arg(format!("echo \"$$ $(cat \"{root}/proc/sys/kernel/random/boot_id\") $(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)\" > \"{lock}\"; sleep 30; true")).spawn().unwrap();
-    while std::fs::read_to_string(at("run/homecloud-vellum.lock")).map_or(true, |s| s.trim().is_empty()) {
+    while std::fs::read_to_string(at("run/homecloud-link.lock")).map_or(true, |s| s.trim().is_empty()) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let (code, _, log) = run("vellum-add demo", "");
     let _ = holder.kill();
     let _ = holder.wait();
     assert_eq!((code, log.contains("vellum ")), (Some(5), false), "a live run's lock holds");
-    assert!(at("run/homecloud-vellum.lock").exists(), "and stays its");
-    std::fs::write(at("run/homecloud-vellum.lock"), "999999").unwrap();
+    assert!(at("run/homecloud-link.lock").exists(), "and stays its");
+    std::fs::write(at("run/homecloud-link.lock"), "999999").unwrap();
     assert_eq!(run("vellum-add demo", "").0, Some(0), "a lock whose run is gone is taken over");
+    // a run a dropped link left going in its unit is still Vellum's
+    std::fs::write(at("vrunning"), "").unwrap();
+    let (code, _, log) = run("vellum-add demo", "");
+    assert_eq!((code, log.contains("vellum ")), (Some(5), false));
+    assert!(run("vellum-log", "").1.ends_with("running=yes code=0"));
+    std::fs::remove_file(at("vrunning")).unwrap();
+    // the version the server planned: the one installed passes; another takes the action back (code 7)
+    let world = std::fs::read_to_string(v("etc/apk/world")).unwrap();
+    let (code, said, _) = run("vellum-add demo 1.0.0-r1", "");
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("code=0 ui=running back=none"), "{said}");
+    std::fs::write(v("etc/apk/world"), &world).unwrap();
+    let (code, said, log) = run("vellum-add demo 2.0-r0", "");
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=7 ui=restored back=taken"), "{said}");
+    assert!(log.contains("vellum fix guarded") && log.contains("systemctl start xochitl.service\n"), "taken back, the interface started without mods: {log}");
+    assert_eq!(std::fs::read_to_string(v("etc/apk/world")).unwrap(), world, "the world as it was");
+    assert_eq!(run("vellum-state", "").1.lines().find(|l| l.starts_with("snapshot ")), Some("snapshot restored"));
+    // an interface that does not settle after an add is taken back and left running
+    std::fs::write(at("breaks"), "").unwrap();
+    let (code, said, log) = run("vellum-add demo", "");
+    std::fs::remove_file(at("breaks")).unwrap();
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("code=7 ui=restored back=taken") && log.contains("vellum fix guarded"), "{said}\n{log}");
+    assert!(!at("down").exists(), "the interface runs");
+    assert_eq!(std::fs::read_to_string(v("etc/apk/world")).unwrap(), world);
     assert_eq!(run("vellum-add demo", "failed").0, Some(3), "not while the interface fails by itself");
     std::fs::remove_file(at("state")).unwrap();
     std::fs::remove_file(v("bin/vellum")).unwrap();
     assert_eq!(run("vellum-add demo", "").0, Some(6));
     assert_eq!(run("vellum-state", "").1, "homecloud-link vellum-state present=no");
+    assert_eq!(run("vellum-reenable", "").0, Some(6), "not without Vellum");
+    // the interface without the mods: xovi's stock start under the guard, its start limit reset first
+    std::fs::write(at("state"), "active").unwrap();
+    script("home/root/xovi/stock", &format!("{guarded}\necho \"xovi-stock$(guarded)\" >> \"{root}/log\""));
+    let (code, said, log) = run("stock", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link stock running"));
+    assert!(log.contains(&format!("systemctl stop xochitl.service guarded\n{reset}xovi-stock guarded")) && log.ends_with(unmask), "{log}");
+    std::fs::remove_file(at("home/root/xovi/stock")).unwrap();
+    assert!(run("stock", "").2.contains("systemctl start xochitl.service"), "without xovi's stock, the plain start");
+    assert_eq!(run("stock", "failed").0, Some(3), "not while the interface fails by itself");
+    // the hash table built again, and xovi's debug start: their output with no input, then the interface with the mods
+    assert_eq!(run("hashtab-rebuild", "").0, Some(6), "not without qt-resource-rebuilder's script");
+    script("home/root/xovi/rebuild_hashtable", &format!("{guarded}\necho \"rebuild$(guarded)\" >> \"{root}/log\"\nread -r x && echo \"read $x\"\necho \"hash table written\""));
+    let (code, said, log) = run_with("hashtab-rebuild", "", b"typed\n");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("hash table written") && !said.contains("read ") && said.ends_with("homecloud-link hashtab-rebuild code=0 yes"), "no input: {said}");
+    assert!(log.contains("rebuild guarded") && log.contains("xovi-start guarded") && log.ends_with(unmask), "{log}");
+    assert!(!at("home/root/.homecloud/hashtab-rebuild.log").exists());
+    script("home/root/xovi/debug", &format!("{guarded}\necho \"debug$(guarded)\" >> \"{root}/log\"\necho \"xovi: loaded\"\nexit 1"));
+    let (code, said, log) = run("xovi-debug", "");
+    assert!(code == Some(0) && said.contains("xovi: loaded") && said.ends_with("code=1 yes") && log.contains("debug guarded"), "{said}");
+    // the sleep screen: a PNG with its sum, named under [General] while the interface is stopped; reset takes it away
+    // BusyBox's hexdump, as the tablet has it, from od here
+    script("bin/hexdump", "od -An -v -tx1 | tr -d ' \\n'");
+    let conf = at("home/root/.config/remarkable/xochitl.conf");
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    std::fs::write(&conf, "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n").unwrap();
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], b"made up picture"].concat();
+    let (code, said, log) = run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link sleep-screen ") && said.ends_with("/home/root/.homecloud/sleep-screen.png yes"), "{said}");
+    let set_conf = std::fs::read_to_string(&conf).unwrap();
+    assert!(set_conf.starts_with("[General]\nAirplaneMode=false\nSleepScreenPath=") && set_conf.ends_with("/home/root/.homecloud/sleep-screen.png\n[Wifi]\nx=1\n"), "{set_conf}");
+    assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), png);
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.contains("xovi-start guarded") && log.ends_with(unmask), "{log}");
+    let again = [&png[..], b" again"].concat();
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&again)), "", &again).0, Some(0));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap().matches("SleepScreenPath=").count(), 1, "the line is replaced, not added twice");
+    // settings that are not written leave the picture as it was, and nothing of the attempt behind: here the new
+    // picture is already in place when xochitl.conf cannot be replaced
+    script("bin/mv", "for a; do last=$a; done\ncase $last in */xochitl.conf) exit 1 ;; esac\nfor m in /bin/mv /usr/bin/mv; do [ -x \"$m\" ] && exec \"$m\" \"$@\"; done\nexit 1");
+    let third = [&png[..], b" third"].concat();
+    let (code, said, _) = run_with(&format!("sleep-screen {}", super::proxy::sha256(&third)), "", &third);
+    assert_eq!(code, Some(4), "{said}");
+    assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), again, "the old picture is back after a failed write");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap().matches("SleepScreenPath=").count(), 1);
+    for left in ["home/root/.homecloud/sleep-screen.png.homecloud", "home/root/.homecloud/sleep-screen.png.before", "home/root/.config/remarkable/xochitl.conf.homecloud"] {
+        assert!(!at(left).exists(), "{left}");
+    }
+    std::fs::remove_file(at("bin/mv")).unwrap();
+    let text = b"not a picture".to_vec();
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&text)), "", &text).0, Some(4));
+    assert_eq!(std::fs::read(at("home/root/.homecloud/sleep-screen.png")).unwrap(), again, "nothing changes for a file that is not a PNG");
+    assert_eq!(run_with(&format!("sleep-screen {}", "0".repeat(64)), "", &png).0, Some(4), "a picture that did not arrive whole");
+    assert_eq!(run("sleep-screen reset", "").0, Some(0));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    assert!(!at("home/root/.homecloud/sleep-screen.png").exists());
+    // a new picture whose settings are not written is taken away again: there was none before
+    script("bin/sync", "exit 1");
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png).0, Some(4));
+    assert!(!at("home/root/.homecloud/sleep-screen.png").exists(), "the new picture is removed after a failed write");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    std::fs::remove_file(at("bin/sync")).unwrap();
+    // each copy of the settings is named as the other copies are, and only the five newest stay
+    for _ in 0..4 {
+        assert_eq!(run("sleep-screen reset", "").0, Some(0));
+    }
+    let copies: Vec<String> = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(copies.len(), 5, "{copies:?}");
+    assert!(copies.iter().all(|c| {
+        let p: Vec<&str> = c.strip_prefix("xochitl.conf.").unwrap_or("").split('.').collect();
+        p.len() == 2 && p[0].len() == 16 && p[0].ends_with('Z') && p[1].len() == 6 && p[1].bytes().all(|b| b.is_ascii_digit())
+    }), "{copies:?}");
+    for bad in ["sleep-screen picture", "sleep-screen RESET", &format!("sleep-screen {}", "A".repeat(64)), &format!("sleep-screen {}", "0".repeat(63))] {
+        assert_eq!(run(bad, "").0, Some(2), "{bad}");
+    }
+    std::fs::write(&conf, "[Wifi]\nx=1\n").unwrap();
+    assert_eq!(run_with(&format!("sleep-screen {}", super::proxy::sha256(&png)), "", &png).0, Some(4), "not without [General]");
+    // unpaired here: the tablet's tokens taken out of xochitl.conf while the interface is stopped, a copy kept first
+    let paired = "[General]\nAirplaneMode=false\ndevicetoken=CHANGE_ME\nusertoken=CHANGE_ME\n[Wifi]\nx=1\n";
+    std::fs::write(&conf, paired).unwrap();
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired yes"), "{log}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[General]\nAirplaneMode=false\n[Wifi]\nx=1\n");
+    assert!(log.contains("systemctl stop xochitl.service guarded") && log.ends_with(unmask), "{log}");
+    let copies = std::fs::read_dir(at("home/root/.homecloud/backup")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect::<Vec<_>>();
+    assert!(copies.iter().any(|c| c == paired), "the copy kept first");
+    // a tablet that holds no token is left as it is, its interface not restarted
+    let (code, said, log) = run("unpair", "");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link unpaired already"));
+    assert!(!log.contains("systemctl"), "{log}");
+    // settings that can not be written stay as they were, with nothing of the attempt behind
+    std::fs::write(&conf, paired).unwrap();
+    script("bin/sync", "exit 1");
+    assert_eq!(run("unpair", "").0, Some(4));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud").exists());
+    std::fs::remove_file(at("bin/sync")).unwrap();
+    assert_eq!(run("unpair", "failed").0, Some(3), "not while the interface fails by itself");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), paired);
+    assert_eq!(run("unpair now", "").0, Some(2), "no word");
+    // rmKeepAwake: its own program answers on, off and status in one line, and is its own installer; without it the
+    // dispatcher says not installed in the same line, with 3
+    script("bin/uname", "echo aarch64");
+    let (code, said, _) = run("keepawake status", "");
+    assert_eq!((code, said.as_str()), (Some(3), "rmkeepawake status installed=no switch=off holding=no reasons=none until=0 poked=0"));
+    for bad in ["keepawake sleep", "keepawake", "keepawake-setup reinstall", "keepawake-file abc"] {
+        assert_eq!(run(bad, "").0, Some(2), "{bad}");
+    }
+    let ka = format!("{root}/home/root/rmkeepawake");
+    let program = format!(
+        "#!/bin/sh\nd=\"{ka}\"\nline() {{ echo \"rmkeepawake status version=0.1.0 installed=yes repair=no switch=$(cat \"$d/switch\" 2>/dev/null || echo off) holding=no reasons=none until=0 poked=0\"; }}\n\
+         case \"$1\" in install) mkdir -p \"$d\"; cp \"$0\" \"$d/rmkeepawake\"; echo 'writing its service'; echo 'rmkeepawake installed restart=no' ;; \
+         repair) echo 'rmkeepawake repaired restart=no' ;; uninstall) rm -rf \"$d\"; echo 'rmkeepawake uninstalled restart=no' ;; \
+         on|off) echo \"$1\" > \"$d/switch\"; line ;; status) line ;; *) exit 2 ;; esac\n"
+    );
+    let sum = super::proxy::sha256(program.as_bytes());
+    assert_eq!(run("keepawake-setup install", "").0, Some(1), "no program sent");
+    assert_eq!(run("keepawake-setup repair", "").0, Some(3), "nothing to repair");
+    // the program is kept only whole, with the sum the server pinned, and only on aarch64
+    assert_eq!(run_with(&format!("keepawake-file {}", super::proxy::sha256(b"x")), "", program.as_bytes()).0, Some(4));
+    script("bin/uname", "echo armv7l");
+    assert_eq!(run_with(&format!("keepawake-file {sum}"), "", program.as_bytes()).0, Some(5));
+    script("bin/uname", "echo aarch64");
+    let (code, said, _) = run_with(&format!("keepawake-file {sum}"), "", program.as_bytes());
+    assert_eq!((code, said.as_str()), (Some(0), format!("homecloud-link written {root}/home/root/.homecloud/rmkeepawake.new").as_str()));
+    let (code, said, log) = run("keepawake-setup install", "");
+    assert_eq!(code, Some(0), "{said} {log}");
+    assert!(said.contains("writing its service") && said.ends_with("homecloud-link keepawake install done"), "its own output, then the dispatcher's line: {said}");
+    assert!(at("home/root/rmkeepawake/rmkeepawake").exists() && !at("home/root/.homecloud/rmkeepawake.new").exists(), "the sent program goes once installed");
+    assert!(!log.contains("xochitl"), "the interface is left alone: {log}");
+    // on and off beside anything: no lock, and the line the program says after
+    let (code, said, log) = run("keepawake on", "");
+    assert_eq!((code, said.as_str()), (Some(0), "rmkeepawake status version=0.1.0 installed=yes repair=no switch=on holding=no reasons=none until=0 poked=0"), "{log}");
+    assert!(!at("run/homecloud-link.lock").exists());
+    assert!(run("keepawake status", "").1.contains(" switch=on "));
+    assert!(run("pieces", "").1.contains(" keepawake=0.1.0"), "its version in pieces");
+    assert_eq!(run("keepawake-setup repair", "").1.lines().last(), Some("homecloud-link keepawake repair done"));
+    assert_eq!(run("keepawake-setup uninstall", "").1.lines().last(), Some("homecloud-link keepawake uninstall done"));
+    assert!(!at("home/root/rmkeepawake").exists());
+    assert!(run("pieces", "").1.contains(" keepawake=none"));
+    // a program that says no last line failed, whatever its code
+    std::fs::create_dir_all(at("home/root/rmkeepawake")).unwrap();
+    script("home/root/rmkeepawake/rmkeepawake", "echo 'could not write its service'");
+    assert_eq!(run("keepawake-setup repair", "").0, Some(1));
+    std::fs::remove_dir_all(at("home/root/rmkeepawake")).unwrap();
+    script("bin/uname", "echo armv7l");
+    assert!(run("pieces", "").1.contains(" keepawake=nobuild"), "no build for rM1 and rM2");
+    std::fs::remove_file(at("bin/uname")).unwrap();
+    let _ = std::fs::remove_dir_all(at("home/root/.homecloud/backup"));
+    std::fs::remove_file(&conf).unwrap();
     // automatic updates: one line of xochitl.conf, a copy kept first, the service stopped or started, and read back
     let conf = at("home/root/.config/remarkable/xochitl.conf");
     std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
@@ -1978,7 +2382,7 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     assert_eq!(code, Some(4), "{log}");
     assert_eq!(std::fs::read_to_string(&conf).unwrap(), settings, "put back");
     assert_eq!(log.matches("systemctl stop xochitl.service guarded").count(), 2, "{log}");
-    assert!(log.ends_with("xovi-start guarded\nsystemctl unmask --runtime remarkable-fail.service emergency.target\n") && !at("masked").exists(), "{log}");
+    assert!(log.ends_with("xovi-start guarded\nsystemctl unmask --runtime remarkable-fail.service emergency.target rm-emergency.service\n") && !at("masked").exists(), "{log}");
     assert!(!at("home/root/.config/remarkable/xochitl.conf.homecloud-before").exists());
     // Backup and restore: the documents and settings as a tar, and put back over what is there
     let docs = at("home/root/.local/share/remarkable/xochitl");
@@ -2101,7 +2505,10 @@ fn the_dispatcher_resets_the_start_limit_and_leaves_a_failing_interface_alone() 
     swap_finished(&log);
     assert!(!run("replaced-list", "").1.contains("swap pending"));
     cut_swap();
-    let (_, _, log) = run("trial maybe", "");
+    let (code, _, _) = run("trial maybe", "");
+    assert_eq!(code, Some(2));
+    assert!(at("home/root/.homecloud/swap.journal").exists(), "a word refused before the lock finishes nothing");
+    let (_, _, log) = run("code abcdefgh", "");
     swap_finished(&log);
     // a run cut off while it had the interface stopped finishes the swap it left before the interface starts
     std::fs::write(
@@ -2276,7 +2683,7 @@ async fn the_fonts_in_the_tablets_interface_are_kept_and_the_program_is_not() {
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let plan = Action::FetchFonts.plan();
     assert!(plan.check().is_ok() && !plan.steps.iter().any(|s| matches!(s, Step::Write { .. })), "nothing on the tablet changes");
     assert_eq!(Action::from_name("fetch-fonts"), Some(Action::FetchFonts));
@@ -2292,7 +2699,7 @@ async fn the_fonts_in_the_tablets_interface_are_kept_and_the_program_is_not() {
     // an older dispatcher is asked to link again
     let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, 7).await;
     links.probe("RM03B0000000000", &address).await.unwrap();
-    links.link("RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, "RM03B0000000000", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(links.run("RM03B0000000000", Action::FetchFonts, &Input { fonts, ..Input::default() }).await.unwrap_err(), LinkError::Outdated);
 }
 
@@ -2348,7 +2755,7 @@ async fn repair_writes_a_clients_config_again_restarts_and_checks_it() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // the Home cloud page's config: a new token, written, the interface restarted, the file read back
     let cloud = Input { cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), client: "homecloud".into(), ..Input::default() };
     let done = links.run(DEVICE, Action::RepairConfig, &cloud).await.unwrap();
@@ -2396,24 +2803,64 @@ async fn vellum_actions_run_through_the_link_with_their_names_checked_first() {
     assert_eq!(links.vellum(DEVICE, "vellum-state", "").await.unwrap_err(), LinkError::NotLinked);
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let read = links.vellum(DEVICE, "vellum-state", "").await.unwrap();
     assert!(read.code == Some(0) && read.stdout.contains("installed demo 1.0.0-r1"));
     let added = links.vellum(DEVICE, "vellum-add", "demo").await.unwrap();
     assert!(added.stdout.trim_end().ends_with("code=0 ui=running"), "{}", added.stdout);
     links.vellum(DEVICE, "vellum-upgrade", "all").await.unwrap();
-    assert_eq!(state.lock().unwrap().vellum, ["vellum-add demo", "vellum-upgrade all"]);
+    // the version the server planned goes as the third word; the last run's output is read back
+    links.vellum_planned(DEVICE, "vellum-upgrade", "demo", "1.1.0-r0").await.unwrap();
+    assert!(links.vellum_planned(DEVICE, "vellum-log", "", "").await.unwrap().stdout.contains("running=no code=0"));
+    for (action, arg, version) in [("vellum-del", "demo", "1.0"), ("vellum-upgrade", "all", "1.0"), ("vellum-add", "demo", "-1"), ("vellum-add", "demo", "1 0"), ("vellum-log", "", "1.0"), ("vellum-log", "demo", "")] {
+        assert!(matches!(links.vellum_planned(DEVICE, action, arg, version).await, Err(LinkError::Refused(_))), "{action} {arg} {version}");
+    }
+    assert_eq!(state.lock().unwrap().vellum, ["vellum-add demo", "vellum-upgrade all", "vellum-upgrade demo 1.1.0-r0"]);
     assert!(!links.info(DEVICE).unwrap().system.is_empty(), "the system is read again after a write");
     // not while the interface fails by itself; not with an older dispatcher
     state.lock().unwrap().failing = true;
     assert_eq!(links.vellum(DEVICE, "vellum-del", "demo").await.unwrap_err(), LinkError::Failing);
     state.lock().unwrap().failing = false;
-    assert_eq!(state.lock().unwrap().vellum.len(), 2);
+    assert_eq!(state.lock().unwrap().vellum.len(), 3);
     let (older, _) = tablet_with(host_key(4), "SSH-2.0-dropbear_2025.89", false, VELLUM_DISPATCHER - 1).await;
     let other = Links::new(data.path());
     other.probe("RM02B0000000002", &older).await.unwrap();
-    other.link("RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&other, "RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
     assert_eq!(other.vellum("RM02B0000000002", "vellum-state", "").await.unwrap_err(), LinkError::Outdated);
+    // a planned version and the log need dispatcher 61
+    let (before, before_state) = tablet_with(host_key(5), "SSH-2.0-dropbear_2025.89", false, VELLUM_TRIAL_DISPATCHER - 1).await;
+    other.probe("RM02B0000000003", &before).await.unwrap();
+    confirm_link(&other, "RM02B0000000003", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-add", "demo", "1.0.0-r1").await.unwrap_err(), LinkError::Outdated);
+    assert_eq!(other.vellum_planned("RM02B0000000003", "vellum-log", "", "").await.unwrap_err(), LinkError::Outdated);
+    assert!(before_state.lock().unwrap().vellum.is_empty(), "nothing ran");
+    // a link that ends before the tablet's action does: the server reads the unit's log over a new connection
+    state.lock().unwrap().drops_vellum = true;
+    let logs = state.lock().unwrap().vellum_logs;
+    let e = links.vellum(DEVICE, "vellum-add", "demo").await.unwrap_err().to_string();
+    assert!(e.contains("the link ended before the tablet's Vellum action did") && e.contains("the tablet finishes it"), "{e}");
+    assert_eq!(state.lock().unwrap().vellum_logs, logs + 1, "vellum-log read after");
+    // a writing action needs the dispatcher whose unit carries it whole; reading does not
+    let (unitless, unitless_state) = tablet_with(host_key(6), "SSH-2.0-dropbear_2025.89", false, VELLUM_UNIT_DISPATCHER - 1).await;
+    other.probe("RM02B0000000004", &unitless).await.unwrap();
+    confirm_link(&other, "RM02B0000000004", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.vellum("RM02B0000000004", "vellum-add", "demo").await.unwrap_err(), LinkError::Outdated);
+    assert!(other.vellum("RM02B0000000004", "vellum-state", "").await.is_ok());
+    assert!(unitless_state.lock().unwrap().vellum.is_empty(), "nothing ran");
+    // several names in one vellum-del: their form is checked first, and they need dispatcher 65
+    let seventeen = (0..17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+    for arg in [",demo", "demo,", "demo,,other", "demo,all", "demo,-x", "demo other", seventeen.as_str()] {
+        assert!(matches!(links.vellum_planned(DEVICE, "vellum-del", arg, "").await, Err(LinkError::Refused(_))), "{arg}");
+    }
+    assert!(matches!(links.vellum_planned(DEVICE, "vellum-add", "demo,other", "").await, Err(LinkError::Refused(_))));
+    let ran = state.lock().unwrap().vellum.len();
+    let _ = links.vellum(DEVICE, "vellum-del", "demo,other").await;
+    assert_eq!(state.lock().unwrap().vellum.get(ran).map(String::as_str), Some("vellum-del demo,other"), "one action for both");
+    let (single, single_state) = tablet_with(host_key(7), "SSH-2.0-dropbear_2025.89", false, super::VELLUM_MANY_DISPATCHER - 1).await;
+    other.probe("RM02B0000000005", &single).await.unwrap();
+    confirm_link(&other, "RM02B0000000005", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.vellum("RM02B0000000005", "vellum-del", "demo,other").await.unwrap_err(), LinkError::Outdated);
+    assert!(single_state.lock().unwrap().vellum.is_empty(), "nothing ran");
 }
 
 #[tokio::test]
@@ -2422,7 +2869,7 @@ async fn the_converter_is_installed_from_the_image_and_removed() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // an image without the program refuses before anything is written
     super::converter::set_program(Some(data.path().join("no-such-program")));
     assert!(matches!(links.run(DEVICE, Action::InstallConverter, &Input::default()).await.unwrap_err(), LinkError::Refused(e) if e.contains("no rm-convert")));
@@ -2559,7 +3006,7 @@ async fn settings_and_backups_go_through_the_link() {
     let links = Arc::new(Links::new(data.path()));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // Settings: read without the secret's value, copies newest first and only by their own names
     let conf = links.conf_read(DEVICE).await.unwrap();
     assert_eq!(conf["sections"][0]["settings"][1], serde_json::json!({"key": "UserToken", "hidden": true}));
@@ -2582,7 +3029,7 @@ async fn settings_and_backups_go_through_the_link() {
     // a backup runs on its own, holding the tablet, and is kept only whole, readable by the server alone
     let wait = |links: Arc<Links>| async move {
         for _ in 0..100 {
-            let list = links.backup_list(DEVICE);
+            let list = links.backup_list(DEVICE, ACCOUNT);
             if list["job"]["ended"].as_str().is_some_and(|e| !e.is_empty()) {
                 return list;
             }
@@ -2590,35 +3037,37 @@ async fn settings_and_backups_go_through_the_link() {
         }
         panic!("the job did not end");
     };
-    links.backup_start(DEVICE, None).unwrap();
-    assert!(matches!(links.backup_start(DEVICE, None), Err(LinkError::Busy)), "one at a time");
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
+    assert!(matches!(links.backup_start(DEVICE, None, ACCOUNT), Err(LinkError::HeldBy(h)) if h == "a backup"), "one at a time");
     let list = wait(links.clone()).await;
     assert_eq!((list["job"]["kind"].as_str(), list["job"]["error"].as_str(), list["job"]["total"].as_u64()), (Some("backup"), Some(""), Some(4096)));
     let name = list["backups"][0]["name"].as_str().unwrap().to_string();
     assert!(super::backup::backup_name(&name) && list["job"]["ended"] == name.as_str(), "{list}");
-    let kept = links.backup_path(DEVICE, &name).unwrap();
-    assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 1, "nothing but the backup is left");
+    assert!(list["job"]["files"].as_u64().is_some_and(|f| f > 0), "a kept backup says how many files its check read: {list}");
+    let kept = links.backup_path(DEVICE, &name, ACCOUNT).unwrap();
+    assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 2, "nothing but the backup and its record is left");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
     }
     // put back: the documents, and the settings as a copy, nothing else
-    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
     let list = wait(links.clone()).await;
     assert_eq!((list["job"]["kind"].as_str(), list["job"]["ended"].as_str()), (Some("restore"), Some("restored")), "{list}");
     let (command, input) = state.lock().unwrap().ran.last().unwrap().clone();
     let sent: Vec<String> = super::tar::files(input.as_bytes()).into_iter().map(|(n, _)| n).collect();
     assert_eq!(command, format!("restore {} {}", input.len(), super::proxy::sha256(input.as_bytes())), "the size and the sha256 of what is sent");
     assert_eq!(sent, [".local/share/remarkable/xochitl/aaaa-1111.metadata".to_string(), format!(".homecloud/backup/xochitl.conf.{}.0", name.trim_end_matches(".tar"))]);
-    assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 1, "the stream sent is not kept");
+    assert_eq!(list["job"]["files"].as_u64(), Some(sent.len() as u64), "a put back says how many files it sends: {list}");
+    assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 2, "the stream sent is not kept");
     // a restore on software it was not tested on is refused, and says so in the job
     state.lock().unwrap().version = Some("3.30.0.1".into());
     links.check(DEVICE).await.unwrap();
-    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
     let list = wait(links.clone()).await;
     assert!(list["job"]["error"].as_str().unwrap().contains("not tested"), "{list}");
-    assert!(matches!(links.backup_start(DEVICE, Some("../link.json".into())), Err(LinkError::Refused(_))));
+    assert!(matches!(links.backup_start(DEVICE, Some("../link.json".into()), ACCOUNT), Err(LinkError::Refused(_))));
     // what put backs replaced: listed with what the tablet says of each, and taken back by name, only a name of its
     // own form reaching the tablet
     state.lock().unwrap().version = Some("3.29.1.0".into());
@@ -2633,8 +3082,9 @@ async fn settings_and_backups_go_through_the_link() {
     for bad in ["../x", "20261217T180000Z", "20261217T180000Z.4 2", "2026121xT180000Z.4"] {
         assert!(matches!(links.replaced_restore(DEVICE, bad).await, Err(LinkError::Refused(_))), "{bad}");
     }
-    links.backup_delete(DEVICE, &name).unwrap();
-    assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
+    links.backup_delete(DEVICE, &name, ACCOUNT).unwrap();
+    assert!(links.backup_list(DEVICE, ACCOUNT)["backups"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(kept.parent().unwrap()).unwrap().count(), 0, "the record goes with the backup");
 }
 
 #[tokio::test]
@@ -2643,7 +3093,7 @@ async fn files_go_through_the_link_with_the_path_on_the_input() {
     let links = Links::new(data.path());
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let items = links.files_list(DEVICE, "/home/root").await.unwrap();
     let names: Vec<(&str, &str)> = items.iter().map(|i| (i["name"].as_str().unwrap(), i["kind"].as_str().unwrap())).collect();
     assert_eq!(names, [("alpha", "folder"), ("Zeta", "folder"), ("b.txt", "file"), ("out", "link")], "folders first, by name; a name with a slash is left out");
@@ -2694,8 +3144,13 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         _ => unix(dir.path()),
     };
     let at = |p: &str| dir.path().join(p);
-    for d in ["bin", "usr/sbin", "etc", "run", "home/root", "sys/devices/platform/lpgpr", "sys/class/power_supply/battery", "proc/sys/kernel/random"] {
+    for d in ["bin", "usr/sbin", "etc", "run", "home/root", "sys/devices/platform/lpgpr", "sys/class/power_supply/battery", "sys/class/power_supply/elants-marker-battery", "sys/class/power_supply/charger", "proc/sys/kernel/random"] {
         std::fs::create_dir_all(at(d)).unwrap();
+    }
+    // the supplies as a Paper Pro Move has them: the pen's marker first, of type Wireless at 0%, then the charger
+    // and the tablet's own battery
+    for (p, v) in [("elants-marker-battery/type", "Wireless"), ("elants-marker-battery/capacity", "0"), ("charger/type", "USB"), ("charger/online", "0"), ("battery/type", "Battery"), ("battery/status", "Discharging")] {
+        std::fs::write(at(&format!("sys/class/power_supply/{p}")), v).unwrap();
     }
     let set = |p: &str, v: &str| std::fs::write(at(p), v).unwrap();
     let get = |p: &str| std::fs::read_to_string(at(p)).unwrap_or_default();
@@ -2724,7 +3179,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         "bin/systemctl",
         &format!(
             "case \"$1 $3\" in 'is-active '*) [ -f \"{root}/sshup\" ] && echo active && exit 0; echo inactive; exit 3 ;; 'show ActiveState') cat \"{root}/unitstate\" 2>/dev/null || echo inactive ;; 'show SubState') cat \"{root}/unitsub\" 2>/dev/null ;; 'show InvocationID') echo abc ;; \
-             *) echo \"systemctl $*\" >> \"{log}\"; [ \"$1\" = stop ] && rm -f \"{root}/unitstate\" \"{root}/unitsub\" ;; esac"
+             *) echo \"systemctl $*\" >> \"{log}\"; [ \"$1\" = stop ] && rm -f \"{root}/unitstate\" \"{root}/unitsub\"; true ;; esac"
         ),
     );
     script("bin/reboot", &format!("echo reboot >> \"{log}\""));
@@ -2733,6 +3188,7 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         .replace("/home/root/", &format!("{root}/home/root/"))
         .replace("/usr/sbin/rootdev", &format!("{root}/usr/sbin/rootdev"))
         .replace("/usr/sbin/swupdate-from-image-file", &format!("{root}/usr/sbin/swupdate-from-image-file"))
+        .replace("/usr/lib/swupdate/", &format!("{root}/usr/lib/swupdate/"))
         .replace("/sys/", &format!("{root}/sys/"))
         .replace(" /etc/os-release", &format!(" {root}/etc/os-release"))
         .replace("/etc/hwrevision", &format!("{root}/etc/hwrevision"))
@@ -2770,6 +3226,8 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         let _ = stdin.write_all(input);
         drop(stdin);
         let out = child.wait_with_output().unwrap();
+        // what the last run said on its standard error, for the refusals that name a reason
+        std::fs::write(at("stderr"), &out.stderr).unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), std::fs::read_to_string(at("log")).unwrap_or_default())
     };
     let run = |action: &str| run_with(action, b"");
@@ -2780,10 +3238,10 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("sys/class/power_supply/battery/capacity", "80");
     set("fsck", "0");
     set("standby", "3.28.0.2");
-    assert_eq!(run("os-state").1, format!("homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=none boot={sum1}"));
+    assert_eq!(run("os-state").1, format!("homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=none boot={sum1} battery=80/0"));
     // the board and its revision, as one word
     set("etc/hwrevision", "chiappa 1.0\n");
-    assert!(run("os-state").1.ends_with(&format!(" install=none hw=chiappa/1.0 boot={sum1}")));
+    assert!(run("os-state").1.ends_with(&format!(" install=none hw=chiappa/1.0 boot={sum1} battery=80/0")));
     // the other slot is checked read only, and the mount is gone after
     let (code, said, log) = run("os-check 2");
     assert_eq!((code, said), (Some(0), format!("homecloud-link os-check slot=2 fsck=ok version=3.28.0.2 boot={sum0}")));
@@ -2802,8 +3260,31 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     longer.extend_from_slice(b" and more");
     let (code, _, log) = run_with(&format!("os-install {} {sum}", image.len()), &longer);
     assert!(code == Some(4) && !log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "a longer image is not installed: {log}");
-    set("sys/class/power_supply/battery/capacity", "30");
-    assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not on a low battery");
+    // the tablet's own battery, not the pen's: below 50% on battery is refused, saying so; from 20% while it charges
+    set("sys/class/power_supply/battery/capacity", "39");
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    let said = get("stderr");
+    assert!(code == Some(4) && said.contains("Battery at 39%. Plug in the charger, or wait until 50%."), "not on a low battery: {said}");
+    set("sys/class/power_supply/charger/online", "1");
+    set("sys/class/power_supply/battery/capacity", "19");
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    let said = get("stderr");
+    assert!(code == Some(4) && said.contains("Battery at 19% while charging. Wait until 20%."), "not below 20% while charging: {said}");
+    set("sys/class/power_supply/battery/capacity", "80");
+    set("sys/class/power_supply/charger/online", "0");
+    // a level not read is refused: the battery's capacity gone, with the pen's supply still there
+    std::fs::remove_file(at("sys/class/power_supply/battery/capacity")).unwrap();
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    assert!(code == Some(4) && get("stderr").contains("the battery level could not be read"), "not with the level unread: {}", get("stderr"));
+    // a device's battery (scope=Device, as a stylus or keyboard may say) is skipped, even full and listed first
+    std::fs::create_dir_all(at("sys/class/power_supply/a-keyboard")).unwrap();
+    for (p, v) in [("type", "Battery"), ("scope", "Device"), ("capacity", "100"), ("status", "Full")] {
+        set(&format!("sys/class/power_supply/a-keyboard/{p}"), v);
+    }
+    set("sys/class/power_supply/battery/capacity", "39");
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    assert!(code == Some(4) && get("stderr").contains("Battery at 39%. Plug in the charger"), "a device's battery is not the tablet's: {}", get("stderr"));
+    std::fs::remove_dir_all(at("sys/class/power_supply/a-keyboard")).unwrap();
     set("sys/class/power_supply/battery/capacity", "80");
     set("held", "");
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not while the other slot is held open");
@@ -2819,6 +3300,27 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not without fuser");
         std::fs::rename(at("bin/fuser.off"), at("bin/fuser")).unwrap();
     }
+    // the updater's arguments must name the key that checks an image's signature
+    let args = at("usr/lib/swupdate/conf.d/09-swupdate-args");
+    std::fs::create_dir_all(args.parent().unwrap()).unwrap();
+    let key = at("usr/share/swupdate/key.pem");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "-----BEGIN PUBLIC KEY-----\n").unwrap();
+    let k = format!("{root}/usr/share/swupdate/key.pem");
+    for without in [
+        String::new(),
+        "SWUPDATE_ARGS=\"-v -H chiappa:1.0\"\n".into(),
+        "# -k /etc/key.pem\nSWUPDATE_ARGS=\"-v -kx\"\n".into(),
+        format!("SWUPDATE_ARGS=\"-v\" # -k {k}\n"),
+        "SWUPDATE_ARGS=\"-v -k $KEY\"\n".into(),
+        format!("SWUPDATE_ARGS=\" -k {k}.gone\"\n"),
+    ] {
+        std::fs::write(&args, &without).unwrap();
+        let (code, _, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+        assert_eq!(code, Some(4), "no -k: {without}");
+        assert!(!log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "{log}");
+    }
+    std::fs::write(&args, format!("SWUPDATE_ARGS=\" -k {k}\"\nSWUPDATE_ARGS+=\" -H chiappa:1.0 ${{selection}}\"\n")).unwrap();
     let (code, said, log) = run_with(&format!("os-install {} {sum}", image.len()), &image);
     assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-install started slot=2"));
     assert!(log.contains("--no-block --remain-after-exit --unit=homecloud-swupdate --service-type=oneshot") && log.contains("home/root/.homecloud/os/image.swu"), "{log}");
@@ -2826,6 +3328,9 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert!(run("os-state").1.contains(" install=running "));
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "one at a time");
     assert_eq!(run(&sw2).0, Some(4), "no switch while it writes");
+    let reboot2 = format!("os-reboot 2 3.28.0.2/{sum0}");
+    let (code, _, log) = run(&reboot2);
+    assert!(code == Some(4) && !log.contains("reboot"), "no restart while it writes: {log}");
     assert_eq!(run("os-done").0, Some(4), "not before it ends");
     set("unitsub", "exited");
     set("sys/devices/platform/lpgpr/swu_status", "1");
@@ -2834,7 +3339,43 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert!(said.starts_with("log Software updated") && !at("home/root/.homecloud/os/image.swu").exists());
     assert!(run("os-state").1.contains(" install=none "));
     assert_eq!(run(&sw2).0, Some(4), "not while an installed update waits for the restart");
+    // the restart that boots it, on its own press: only into the slot that waits, as the server saw it working, sound,
+    // with a bootloader and enough battery; never after a failed install
+    for words in ["os-reboot", "os-reboot now", "os-reboot 2"] {
+        assert_eq!(run(words).0, Some(2), "{words}");
+    }
+    let refused = |words: &str, why: &str| {
+        let (code, _, log) = run(words);
+        assert!(code == Some(4) && !log.contains("systemctl reboot") && !log.contains("mask"), "{why}: {log}");
+    };
+    refused(&format!("os-reboot 3 3.29.1.0/{sum1}"), "not into the running slot");
+    refused(&format!("os-reboot 2 3.28.0.1/{sum0}"), "not into a slot holding another version than was seen");
+    refused(&format!("os-reboot 2 3.28.0.2/{sum1}"), "nor with another boot partition");
+    set("fsck", "4");
+    refused(&reboot2, "nor into a slot whose filesystem has errors");
+    set("fsck", "0");
+    std::fs::write(at("dev/mmcblk0boot0"), vec![0u8; 65536]).unwrap();
+    refused(&format!("os-reboot 2 3.28.0.2/{}", super::proxy::sha256(&vec![0u8; 65536])), "nor with no bootloader there");
+    std::fs::write(at("dev/mmcblk0boot0"), &boot0).unwrap();
+    set("sys/class/power_supply/battery/capacity", "30");
+    refused(&reboot2, "nor on a low battery");
+    // nor when the tablet's own level is not read: only the pen's supply says one
+    std::fs::remove_file(at("sys/class/power_supply/battery/capacity")).unwrap();
+    refused(&reboot2, "nor when the battery level is not read");
+    assert!(get("stderr").contains("the battery level could not be read"), "{}", get("stderr"));
+    set("sys/class/power_supply/battery/capacity", "80");
+    set("unitstate", "failed");
+    refused(&reboot2, "nor after a failed install");
+    std::fs::remove_file(at("unitstate")).unwrap();
+    // through the crash guard, whose masks stay for the shutdown
+    let (code, said, log) = run(&reboot2);
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link os-reboot yes"));
+    assert!(log.contains("systemctl mask --runtime remarkable-fail.service") && log.contains("systemctl reboot") && !log.contains("unmask"), "{log}");
+    // as the restart empties /run
+    std::fs::remove_file(at("run/homecloud-link.guard")).unwrap();
     set("sys/devices/platform/lpgpr/swu_status", "0");
+    let (code, _, log) = run(&reboot2);
+    assert!(code == Some(4) && !log.contains("reboot") && !log.contains("mask"), "nothing waits for a restart: {log}");
     // the switch: only to a sound slot that holds a version, read back, and nothing restarts
     set("fsck", "4");
     let (code, _, log) = run(&sw2);
@@ -2897,12 +3438,14 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     // the tailnet address with keys only, and gone again with off
     std::fs::create_dir_all(at("home/root/xovi/scripts/post-start")).unwrap();
     script("bin/ip", &format!("[ -f \"{root}/ts\" ] && echo '5: tailscale0    inet 100.100.1.2/32 scope global tailscale0'"));
+    // never the machine's own Tailscale
+    script("bin/tailscale", "exit 1");
     assert_eq!(run("tailnet-ssh on").0, Some(4), "not without Tailscale");
     set("ts", "");
     set("sys/devices/platform/lpgpr/secboot", "unlocked");
     let (code, said, log) = run("tailnet-ssh on");
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222"), "{said}");
+    assert!(said.starts_with("homecloud-link tailnet-ssh hook=yes unit=") && said.ends_with(" address=100.100.1.2:2222 tssh=unknown"), "{said}");
     let hook = get("home/root/xovi/scripts/post-start/homecloud-ssh.sh");
     assert!(hook.contains("dropbear -F -E -s -G root -p \"$ip:2222\"") && hook.contains("--unit=homecloud-ssh"), "keys only, on the tailnet address: {hook}");
     assert!(log.contains("systemd-run --unit=homecloud-ssh"), "started now: {log}");
@@ -2913,6 +3456,13 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     assert_eq!((code, said.contains("hook=no")), (Some(0), true));
     assert!(!at("home/root/xovi/scripts/post-start/homecloud-ssh.sh").exists());
     assert_eq!(run("tailnet-ssh maybe").0, Some(2));
+    // whether Tailscale SSH answers port 22 itself, from Tailscale's own settings
+    script("bin/tailscale", &format!("[ \"$1 $2\" = \"debug prefs\" ] && cat \"{root}/prefs\""));
+    set("prefs", "{\n  \"RunSSH\": true,\n  \"WantRunning\": true\n}\n");
+    assert!(run("tailnet-ssh state").1.ends_with(" tssh=yes"));
+    set("prefs", "{\n  \"RunSSH\": false\n}\n");
+    assert!(run("tailnet-ssh state").1.ends_with(" tssh=no"));
+    script("bin/tailscale", "exit 1");
     // a tablet without the slot tools
     std::fs::remove_file(at("usr/sbin/rootdev")).unwrap();
     assert_eq!(run("os-state").0, Some(6));
@@ -2999,9 +3549,15 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     let links = Arc::new(Links::new(data.path()));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let st = links.os_state(DEVICE).await.unwrap();
     assert_eq!((st["running"].as_u64(), st["next"].as_u64(), st["other"].as_u64(), st["pending"].as_bool()), (Some(3), Some(3), Some(2), Some(false)));
+    assert_eq!((st["battery"]["percent"].as_u64(), st["battery"]["charging"].as_bool(), st["heldBy"].as_str()), (Some(76), Some(true), None));
+    // a read while another action holds the tablet still answers, and says what holds it
+    {
+        let _held = links.hold_as(DEVICE, "a backup").unwrap();
+        assert_eq!(links.os_state(DEVICE).await.unwrap()["heldBy"].as_str(), Some("a backup"));
+    }
     let check = links.os_check(DEVICE, 2).await.unwrap();
     assert_eq!((check["sound"].as_bool(), check["version"].as_str()), (Some(true), Some("3.28.0.2")));
     assert!(matches!(links.os_check(DEVICE, 4).await, Err(LinkError::Refused(_))));
@@ -3054,7 +3610,7 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     let (command, input) = state.lock().unwrap().ran.iter().rfind(|(c, _)| c.starts_with("os-install")).unwrap().clone();
     assert_eq!((command, input.into_bytes()), (format!("os-install {} {}", image.len(), super::proxy::sha256(&image)), image.clone()));
     assert!(!upload.exists(), "the server keeps no image once it is sent");
-    assert!(links.backup_list(DEVICE)["job"].is_null(), "an install is not a backup");
+    assert!(links.backup_list(DEVICE, ACCOUNT)["job"].is_null(), "an install is not a backup");
     assert_eq!(links.info(DEVICE).unwrap().slots.get("2").map(String::as_str), Some("installing"));
     let done = links.os_done(DEVICE).await.unwrap();
     assert_eq!((done["worked"].as_bool(), done["pending"].as_bool(), done["log"][0].as_str()), (Some(true), Some(true), Some("Software updated")));
@@ -3083,7 +3639,7 @@ async fn the_link_falls_back_to_its_tailnet_port_when_the_address_does_not_answe
     let links = Links::new(data.path());
     let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // switched on, the tablet's tailnet address is tried for real before it is kept: here it does not answer
     assert!(links.tailnet(DEVICE, "on").await.is_err());
     assert_eq!(links.info(DEVICE).unwrap().tailnet, "", "an address not reached is not kept");
@@ -3118,18 +3674,22 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("dispatcher-put", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"),
     ("patch", 1, 2, "homecloud-3.29.qmd"), ("code", 1, 1, "abcdefgh"),
     ("installer", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("token", 0, 0, ""),
-    ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("tripletap-file", 2, 2, "main.sh"),
-    ("tripletap", 1, 1, "v1.1.1"), ("rs-file", 2, 2, "rmfakecloud-proxy"), ("rs-proxy", 1, 2, "repair"), ("rs-tripletap", 1, 1, "repair"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
+    ("installed", 0, 0, ""), ("proxy", 1, 1, "http://192.0.2.10:3000"), ("rs-proxy", 1, 2, "install"), ("tripletap-file", 2, 2, "main.sh"),
+    ("tripletap", 1, 1, "v1.1.1"), ("tripletap-version", 0, 0, ""), ("client-file", 1, 2, "rmpaprika/config.qml"),
     ("client-remove", 1, 1, "rmobsidian/archive-cloud.svg"), ("converter-remove", 0, 0, ""), ("updates", 1, 1, "on"),
     ("tailnet-ssh", 1, 1, "state"), ("os-state", 0, 0, ""), ("os-check", 1, 1, "2"), ("os-install", 1, 2, "1024"),
-    ("os-done", 0, 0, ""), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
+    ("os-done", 0, 0, ""), ("os-reboot", 2, 2, "2"), ("os-switch", 1, 2, "2"), ("files-list", 0, 0, ""), ("files-get", 0, 0, ""),
     ("files-put", 1, 2, "1"), ("files-mkdir", 0, 0, ""), ("files-rename", 0, 0, ""), ("files-delete", 0, 0, ""),
     ("backup-size", 0, 0, ""), ("backup", 0, 0, ""), ("restore", 2, 2, "1024"), ("replaced-list", 0, 0, ""),
     ("swap-finish", 0, 0, ""), ("replaced-restore", 1, 1, "20261201T000000Z.1"), ("conf-read", 0, 0, ""),
     ("conf-set", 2, 2, "General"), ("conf-restore", 1, 1, "xochitl.conf.20261201T000000Z.1"), ("system", 0, 0, ""),
-    ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 1, "demo"),
-    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 1, "demo"), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
+    ("pieces", 0, 0, ""), ("configs", 0, 0, ""), ("vellum-state", 0, 0, ""), ("vellum-add", 1, 2, "demo"),
+    ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
+    ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("facts", 0, 0, ""),
+    ("keepawake", 1, 1, "status"), ("keepawake-file", 1, 1, "837fef38dacebf196b0ff012b59c10440f3ff23a2270d7c70b4f01aa6a608535"), ("keepawake-setup", 1, 1, "repair"),
+    ("link-keys", 0, 0, ""), ("link-keys-drop", 1, 1, "old"),
 ];
 
 /// Words no action takes: each must be refused before anything runs or changes.
@@ -3275,6 +3835,77 @@ impl FakeTablet {
 }
 
 #[test]
+fn a_wrong_word_starts_no_recovery_of_an_open_trial_or_a_cut_off_swap() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    // a tablet with a trial opened in another boot, which the next action under the lock puts back, and a put back
+    // cut off, which it finishes first: a word an action does not take must reach neither
+    let pending = || {
+        let tablet = FakeTablet::new();
+        let at = |p: &str| tablet.dir.path().join(p);
+        std::fs::create_dir_all(at("home/root/.homecloud/trial")).unwrap();
+        std::fs::create_dir_all(at("home/root/.homecloud/swap-src")).unwrap();
+        std::fs::create_dir_all(at("home/root/.local/share/remarkable/xochitl")).unwrap();
+        std::fs::write(at("home/root/.homecloud/trial/open"), "an-earlier-boot\n").unwrap();
+        std::fs::write(at("home/root/.homecloud/trial/list"), format!("- {}/home/root/new-in-the-trial\n", tablet.root)).unwrap();
+        std::fs::write(at("home/root/new-in-the-trial"), "x").unwrap();
+        std::fs::write(at("home/root/.homecloud/swap.journal"), format!("src {0}/home/root/.homecloud/swap-src\ndest {0}/home/root/.local/share/remarkable/xochitl\n", tablet.root)).unwrap();
+        tablet
+    };
+    // the recovery does run for a word that is right, so the check below would see it
+    let tablet = pending();
+    let before = tablet.listing();
+    let (_, _, tools) = tablet.run("rmfakecloud-link-test", "updates on");
+    assert!(tablet.listing() != before && tools.contains("systemctl"), "the fake's trial and swap are recovered by a right word: {tools}");
+    let mut failures = Vec::new();
+    let tablet = pending();
+    let before = tablet.listing();
+    for &(action, _, most, valid) in ACTION_WORDS {
+        if most == 0 {
+            continue;
+        }
+        // plain characters, but not a word the action takes, first and (where two are taken) second
+        let mut commands = vec![format!("{action} zz/zz")];
+        if most == 2 {
+            commands.push(format!("{action} {valid} zz/zz"));
+        }
+        for command in commands {
+            let (code, said, tools) = tablet.run("rmfakecloud-link-test", &command);
+            if code != Some(2) || !tools.is_empty() || tablet.listing() != before {
+                failures.push(format!("{command:?}: exit {code:?}, output {said:?}, tools {tools:?}"));
+            }
+        }
+    }
+    // words of the right form whose meaning the action refuses: a host the proxy answers for itself, a setting that
+    // holds a secret, all for anything but an upgrade, a triple-tap file with another file's sum
+    for command in [
+        "proxy https://remarkable.com",
+        "proxy http://localhost:3000",
+        "proxy https://x.appspot.com",
+        "conf-set General DeviceToken",
+        "conf-set wifinetworks Name",
+        "conf-set General",
+        "vellum-add all",
+        "vellum-del all",
+        "vellum-upgrade all 1.0-r0",
+        "tripletap-file main.sh 82a3e184943d73b210d1b5cb8cb95a3c7049ec0bb4db4e6394f77cedde292cc5",
+    ] {
+        let (code, said, tools) = tablet.run("rmfakecloud-link-test", command);
+        if code != Some(2) || !tools.is_empty() || tablet.listing() != before {
+            failures.push(format!("{command:?}: exit {code:?}, output {said:?}, tools {tools:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "a wrong word reached the lock's recovery:\n{}", failures.join("\n"));
+    // a guard a killed run left (its owner gone) is cleared only for the link's own key: another tag runs nothing
+    std::fs::write(tablet.dir.path().join("run/homecloud-link.guard"), "999999 gone 1\n").unwrap();
+    let before = tablet.listing();
+    let (code, _, tools) = tablet.run("not-the-link", "updates on");
+    assert_eq!((code, tools.as_str(), tablet.listing() == before), (Some(2), "", true), "another tag clears no guard");
+}
+
+#[test]
 fn the_dispatcher_refuses_every_hostile_word_before_anything_runs() {
     if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
         eprintln!("no sh here: skipped");
@@ -3358,12 +3989,12 @@ async fn the_password_goes_only_to_a_device_that_offers_root_a_password_login() 
     let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     state.lock().unwrap().keys_only = true;
     links.probe(DEVICE, &address).await.unwrap();
-    let e = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap_err();
-    assert!(matches!(&e, LinkError::NotHome(w) if w.contains("does not answer like a reMarkable")), "{e}");
-    assert!(e.to_string().contains("the command"), "the refusal says what to do next: {e}");
+    let e = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap_err();
+    assert_eq!(e, LinkError::NoTablet, "one answer, as for no tablet at all: what answered is not told apart");
+    assert!(e.to_string().contains("Tailscale or USB"), "the refusal says what to do next: {e}");
     assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty());
     state.lock().unwrap().keys_only = false;
-    let linked = links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let linked = confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     assert!(linked.linked && linked.proven && linked.proof.is_empty(), "the password proved it: no secret kept");
     // only the tablet's SSH port is tried
     assert!(links.probe("other", "192.168.1.20:2222").await.is_err_and(|e| e.to_string().contains("port is 22")));
@@ -3393,7 +4024,7 @@ async fn a_probe_never_unlinks_a_linked_tablet() {
     let links = Links::new(data.path());
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // at the same host key, a probe changes only the address the link uses
     let again = links.probe(DEVICE, &address).await.unwrap();
     assert!(again.linked && again.password);
@@ -3456,6 +4087,10 @@ async fn a_tablet_links_over_tailscale_with_no_password() {
     assert!(matches!(links.link_tailscale(DEVICE, "192.168.1.10").await, Err(LinkError::Refused(e)) if e.contains("not a Tailscale address")));
     assert_eq!(links.link_tailscale(DEVICE, &format!("{name}:{}", port_of(&own))).await.unwrap_err(), LinkError::NoTablet);
     assert!(super::tailscale_approval("visit https://example.com/a/1").is_none());
+    // a name that does not resolve here is said as such, apart from nothing answering
+    let e = links.link_tailscale(DEVICE, "nothing.invalid").await.unwrap_err();
+    assert_eq!(e, LinkError::Refused(super::not_resolved("nothing.invalid")));
+    assert!(e.to_string().contains("does not resolve here") && e.to_string() != LinkError::NoTablet.to_string());
 }
 
 #[test]
@@ -3515,7 +4150,7 @@ fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_orig
     assert_eq!((had["proxyrs"].as_str(), had["tripletaprs"].as_str()), ("1.0.0", "1.0.0+repair"));
     let st = super::pieces::states(&had, super::CURRENT_DISPATCHER);
     assert_eq!((st["proxy"].state, st["proxy"].tool, st["proxy"].installed.as_str()), ("current", super::pieces::RUST_PROXY, "1.0.0"));
-    assert_eq!((st["tripletap"].state, st["tripletap"].tool, st["tripletap"].repair), ("update", super::pieces::RUST_TRIPLETAP, true), "its repair is the update");
+    assert_eq!((st["tripletap"].state, st["tripletap"].tool, st["tripletap"].repair), ("current", super::pieces::RUST_TRIPLETAP, true));
     // and the originals' actions refuse to go over them, before anything is written or run
     let before = tablet.listing();
     for command in ["proxy https://cloud.example.com", "tripletap v1.1.1", &format!("installer {}", super::proxy::INSTALLERS[0].1), &format!("tripletap-file main.sh {}", super::tripletap::FILES[0].2)] {
@@ -3524,69 +4159,26 @@ fn the_dispatcher_tells_the_rust_tools_from_the_originals_and_never_runs_an_orig
         assert!(!tools.contains("systemctl stop") && !tools.contains("mount"), "{command}: {tools}");
     }
     assert!(!ran.exists(), "the Go installer was run");
+    // the Rust proxy is pointed at the server only when it is a build the dispatcher pins: this stand-in is not one,
+    // so it is refused, untouched and unrun, before the interface is stopped
+    let (code, said, tools) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    assert_eq!(code, Some(5), "{said}");
+    assert!(!tools.contains("systemctl stop") && !tools.contains("mount"), "{tools}");
     let after = tablet.listing();
     assert_eq!(after.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>(), before.iter().filter(|e| !e.0.starts_with("run/")).collect::<Vec<_>>());
-
-    // the Rust tools' own commands: each the tool's program, its last line passed on as it said it. The interface
-    // runs steadily here: systemctl says no unit failed.
-    script("bin/systemctl", &format!("echo \"systemctl $*\" >> \"{}/tools.log\"\n[ \"$1\" != is-failed ]", tablet.root));
-    let said_by = |name: &str| format!("echo \"{name} $*\" >> {ran_unix}\ncase $1 in\n  status) echo '{name} status version=1.0.0 repair=no' ;;\n  install) echo working; echo '{name} installed restart=done' ;;\n  repair) echo '{name} repaired restart=no' ;;\n  uninstall) echo '{name} uninstalled restart=no' ;;\nesac");
-    script("home/root/rmfakecloud/rmfakecloud-proxy", &said_by("rmfakecloud-proxy"));
-    script("home/root/xovi-tripletap/xovi-tripletap", &said_by("xovi-tripletap"));
-    let (code, said, tools) = tablet.run("rmfakecloud-link-test", "rs-proxy install http://192.0.2.10:3000");
-    assert_eq!(code, Some(0), "{said}");
-    assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed restart=done mods="), "{said}");
-    assert!(tools.contains("systemctl mask --runtime") && tools.contains("systemctl reset-failed xochitl.service"), "under the guard, the start limit reset: {tools}");
-    let log = std::fs::read_to_string(&ran).unwrap();
-    assert!(log.contains("rmfakecloud-proxy install http://192.0.2.10:3000 --allow-http"), "an http address is the server's own choice: {log}");
-    // triple-tap installs only beside xovi, whose start it brings back
-    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-tripletap install").0, Some(1));
-    script("home/root/xovi/start", "exit 0");
-    for (command, line) in [("rs-proxy repair", "rmfakecloud-proxy repaired restart=no"), ("rs-tripletap install", "xovi-tripletap installed restart=done"), ("rs-tripletap repair", "xovi-tripletap repaired restart=no")] {
-        let (code, said, _) = tablet.run("rmfakecloud-link-test", command);
-        assert!(code == Some(0) && said.contains(line), "{command}: {code:?} {said}");
-    }
-    std::fs::remove_file(at("home/root/xovi/start")).unwrap();
-    // refused before anything runs: an address the proxy answers for itself, an address after repair, a verb not its own
-    let _ = std::fs::remove_file(&ran);
-    for command in ["rs-proxy install https://local.appspot.com", "rs-proxy repair http://192.0.2.10:3000", "rs-proxy status", "rs-tripletap run", "rs-tripletap status"] {
-        assert_eq!(tablet.run("rmfakecloud-link-test", command).0, Some(2), "{command}");
-    }
-    assert!(!ran.exists(), "nothing ran");
-    // a tool that does not end with its documented line is not taken for done
-    script("home/root/xovi-tripletap/xovi-tripletap", "echo something else");
-    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-tripletap repair").0, Some(4));
-    // a build the link keeps only at a pinned sum, and whole; one kept that is not pinned is never run
-    assert_eq!(tablet.run("rmfakecloud-link-test", &format!("rs-file rmfakecloud-proxy {}", "0".repeat(64))).0, Some(2));
-    assert_eq!(tablet.run("rmfakecloud-link-test", &format!("rs-file xovi-tripletap {}", super::rstools::PROXY.builds[0].1)).0, Some(2), "another tool's sum");
-    assert_eq!(tablet.run("rmfakecloud-link-test", &format!("rs-file rmfakecloud-proxy {}", super::rstools::PROXY.builds[0].1)).0, Some(4), "no input is not the build");
-    script("home/root/.homecloud/rs/rmfakecloud-proxy", &format!("echo staged-not-pinned >> {ran_unix}"));
-    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com").0, Some(0));
-    let log = std::fs::read_to_string(&ran).unwrap();
-    assert!(!log.contains("staged-not-pinned") && log.contains("rmfakecloud-proxy install https://cloud.example.com"), "{log}");
-    // uninstall by the tool in place; without it, refused
-    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy uninstall").0, Some(0));
-    std::fs::remove_file(at("home/root/rmfakecloud/proxy.yml")).unwrap();
-    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy repair").0, Some(1));
-    // rMPaprika's AppLoad copy is one more thing client-remove takes off, and nothing beside it
-    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/rmpaprika")).unwrap();
-    std::fs::write(at("home/root/xovi/exthome/appload/rmpaprika/manifest.json"), "{}").unwrap();
-    std::fs::create_dir_all(at("home/root/xovi/exthome/appload/other")).unwrap();
-    assert_eq!(tablet.run("rmfakecloud-link-test", "client-remove rmpaprika/appload").0, Some(0));
-    assert!(!at("home/root/xovi/exthome/appload/rmpaprika").exists() && at("home/root/xovi/exthome/appload/other").exists());
 }
 
 /// A job of the Backups row, followed until it ends, as the page follows it.
 async fn job_end(links: &Arc<Links>, within: Duration) -> serde_json::Value {
     let until = tokio::time::Instant::now() + within;
     while tokio::time::Instant::now() < until {
-        let list = links.backup_list(DEVICE);
+        let list = links.backup_list(DEVICE, ACCOUNT);
         if list["job"]["ended"].as_str().is_some_and(|e| !e.is_empty()) {
             return list;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("the job did not end: {}", links.backup_list(DEVICE));
+    panic!("the job did not end: {}", links.backup_list(DEVICE, ACCOUNT));
 }
 
 #[tokio::test]
@@ -3595,22 +4187,23 @@ async fn a_put_back_the_tablet_refuses_ends_at_once_with_its_reason() {
     let links = Arc::new(Links::new(data.path()));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     // a backup larger than an SSH window, so the put back cannot be sent in one go
     state.lock().unwrap().backup_pad = 4 << 20;
-    links.backup_start(DEVICE, None).unwrap();
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
     let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
     assert!(super::backup::backup_name(&name), "{name}");
     // the dispatcher refuses before it reads a byte (as it does without room for it): the put back ends with its
     // reason, the tablet is free again, and nothing of the stream is left on the server
     state.lock().unwrap().refuse_restore = Some("the tablet has 0 MB free and the backup needs 72 MB, so nothing was changed");
-    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
     let list = job_end(&links, Duration::from_secs(10)).await;
     assert_eq!(list["job"]["ended"], "failed", "{list}");
     assert!(list["job"]["error"].as_str().unwrap().contains("0 MB free"), "{list}");
     links.check(DEVICE).await.expect("the tablet is not held any more");
-    let left: Vec<_> = std::fs::read_dir(data.path().join("tablets").join(DEVICE).join("backups")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, [std::ffi::OsString::from(&name)]);
+    let mut left: Vec<_> = std::fs::read_dir(data.path().join("tablets").join(DEVICE).join("backups")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, [name.clone(), format!("{name}.owner")], "the backup and its record");
 }
 
 /// A linked tablet whose backup is larger than an SSH window, with one backup kept of it.
@@ -3618,9 +4211,9 @@ async fn tablet_with_a_backup(data: &Path) -> (Arc<Links>, Arc<Mutex<State>>, St
     let links = Arc::new(Links::new(data));
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     state.lock().unwrap().backup_pad = 4 << 20;
-    links.backup_start(DEVICE, None).unwrap();
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
     let list = job_end(&links, Duration::from_secs(20)).await;
     assert_eq!((list["job"]["step"].as_u64(), list["job"]["steps"].as_u64(), list["job"]["stepName"].as_str()), (Some(3), Some(3), Some("Checking the backup")), "{list}");
     let name = list["job"]["ended"].as_str().unwrap().to_string();
@@ -3631,8 +4224,8 @@ async fn tablet_with_a_backup(data: &Path) -> (Arc<Links>, Arc<Mutex<State>>, St
 async fn a_put_back_shows_its_steps_and_the_bytes_sent() {
     let data = tempfile::tempdir().unwrap();
     let (links, _state, name) = tablet_with_a_backup(data.path()).await;
-    links.backup_start(DEVICE, Some(name)).unwrap();
-    let first = links.backup_list(DEVICE);
+    links.backup_start(DEVICE, Some(name), ACCOUNT).unwrap();
+    let first = links.backup_list(DEVICE, ACCOUNT);
     assert_eq!((first["job"]["steps"].as_u64(), first["job"]["cancellable"].as_bool()), (Some(4), Some(true)), "{first}");
     let list = job_end(&links, Duration::from_secs(20)).await;
     let job = &list["job"];
@@ -3645,7 +4238,7 @@ async fn a_put_back_the_tablet_stops_taking_fails_and_lets_the_tablet_go() {
     let data = tempfile::tempdir().unwrap();
     let (links, state, name) = tablet_with_a_backup(data.path()).await;
     state.lock().unwrap().restore_stops_after = Some(1 << 20);
-    links.backup_start(DEVICE, Some(name)).unwrap();
+    links.backup_start(DEVICE, Some(name), ACCOUNT).unwrap();
     // ends after the stall limit, not after the transfer's hour
     let list = job_end(&links, STALL + Duration::from_secs(30)).await;
     assert!(list["job"]["error"].as_str().unwrap().contains("stopped taking"), "{list}");
@@ -3657,22 +4250,28 @@ async fn a_put_back_is_cancelled_while_it_is_sent() {
     let data = tempfile::tempdir().unwrap();
     let (links, state, name) = tablet_with_a_backup(data.path()).await;
     state.lock().unwrap().restore_stops_after = Some(1 << 20);
-    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
     for _ in 0..100 {
-        if links.backup_list(DEVICE)["job"]["step"] == 3 {
+        if links.backup_list(DEVICE, ACCOUNT)["job"]["step"] == 3 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    links.backup_cancel(DEVICE).unwrap();
-    let list = links.backup_list(DEVICE);
+    // another account with a client under the same id sees nothing of it, and does not cancel it
+    assert!(links.backup_list(DEVICE, "other")["job"].is_null() && links.backup_list(DEVICE, "")["job"].is_null());
+    assert!(matches!(links.backup_cancel(DEVICE, "other"), Err(LinkError::Refused(ref e)) if e == "no backup or put back runs"));
+    assert_eq!(links.backup_list(DEVICE, ACCOUNT)["job"]["ended"], "", "still running");
+    links.backup_cancel(DEVICE, ACCOUNT).unwrap();
+    assert!(links.backup_list(DEVICE, "other")["job"].is_null(), "nor its error");
+    let list = links.backup_list(DEVICE, ACCOUNT);
     assert_eq!((list["job"]["ended"].as_str(), list["job"]["error"].as_str()), (Some("failed"), Some("cancelled")), "{list}");
-    assert!(matches!(links.backup_cancel(DEVICE), Err(LinkError::Refused(_))), "nothing runs now");
+    assert!(matches!(links.backup_cancel(DEVICE, ACCOUNT), Err(LinkError::Refused(_))), "nothing runs now");
     // the task is gone at once: the tablet is free and the stream it sent is removed
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(links.hold(DEVICE).is_ok(), "the tablet is free again");
-    let left: Vec<_> = std::fs::read_dir(data.path().join("tablets").join(DEVICE).join("backups")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, [std::ffi::OsString::from(&name)]);
+    let mut left: Vec<_> = std::fs::read_dir(data.path().join("tablets").join(DEVICE).join("backups")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, [name.clone(), format!("{name}.owner")], "the backup and its record");
 }
 
 #[tokio::test]
@@ -3683,10 +4282,11 @@ async fn what_a_stopped_server_left_is_cleared_by_the_next_job() {
     for left in [format!("{name}.restore"), "20261217T000000Z.tar.part".into(), "20261217T000000Z.tar.check".into()] {
         std::fs::write(dir.join(left), b"x").unwrap();
     }
-    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
     job_end(&links, Duration::from_secs(20)).await;
-    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, [std::ffi::OsString::from(&name)]);
+    let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, [name.clone(), format!("{name}.owner")], "the backup and its record");
 }
 
 #[tokio::test]
@@ -3701,28 +4301,28 @@ async fn an_uploaded_backup_is_checked_like_one_the_server_made() {
     };
     let kept = std::fs::read(dir.join(&name)).unwrap();
     // the same backup again: its time is taken
-    let again = links.backup_import(DEVICE, &format!("tablet-{name}"), &upload(&kept)).await;
+    let again = links.backup_import(DEVICE, &format!("tablet-{name}"), &upload(&kept), ACCOUNT).await;
     assert!(matches!(again, Err(LinkError::Refused(ref e)) if e.contains("already here")), "{again:?}");
     std::fs::remove_file(dir.join(&name)).unwrap();
     // downloaded and uploaded back: named by the time in its file name, listed, and put back
-    let back = links.backup_import(DEVICE, &format!("C:\\Downloads\\tablet-{name}"), &upload(&kept)).await.unwrap();
+    let back = links.backup_import(DEVICE, &format!("C:\\Downloads\\tablet-{name}"), &upload(&kept), ACCOUNT).await.unwrap();
     assert_eq!(back, name);
-    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
-    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    assert_eq!(links.backup_list(DEVICE, ACCOUNT)["backups"][0]["name"], name.as_str());
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
     assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
     // a file of another name is named now
     std::fs::remove_file(dir.join(&name)).unwrap();
-    let other = links.backup_import(DEVICE, "my backup.tar", &upload(&kept)).await.unwrap();
+    let other = links.backup_import(DEVICE, "my backup.tar", &upload(&kept), ACCOUNT).await.unwrap();
     assert!(super::backup::backup_name(&other), "{other}");
     // refused as the server refuses its own: not a tar, a link inside, no documents, cut short; nothing is kept
     let link = super::tar::tests::entry("./.local/share/remarkable/xochitl/x.metadata", b'2', b"");
     let mut no_docs = super::tar::tests::entry("./etc/passwd", b'0', b"x");
     no_docs.extend(vec![0u8; 1024]);
     for bad in [b"not a tar at all".to_vec(), [link, vec![0u8; 1024]].concat(), no_docs, kept[..kept.len() / 2].to_vec()] {
-        let said = links.backup_import(DEVICE, "tablet-20261201T000000Z.tar", &upload(&bad)).await;
+        let said = links.backup_import(DEVICE, "tablet-20261201T000000Z.tar", &upload(&bad), ACCOUNT).await;
         assert!(matches!(said, Err(LinkError::Refused(ref e)) if e.starts_with("this is not a backup")), "{said:?}");
     }
-    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| super::backup::backup_name(n)).collect();
     assert_eq!(names, [other]);
     assert!(!data.path().join("tablets").join(DEVICE).join(".transfer-test").exists(), "the upload is not left behind");
 }
@@ -3739,45 +4339,1466 @@ fn an_uploaded_backup_is_named_by_the_time_in_its_file_name() {
 }
 
 #[tokio::test]
+async fn the_tablet_page_s_own_actions_run_from_dispatcher_59() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet_with(host_key(5), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let none = Input::default();
+    assert_eq!(links.run(DEVICE, Action::StockStart, &none).await.unwrap()["running"], true);
+    let built = links.run(DEVICE, Action::RebuildHashtable, &none).await.unwrap();
+    assert_eq!((built["code"].as_i64(), built["output"].as_str(), built["mods"].as_bool()), (Some(0), Some("[qtrb] hashtab saved"), Some(true)));
+    let debug = links.run(DEVICE, Action::XoviDebug, &none).await.unwrap();
+    assert_eq!((debug["code"].as_i64(), debug["output"].as_str()), (Some(124), Some("xovi: loaded")), "the debug start's output, ended by its time limit");
+    let again = links.run(DEVICE, Action::VellumReenable, &none).await.unwrap();
+    assert_eq!((again["code"].as_i64(), again["reenable"].as_str()), (Some(0), Some("ok")));
+    links.run(DEVICE, Action::VellumUninstall, &none).await.unwrap();
+    links.run(DEVICE, Action::VellumUninstallAll, &none).await.unwrap();
+    // the sleep screen: only a PNG of at most 8 MiB, sent with its sum; reset takes it away
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], b"made up picture"].concat();
+    let picture = |p: &[u8]| Input { picture: p.to_vec(), ..Input::default() };
+    assert!(matches!(links.run(DEVICE, Action::SleepScreen, &picture(b"GIF89a")).await.unwrap_err(), LinkError::Refused(_)));
+    let large = [&png[..], &vec![0u8; super::SLEEP_SCREEN_LARGEST]].concat();
+    assert!(matches!(links.run(DEVICE, Action::SleepScreen, &picture(&large)).await.unwrap_err(), LinkError::Refused(_)));
+    assert_eq!(links.run(DEVICE, Action::SleepScreen, &picture(&png)).await.unwrap()["set"], true);
+    assert_eq!(links.run(DEVICE, Action::SleepScreenReset, &none).await.unwrap()["set"], false);
+    assert_eq!(links.run(DEVICE, Action::Unpair, &none).await.unwrap()["restarted"], true);
+    assert!(Action::Unpair.plan().check().is_ok() && Action::from_name("unpair").is_none(), "only with Unpair, never on its own");
+    assert_eq!(Action::Unpair.needs(), super::UNPAIR_DISPATCHER);
+    let ran: Vec<String> = state.lock().unwrap().ran.iter().map(|(c, _)| c.clone()).filter(|c| !matches!(c.as_str(), "steady" | "status" | "configs")).collect();
+    let sum = super::proxy::sha256(&png);
+    assert!(ran.ends_with(&["stock", "hashtab-rebuild", "xovi-debug", "vellum-reenable", "vellum-uninstall keep", "vellum-uninstall all", &format!("sleep-screen {sum}"), "sleep-screen reset", "unpair"].map(String::from)), "{ran:?}");
+    for a in [Action::StockStart, Action::RebuildHashtable, Action::XoviDebug, Action::SleepScreen, Action::SleepScreenReset, Action::VellumReenable, Action::VellumUninstall, Action::VellumUninstallAll] {
+        assert_eq!(Action::from_name(a.name()), Some(a));
+        assert!(a.plan().check().is_ok(), "{a:?}: everything it writes is allowed");
+        let vellum = matches!(a, Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll);
+        assert_eq!(a.needs(), if vellum { super::VELLUM_UNIT_DISPATCHER } else { super::TOOLS_DISPATCHER }, "{a:?}: Vellum's from the dispatcher whose unit carries them");
+    }
+    // an interface left stopped, or an earlier action not taken back, is not a success
+    state.lock().unwrap().reenable_ui = "held";
+    let e = links.run(DEVICE, Action::VellumReenable, &none).await.unwrap_err().to_string();
+    assert!(e.contains("the tablet's interface is not running"), "{e}");
+    state.lock().unwrap().reenable_ui = "";
+    state.lock().unwrap().reenable_back = "failed";
+    let e = links.run(DEVICE, Action::VellumReenable, &none).await.unwrap_err().to_string();
+    assert!(e.contains("could not be taken back"), "{e}");
+    state.lock().unwrap().reenable_back = "earlier";
+    assert_eq!(links.run(DEVICE, Action::VellumReenable, &none).await.unwrap()["earlier"], true);
+    // an older dispatcher has none of them
+    let (older, _) = tablet_with(host_key(6), "SSH-2.0-dropbear_2025.89", false, super::TOOLS_DISPATCHER - 1).await;
+    let other = Links::new(data.path());
+    other.probe("RM02B0000000002", &older).await.unwrap();
+    confirm_link(&other, "RM02B0000000002", Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(other.run("RM02B0000000002", Action::StockStart, &none).await.unwrap_err(), LinkError::Outdated);
+}
+
+#[tokio::test]
 async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     let data = tempfile::tempdir().unwrap();
     let links = Arc::new(Links::new(data.path()));
     let (address, _state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
-    links.backup_start(DEVICE, None).unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
     let name = job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap().to_string();
-    let kept = std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap();
+    let kept = std::fs::read(links.backup_path(DEVICE, &name, ACCOUNT).unwrap()).unwrap();
     // unlinked: the link is gone, its backup is listed and can be downloaded
     assert_eq!(links.unlink(DEVICE).await, Ok(true));
     assert!(links.info(DEVICE).is_none() && links.all().is_empty());
-    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
-    assert_eq!(std::fs::read(links.backup_path(DEVICE, &name).unwrap()).unwrap(), kept);
+    assert_eq!(links.backup_list(DEVICE, ACCOUNT)["backups"][0]["name"], name.as_str());
+    assert_eq!(std::fs::read(links.backup_path(DEVICE, &name, ACCOUNT).unwrap()).unwrap(), kept);
     let folder = data.path().join("tablets").join(DEVICE);
     let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(left, ["backups"], "nothing of the link is left");
     // linked again: the backup is there, puts back, and a downloaded one loads at once
     links.probe(DEVICE, &address).await.unwrap();
-    links.link(DEVICE, Secret::new(PASSWORD)).await.unwrap();
-    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
-    links.backup_start(DEVICE, Some(name.clone())).unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.backup_list(DEVICE, ACCOUNT)["backups"][0]["name"], name.as_str());
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
     assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
-    links.backup_delete(DEVICE, &name).unwrap();
+    links.backup_delete(DEVICE, &name, ACCOUNT).unwrap();
     let upload = folder.join(".transfer-test");
     std::fs::write(&upload, &kept).unwrap();
-    assert_eq!(links.backup_import(DEVICE, &format!("tablet-{name}"), &upload).await.unwrap(), name);
+    assert_eq!(links.backup_import(DEVICE, &format!("tablet-{name}"), &upload, ACCOUNT).await.unwrap(), name);
     // added again with a pairing code: the new link takes the place of the old one, and the backup stays
     let id = links.create("admin").unwrap();
     links.probe(&id, &address).await.unwrap();
-    links.link(&id, Secret::new(PASSWORD)).await.unwrap();
+    confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap();
     let mut info = links.info(&id).unwrap();
     info.pair_code = "abcdefgh".into();
     links.save(&id, &info).unwrap();
-    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.paired("abcdefgh", DEVICE, ACCOUNT));
     assert!(links.info(&id).is_none() && links.check(DEVICE).await.unwrap().linked, "the new link works");
-    assert_eq!(links.backup_list(DEVICE)["backups"][0]["name"], name.as_str());
+    assert_eq!(links.backup_list(DEVICE, ACCOUNT)["backups"][0]["name"], name.as_str());
     // only Delete removes it; then nothing is left of a tablet that is not linked
     assert_eq!(links.unlink(DEVICE).await, Ok(true));
-    links.backup_delete(DEVICE, &name).unwrap();
-    assert!(links.backup_list(DEVICE)["backups"].as_array().unwrap().is_empty());
+    links.backup_delete(DEVICE, &name, ACCOUNT).unwrap();
+    assert!(links.backup_list(DEVICE, ACCOUNT)["backups"].as_array().unwrap().is_empty());
+}
+
+/// A backup is the account's that made or loaded it: another account never lists, downloads, puts back or deletes it,
+/// whatever tablet is linked. The owner keeps it through a reset (a new host key): it is listed with a note, and put
+/// back once that is confirmed too.
+#[tokio::test]
+async fn a_backup_is_its_accounts_and_survives_a_reset() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    let pinned = links.info(DEVICE).unwrap().host_key;
+    assert_eq!(links.backup_owner(DEVICE, &name), Some(super::backup::BackupOwner { account_key: ACCOUNT.into(), account: String::new(), host_key: pinned.clone() }));
+    let listed = |account: &str| links.backup_list(DEVICE, account)["backups"].as_array().unwrap().clone();
+    let refused_to = |account: &str| {
+        assert!(listed(account).is_empty(), "{account} lists it");
+        assert!(links.backup_path(DEVICE, &name, account).is_none(), "{account} downloads it");
+        assert!(matches!(links.backup_start_confirmed(DEVICE, Some(name.clone()), account, true), Err(LinkError::Refused(_))), "{account} puts it back");
+        assert!(matches!(links.backup_delete(DEVICE, &name, account), Err(LinkError::Refused(_))), "{account} deletes it");
+    };
+    // another account with a client paired under the same id
+    refused_to("other");
+    refused_to("");
+    assert_eq!(listed(ACCOUNT)[0]["otherTablet"], false);
+    // the tablet reset: a new host key, linked again
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    let (address, _reset) = tablet_with(host_key(9), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_ne!(links.info(DEVICE).unwrap().host_key, pinned);
+    // the owner still has it, with the note, and downloads it; put back asks once more, then runs
+    assert_eq!((listed(ACCOUNT)[0]["name"].as_str(), listed(ACCOUNT)[0]["otherTablet"].as_bool()), (Some(name.as_str()), Some(true)));
+    assert!(links.backup_path(DEVICE, &name, ACCOUNT).is_some());
+    let asked = links.backup_start(DEVICE, Some(name.clone()), ACCOUNT);
+    assert!(matches!(asked, Err(LinkError::Refused(ref e)) if e.contains("reset or replaced")), "{asked:?}");
+    links.backup_start_confirmed(DEVICE, Some(name.clone()), ACCOUNT, true).unwrap();
+    assert_eq!(job_end(&links, Duration::from_secs(20)).await["job"]["ended"], "restored");
+    // another account sees nothing of it on the new tablet either
+    refused_to("other");
+    // a downloaded backup loaded on the new tablet's page is the loader's, from that tablet: no note
+    let kept = std::fs::read(data.path().join("tablets").join(DEVICE).join("backups").join(&name)).unwrap();
+    let upload = data.path().join("tablets").join(DEVICE).join(".transfer-test");
+    std::fs::write(&upload, &kept).unwrap();
+    let loaded = links.backup_import(DEVICE, "tablet-20260101T000000Z.tar", &upload, ACCOUNT).await.unwrap();
+    assert_eq!(links.backup_owner(DEVICE, &loaded).unwrap().host_key, links.info(DEVICE).unwrap().host_key);
+    assert!(!links.backup_from_other_tablet(DEVICE, &loaded));
+    // unlinked: no key to compare, no note, the account still decides
+    assert_eq!(links.unlink(DEVICE).await, Ok(true));
+    assert!(listed(ACCOUNT).iter().all(|b| b["otherTablet"] == false) && listed(ACCOUNT).len() == 2);
+    refused_to("other");
+    // a delete takes the record with it
+    let record = data.path().join("tablets").join(DEVICE).join("backups").join(format!("{name}.owner"));
+    links.backup_delete(DEVICE, &name, ACCOUNT).unwrap();
+    assert!(!record.exists());
+}
+
+/// Backups no account owns (kept before records, or recorded by an account's name before keys) get an owner only
+/// where it is certain: a name record gets that account's key when `key_of` finds it older than the record, and
+/// otherwise waits, even on a server of one account; a backup with no record goes to the server's one account when
+/// it has only one, and otherwise waits, unreachable, for the administrator to assign it.
+#[tokio::test]
+async fn backups_with_no_owner_get_one_only_where_it_is_certain() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    let record = data.path().join("tablets").join(DEVICE).join("backups").join(format!("{name}.owner"));
+    let pinned = links.info(DEVICE).unwrap().host_key;
+    let reachable = |key: &str| links.backup_path(DEVICE, &name, key).is_some();
+    // kept before records, on a server of several accounts: no one's, listed for the administrator
+    std::fs::remove_file(&record).unwrap();
+    links.settle_backups(None, |_, _| Some("never".into()));
+    assert!(!record.exists() && !reachable(ACCOUNT));
+    assert_eq!(links.unowned_backups(), [(DEVICE.to_string(), name.clone(), String::new())]);
+    assert!(links.backup_list(DEVICE, ACCOUNT)["backups"].as_array().unwrap().is_empty());
+    // on a server with one account: that account's
+    links.settle_backups(Some("sole"), |_, _| None);
+    assert!(reachable("sole") && links.unowned_backups().is_empty());
+    // a record by name: the key of the account of that name, asked with the time the record was written
+    let by_name = |was: &str| std::fs::write(&record, serde_json::json!({"account": was, "hostKey": pinned}).to_string()).unwrap();
+    by_name("alice");
+    let written = std::fs::metadata(&record).unwrap().modified().unwrap();
+    assert!(!reachable("sole"), "a name record is no one's until it has a key");
+    links.settle_backups(Some("sole"), |n, at| (n == "alice" && at == written).then(|| "alice-key".to_string()));
+    assert!(reachable("alice-key"));
+    assert_eq!(links.backup_owner(DEVICE, &name).unwrap(), super::backup::BackupOwner { account_key: "alice-key".into(), account: String::new(), host_key: pinned.clone() });
+    // its account gone, or made again after the record: it waits, on a server of one account too
+    by_name("gone");
+    links.settle_backups(Some("sole"), |_, _| None);
+    assert!(!reachable("sole"));
+    assert_eq!(links.unowned_backups(), [(DEVICE.to_string(), name.clone(), "gone".to_string())]);
+    // the administrator assigns the device's backups, and is told which
+    assert_eq!(links.assign_backups(DEVICE, "bob-key").unwrap(), std::slice::from_ref(&name));
+    assert!(reachable("bob-key") && !reachable(ACCOUNT) && links.unowned_backups().is_empty());
+    assert_eq!(links.assign_backups(DEVICE, "carol-key").unwrap(), Vec::<String>::new(), "an owned backup is not handed on");
+    assert!(links.assign_backups("../x", "bob-key").is_err() && links.assign_backups(DEVICE, "").is_err());
+}
+
+/// A failed lookup, a closed port, silence and another device's SSH get one answer, after one fixed wait.
+#[tokio::test]
+async fn a_connect_that_finds_no_tablet_says_the_same_after_the_same_wait() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    // a listener that takes the connection and says nothing
+    let quiet = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = quiet.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = quiet.accept().await {
+            held.push(socket);
+        }
+    });
+    let (other_ssh, _) = tablet(host_key(1), "SSH-2.0-OpenSSH_9.6", false).await;
+    let not_ssh = saying("HTTP/1.1 400 Bad Request\r\n\r\n", None).await;
+    let mut answers = Vec::new();
+    for address in [closed.as_str(), silent.as_str(), "nothing.invalid", other_ssh.as_str(), not_ssh.as_str()] {
+        let began = std::time::Instant::now();
+        let e = links.probe(DEVICE, address).await.unwrap_err();
+        // never sooner than the fixed wait, whatever answered; how much later is the runner's load, not the server's
+        let took = began.elapsed();
+        assert!(took >= super::PROBE_WAIT, "{address}: {took:?}");
+        answers.push(e.to_string());
+    }
+    assert!(answers.iter().all(|a| *a == LinkError::NoTablet.to_string()), "{answers:?}");
+    assert!(links.info(DEVICE).is_none(), "nothing kept");
+    // a typed address outside the private networks is judged at once, before anything is sent
+    use futures::FutureExt;
+    let judged = links.probe(DEVICE, "192.0.2.10").now_or_never().expect("judged on its first poll, before anything is sent");
+    assert_eq!(judged.unwrap_err(), LinkError::NotPrivate);
+}
+
+/// A tablet not linked yet keeps the host key its first Connect saw: another key answering a few minutes later is said,
+/// with both fingerprints, and replaces nothing; after the window a new Connect starts afresh.
+#[tokio::test]
+async fn a_new_connect_to_another_key_is_said_not_taken() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (first, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let (other, _) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
+    let kept = links.probe(DEVICE, &first).await.unwrap();
+    let e = links.probe(DEVICE, &other).await.unwrap_err();
+    let (a, b) = (fingerprint(&kept.host_key), host_key(2).public_key().fingerprint(HashAlg::Sha256).to_string());
+    assert_eq!(e, LinkError::CandidateChanged { first: a.clone(), now: b.clone() });
+    assert!(e.to_string().contains(&a) && e.to_string().contains(&b), "{e}");
+    assert_eq!(links.info(DEVICE).unwrap().host_key, kept.host_key, "the first key stays");
+    // the same key again is the same tablet
+    assert_eq!(links.probe(DEVICE, &first).await.unwrap().host_key, kept.host_key);
+    // the window over: a new Connect takes the key that answers
+    let record = data.path().join("tablets").join(DEVICE).join("link.json");
+    std::fs::File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() - super::CANDIDATE_KEPT - Duration::from_secs(1)).unwrap();
+    let now = links.probe(DEVICE, &other).await.unwrap();
+    assert_eq!(fingerprint(&now.host_key), b);
+    // off the home network the fingerprints are not shown
+    let hidden = LinkError::CandidateChanged { first: String::new(), now: String::new() }.to_string();
+    assert!(!hidden.contains("SHA256") && hidden.contains("nothing was kept"));
+}
+
+#[test]
+fn the_tries_count_by_the_address_a_name_was_looked_up_to() {
+    for _ in 0..5 {
+        super::address_tries_left("192.168.1.20".parse().unwrap()).unwrap();
+    }
+    // the same address in its IPv6 form, as a name could resolve to it
+    assert!(super::address_tries_left("::ffff:192.168.1.20".parse().unwrap()).is_err_and(|e| e.to_string().contains("Too many")));
+    assert!(super::address_tries_left("192.168.1.20".parse().unwrap()).is_err());
+}
+
+/// Before the link writes anything on a Tailscale node as root, the node shows it is a reMarkable.
+#[tokio::test]
+async fn nothing_is_written_on_a_tailscale_node_that_is_not_a_remarkable() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (tailscale, state) = tablet(host_key(9), "SSH-2.0-Tailscale", false).await;
+    {
+        let mut st = state.lock().unwrap();
+        st.none = true;
+        st.not_a_tablet = true;
+    }
+    let e = links.link_tailscale(DEVICE, &tailscale).await.unwrap_err();
+    assert!(matches!(&e, LinkError::Refused(w) if w.contains("not a reMarkable")), "{e}");
+    let st = state.lock().unwrap();
+    assert_eq!(st.ran.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), [super::NODE_CHECK], "only the read-only look ran");
+    assert!(st.keys.is_empty() && st.passwords == 0);
+    assert!(links.info(DEVICE).is_none_or(|i| !i.linked && i.host_key.is_empty()));
+}
+
+#[test]
+fn a_tailscale_node_is_a_remarkable_only_by_its_model_xochitl_and_root_home() {
+    assert!(super::remarkable_node("reMarkable Ferrari\nhomecloud-xochitl\n"));
+    assert!(super::remarkable_node("reMarkable 2.0\nhomecloud-xochitl\n"));
+    assert!(!super::remarkable_node("reMarkable Ferrari\n\n"), "no xochitl or no /home/root");
+    assert!(!super::remarkable_node("Raspberry Pi 4 Model B Rev 1.4\nhomecloud-xochitl\n"));
+    assert!(!super::remarkable_node("\nhomecloud-xochitl\n"), "no model");
+}
+
+#[test]
+fn a_carrier_address_is_not_taken_for_a_tailnet_node() {
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let node = ip("100.101.102.103");
+    // a server on the tailnet itself: its own tailnet address, on a machine with a Tailscale interface
+    assert!(super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.1")), true));
+    // a 100.x address on the server without a Tailscale interface is a carrier's
+    assert!(!super::tailnet_node("100.101.102.103", node, Some(ip("100.64.0.1")), false));
+    // a server off the tailnet (in a container, say): only a MagicDNS name, which only the tailnet answers
+    assert!(!super::tailnet_node("100.101.102.103", node, Some(ip("172.17.0.2")), true));
+    assert!(!super::tailnet_node("remarkable", node, Some(ip("172.17.0.2")), true));
+    assert!(super::tailnet_node("remarkable.example.ts.net", node, Some(ip("172.17.0.2")), false));
+    assert!(super::tailnet_node("REMARKABLE.example.ts.net.", node, None, false));
+    assert!(super::magic_name("remarkable.example.ts.net.") && !super::magic_name(".ts.net") && !super::magic_name("remarkable"));
+    assert!(super::tailscale_v6(ip("fd7a:115c:a1e0::1234")) && !super::tailscale_v6(ip("fd7a:115c:a1e1::1")) && !super::tailscale_v6(node));
+    // never an address outside 100.64.0.0/10
+    assert!(!super::tailnet_node("remarkable.example.ts.net", ip("192.0.2.10"), None, true));
+    let table = "fd7a115ca1e0000000000000000000a1 05 80 00 80   tailscale0\n00000000000000000000000000000001 01 80 10 80       lo\n";
+    assert!(super::tailnet::tailnet_in_if_inet6(table));
+    assert!(!super::tailnet::tailnet_in_if_inet6("fd12345600000000000000000000000a 02 40 00 80 eth0\n"));
+}
+
+/// The password goes only to the key the owner confirmed: none ticked, or another key's fingerprint, sends nothing.
+#[tokio::test]
+async fn the_password_goes_only_to_the_key_the_owner_confirmed() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    let other = host_key(2).public_key().fingerprint(HashAlg::Sha256).to_string();
+    for ticked in ["", other.as_str(), "SHA256:CHANGE_ME"] {
+        let e = links.link(DEVICE, Secret::new(PASSWORD), ticked).await.unwrap_err();
+        assert!(matches!(&e, LinkError::Refused(w) if w.contains("key was not read first")), "{ticked}: {e}");
+    }
+    assert!(state.lock().unwrap().passwords == 0 && state.lock().unwrap().ran.is_empty(), "nothing reached the tablet");
+    let shown = fingerprint(&links.info(DEVICE).unwrap().host_key);
+    assert!(links.link(DEVICE, Secret::new(PASSWORD), &shown).await.unwrap().linked);
+    assert!(!super::key_confirmed(&LinkInfo::default(), &shown), "no key seen yet");
+}
+
+#[test]
+fn a_backup_brings_at_most_a_quarter_more_than_the_tablet_said_and_what_it_holds() {
+    use super::backup::{backup_cap, LARGEST_BACKUP};
+    let gib = 1u64 << 30;
+    assert_eq!(backup_cap(4 * gib, 20 * gib), Some(5 * gib + (64 << 20)));
+    assert_eq!(backup_cap(1024, 8 * gib), Some(1024 + 256 + (64 << 20)));
+    // a size said wrong is held to the tablet's storage: what it uses and has free together
+    assert_eq!(backup_cap(7 * gib, gib), Some(8 * gib + (64 << 20)), "no more than the tablet holds");
+    assert_eq!(backup_cap(0, 8 * gib), Some(8 * gib + (64 << 20)), "no size said: its storage");
+    assert_eq!(backup_cap(0, 0), None, "neither said: no backup");
+    assert_eq!(backup_cap(u64::MAX / 2, u64::MAX / 2), Some(LARGEST_BACKUP), "never past the ceiling");
+    assert_eq!(LARGEST_BACKUP, 64 * gib);
+}
+
+/// A backup keeps the server's floor of free disk space: refused before it starts when the disk has no room for what
+/// the tablet said with the floor left free, and stopped once the disk is down to the floor while it comes. Nothing
+/// of it is left, and the check that it reads back whole writes no second copy.
+#[tokio::test]
+async fn a_backup_keeps_the_servers_floor_of_free_disk_space() {
+    let data = tempfile::tempdir().unwrap();
+    let (links, _state, name) = tablet_with_a_backup(data.path()).await;
+    let dir = data.path().join("tablets").join(DEVICE).join("backups");
+    let floor = crate::storage::disk_floor();
+    let only_the_first = |dir: &Path| {
+        let mut left: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        left
+    };
+    let kept = only_the_first(&dir);
+    assert_eq!(kept, [name.clone(), format!("{name}.owner")], "no .check copy beside it");
+    // no room before: the tablet said 4 KiB
+    *links.fake_free.lock().unwrap() = vec![floor + 1024];
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    assert!(list["job"]["error"].as_str().unwrap().contains("no room for a backup"), "{list}");
+    // room before, then the disk fills while it comes
+    *links.fake_free.lock().unwrap() = vec![floor + (1 << 30), floor - 1];
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    assert_eq!(list["job"]["error"], "the server's disk has less than 1024 MB free", "{list}");
+    assert_eq!(only_the_first(&dir), kept, "nothing of either is left");
+    links.check(DEVICE).await.expect("the tablet is let go");
+    // a put back keeps the floor too: its stream is not written without room for it
+    *links.fake_free.lock().unwrap() = vec![floor];
+    links.backup_start(DEVICE, Some(name.clone()), ACCOUNT).unwrap();
+    let list = job_end(&links, Duration::from_secs(20)).await;
+    assert!(list["job"]["error"].as_str().unwrap().contains("no room to send"), "{list}");
+    // with room, a backup is kept again
+    links.fake_free.lock().unwrap().clear();
+    links.backup_start(DEVICE, None, ACCOUNT).unwrap();
+    assert!(super::backup::backup_name(job_end(&links, Duration::from_secs(20)).await["job"]["ended"].as_str().unwrap()));
+}
+
+/// A Connect where a tablet answers takes the same fixed wait as one that finds none.
+#[tokio::test]
+async fn a_connect_that_finds_a_tablet_answers_after_the_same_wait() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let began = std::time::Instant::now();
+    links.probe(DEVICE, &address).await.unwrap();
+    // never sooner than the fixed wait, as for an address where none answers; a loaded runner may only make it later
+    let took = began.elapsed();
+    assert!(took >= super::PROBE_WAIT, "{took:?}");
+}
+
+/// Off the home network a Connect reaches nothing: no host key is read, kept or shown, a tablet and nothing at all
+/// answer alike, and the command's secret pins the key the tablet answers with at its first check.
+#[tokio::test]
+async fn off_the_home_network_a_connect_reads_nothing_and_the_command_links() {
+    super::OFF_HOME.with(|o| o.set(true));
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let there = links.probe(DEVICE, &address).await.unwrap();
+    let nothing = links.probe("other", &closed).await.unwrap();
+    for info in [&there, &nothing] {
+        assert!(info.host_key.is_empty() && !info.password && info.proof.len() == 64, "{info:?}");
+    }
+    assert!(state.lock().unwrap().ran.is_empty() && state.lock().unwrap().passwords == 0);
+    // nothing to confirm, so no password goes
+    assert!(matches!(confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await, Err(LinkError::Refused(w)) if w.contains("key was not read first")));
+    // the command ran on the tablet: its first answer proves it, and only then its key is pinned
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some(links.info(DEVICE).unwrap().proof);
+    let linked = links.check(DEVICE).await.unwrap();
+    assert!(linked.linked && linked.proven);
+    assert_eq!(fingerprint(&links.info(DEVICE).unwrap().host_key), host_key(1).public_key().fingerprint(HashAlg::Sha256).to_string());
+    // a linked tablet off the home network: its pinned key moves the address; another key is no tablet, not a changed one
+    let (stranger, _) = tablet(host_key(2), "SSH-2.0-dropbear_2025.89", false).await;
+    assert_eq!(links.probe(DEVICE, &stranger).await.unwrap_err(), LinkError::NoTablet);
+    assert!(links.probe(DEVICE, &address).await.unwrap().linked);
+    super::OFF_HOME.with(|o| o.set(false));
+}
+
+/// A Check before the tablet proved itself, off the home network: counted, after the same wait as Connect, one answer
+/// whatever went wrong; a wrong proof pins nothing and forgets the secret, and then nothing is connected to at all.
+#[tokio::test]
+async fn off_the_home_network_a_wrong_proof_links_nothing_and_a_check_says_one_thing() {
+    super::OFF_HOME.with(|o| o.set(true));
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    // nothing answers yet: the command has not run
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    links.probe(DEVICE, &closed).await.unwrap();
+    let began = std::time::Instant::now();
+    let nothing = links.check(DEVICE).await.unwrap_err();
+    assert!(began.elapsed() >= super::PROBE_WAIT, "{:?}", began.elapsed());
+    assert_eq!(nothing, LinkError::Refused(super::NOT_PROVEN.into()));
+    assert!(!links.info(DEVICE).unwrap().proof.is_empty(), "nothing answered: the command may still run");
+    // another SSH server: the same answer, and its identification is not passed on
+    let (other, _) = tablet(host_key(3), "SSH-2.0-OpenSSH_9.6 a-host-name", false).await;
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = other;
+    links.save(DEVICE, &info).unwrap();
+    let e = links.check(DEVICE).await.unwrap_err();
+    assert_eq!(e, nothing);
+    assert!(!e.to_string().contains("a-host-name") && !e.to_string().contains("OpenSSH"));
+    // a tablet that takes the key but gives back another secret: the same answer, nothing pinned, the secret gone
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = address.clone();
+    links.save(DEVICE, &info).unwrap();
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some("0".repeat(64));
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), nothing);
+    let after = links.info(DEVICE).unwrap();
+    assert!(!after.linked && !after.proven && after.host_key.is_empty() && after.proof.is_empty(), "{after:?}");
+    // with no secret left, a Check connects to nothing
+    let watched = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = watched.local_addr().unwrap().to_string();
+    links.save(DEVICE, &info).unwrap();
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), nothing);
+    assert!(tokio::time::timeout(Duration::from_millis(100), watched.accept()).await.is_err(), "no connection was made");
+    super::OFF_HOME.with(|o| o.set(false));
+}
+
+/// A key a Connect on the home network kept stays through an off-home Connect a few minutes later, with its secret:
+/// the proof is then checked against that key.
+#[tokio::test]
+async fn an_off_home_connect_keeps_the_key_a_home_connect_kept() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    let home = links.probe(DEVICE, &address).await.unwrap();
+    assert!(!home.host_key.is_empty());
+    super::OFF_HOME.with(|o| o.set(true));
+    let off = links.probe(DEVICE, &address).await.unwrap();
+    super::OFF_HOME.with(|o| o.set(false));
+    let kept = links.info(DEVICE).unwrap();
+    assert_eq!((kept.host_key.as_str(), kept.proof.as_str()), (home.host_key.as_str(), home.proof.as_str()));
+    assert!(!off.password && off.host_key == home.host_key);
+    // the command's secret, from the tablet with that key, links it
+    let key = links.key(DEVICE).unwrap().public_key().clone();
+    state.lock().unwrap().keys.push(key);
+    state.lock().unwrap().proof = Some(kept.proof);
+    assert!(links.check(DEVICE).await.unwrap().linked);
+}
+
+/// At start, the link's work files a stopped server left are removed, in every tablet's folder: transfers, a
+/// backup's part and check, a put back's stream. Backups, their records and the link itself stay.
+#[test]
+fn the_links_work_files_are_swept_at_start() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let tablets = data.path().join("tablets");
+    let mut work = Vec::new();
+    let mut kept = Vec::new();
+    for device in [DEVICE, "new-0123456789abcdef"] {
+        let backups = tablets.join(device).join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        for n in [".transfer-00aa", ".transfer-11bb"] {
+            work.push(tablets.join(device).join(n));
+        }
+        for n in ["20261201T000000Z.tar.part", "20261201T000000Z.tar.check", "20261130T000000Z.tar.restore"] {
+            work.push(backups.join(n));
+        }
+        kept.extend([tablets.join(device).join("link.json"), backups.join("20261130T000000Z.tar"), backups.join("20261130T000000Z.tar.owner")]);
+    }
+    for f in work.iter().chain(&kept) {
+        std::fs::write(f, b"x").unwrap();
+    }
+    assert_eq!(links.sweep_transfers(), work.len());
+    assert!(work.iter().all(|f| !f.exists()), "every work file is gone");
+    assert!(kept.iter().all(|f| f.exists()), "backups, records and links stay");
+    assert_eq!(links.sweep_transfers(), 0);
+}
+
+/// A tablet with Vellum for the Vellum unit's tests: the interface's unit, the masks and a start counter in files,
+/// systemd-run running the whole action's unit apart from the dispatcher (so killing the dispatcher leaves it going),
+/// and Vellum's runs in their own unit, which a hang ends at its limit.
+struct VellumTablet {
+    dir: tempfile::TempDir,
+    root: String,
+}
+
+impl VellumTablet {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let unix = dir.path().to_string_lossy().replace('\\', "/");
+        let root = match unix.split_once(":/") {
+            Some((drive, rest)) if drive.len() == 1 => format!("/{}/{rest}", drive.to_lowercase()),
+            _ => unix,
+        };
+        let t = VellumTablet { dir, root };
+        for d in ["bin", "run", "proc/123", "proc/sys/kernel/random", "home/root/xovi", "home/root/.vellum/bin", "home/root/.vellum/lib/apk/db", "home/root/.vellum/etc/apk", "home/root/.vellum/state"] {
+            std::fs::create_dir_all(t.at(d)).unwrap();
+        }
+        let r = &t.root;
+        std::fs::write(t.at("proc/sys/kernel/random/boot_id"), "boot-1\n").unwrap();
+        std::fs::write(t.at("proc/123/maps"), "0000-1000 r-xp 0 00:00 1 /home/root/xovi/xovi.so\n").unwrap();
+        std::fs::write(t.at("home/root/.vellum/lib/apk/db/installed"), "P:demo\nV:1.0-r0\n\nP:other\nV:2.0-r0\n").unwrap();
+        std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\n").unwrap();
+        let guarded = format!("guarded() {{ [ -f \"{r}/masked\" ] && echo ' guarded'; }}");
+        t.script(
+            "bin/systemctl",
+            &format!(
+                "{guarded}\necho \"systemctl $*$(guarded)\" >> \"{r}/log\"\ncase \"$1\" in\n\
+                 is-failed) exit 1 ;;\n\
+                 show) case \"$3\" in NRestarts) cat \"{r}/restarts\" 2>/dev/null || echo 0 ;; ActiveEnterTimestampMonotonic) cat \"{r}/entered\" 2>/dev/null || echo 1 ;; *) echo 0 ;; esac ;;\n\
+                 mask) : > \"{r}/masked\" ;;\n unmask) rm -f \"{r}/masked\" ;;\n\
+                 is-active) case \"$2 $3\" in *homecloud-vellum*) [ -f \"{r}/vrunning\" ]; exit ;; esac\n\
+                   if [ \"$2\" = --quiet ]; then [ ! -f \"{r}/down\" ]; exit; fi\n\
+                   if [ -f \"{r}/down\" ]; then echo inactive; exit 3; fi; echo active ;;\n\
+                 stop) [ \"$2\" = xochitl.service ] && : > \"{r}/down\" ;;\n\
+                 start) [ \"$2\" = xochitl.service ] && rm -f \"{r}/down\" ;;\n\
+                 esac\nexit 0"
+            ),
+        );
+        // xovi's start loads the mods; a package that breaks them leaves the interface down
+        t.script("home/root/xovi/start", &format!("{guarded}\necho \"xovi-start$(guarded)\" >> \"{r}/log\"\n[ -f \"{r}/breaks\" ] || rm -f \"{r}/down\""));
+        t.script("bin/pidof", "echo 123");
+        // the journal's starts of the interface: one line each, as many as the file journal holds
+        t.script("bin/journalctl", &format!("echo \"journalctl $*\" >> \"{r}/log\"\ncat \"{r}/journal\" 2>/dev/null"));
+        // systemd-run: the action's unit runs apart and is waited for; a Vellum run whose add hangs is ended at its limit
+        t.script(
+            "bin/systemd-run",
+            &format!(
+                "echo \"systemd-run $*\" >> \"{r}/log\"\nunit=\nout=/dev/null\n\
+                 while [ $# -gt 0 ]; do case \"$1\" in --unit=*) unit=${{1#--unit=}}; shift ;; -p) case \"$2\" in StandardOutput=append:*) out=${{2#StandardOutput=append:}} ;; esac; shift 2 ;; --setenv=*) export \"${{1#--setenv=}}\"; shift ;; -*) shift ;; *) break ;; esac; done\n\
+                 if [ \"$unit\" = homecloud-vellum-run ]; then\n\
+                   [ -f \"{r}/hangs\" ] && [ \"$5\" = add ] && {{ echo \"ended at the limit\" >> \"{r}/log\"; exit 1; }}\n\
+                   \"$@\" >> \"$out\" 2>&1 </dev/null; exit\nfi\n\
+                 : > \"{r}/vrunning\"\n(\"$@\" >> \"$out\" 2>&1 </dev/null; rm -f \"{r}/vrunning\") &\nwait $!"
+            ),
+        );
+        // Vellum: an add puts the names in the world file and may break the mods or crash the interface; a fix mends
+        // them, or fails when asked; an add waits while blocked; anything else ends with the code asked for
+        t.script(
+            "home/root/.vellum/bin/vellum",
+            &format!(
+                "{guarded}\necho \"vellum $*$(guarded)\" >> \"{r}/log\"\necho \"vellum says $*\"\n\
+                 case \"$1\" in\n\
+                 add) while [ -f \"{r}/block\" ]; do sleep 0.1; done; shift; for p; do echo \"${{p%%=*}}\" >> \"{r}/home/root/.vellum/etc/apk/world\"; done\n\
+                   [ -f \"{r}/breaks-on-add\" ] && {{ : > \"{r}/breaks\"; : > \"{r}/down\"; }}\n\
+                   [ -f \"{r}/crash-on-add\" ] && echo 1 > \"{r}/restarts\"\n\
+                   [ -f \"{r}/hook-starts\" ] && printf 'Started\\nStarted\\n' >> \"{r}/journal\" ;;\n\
+                 fix) [ -f \"{r}/fixfails\" ] && exit 1; rm -f \"{r}/breaks\"; exit 0 ;;\n\
+                 del) shift; for p; do grep -vx \"$p\" \"{r}/home/root/.vellum/etc/apk/world\" > \"{r}/w\"; mv \"{r}/w\" \"{r}/home/root/.vellum/etc/apk/world\"; done\n\
+                   [ -f \"{r}/breaks-on-add\" ] && {{ : > \"{r}/breaks\"; : > \"{r}/down\"; }} ;;\n\
+                 esac\nexit $(cat \"{r}/vcode\" 2>/dev/null || echo 0)"
+            ),
+        );
+        let dispatcher = DISPATCHER
+            .replacen("\n", &format!("\nPATH=\"{r}/bin:$PATH\"\n"), 1)
+            .replace("/home/root/", &format!("{r}/home/root/"))
+            .replace("/run/homecloud-", &format!("{r}/run/homecloud-"))
+            .replace("\"/proc/", &format!("\"{r}/proc/"))
+            .replace("settle_for=15", "settle_for=1");
+        std::fs::write(t.at("link.sh"), dispatcher).unwrap();
+        t
+    }
+
+    fn at(&self, p: &str) -> std::path::PathBuf {
+        self.dir.path().join(p)
+    }
+
+    fn script(&self, name: &str, body: &str) {
+        std::fs::write(self.at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(self.at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn read(&self, p: &str) -> String {
+        std::fs::read_to_string(self.at(p)).unwrap_or_default()
+    }
+
+    fn command(&self, action: &str) -> std::process::Command {
+        let _ = std::fs::remove_file(self.at("log"));
+        let mut c = std::process::Command::new("sh");
+        c.arg(format!("{}/link.sh", self.root)).arg("rmfakecloud-link-test").env("SSH_ORIGINAL_COMMAND", action).stdin(std::process::Stdio::null());
+        c
+    }
+
+    /// The dispatcher's exit status, its output and what the stand-ins noted.
+    fn run(&self, action: &str) -> (Option<i32>, String, String) {
+        let out = self.command(action).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), self.read("log"))
+    }
+
+    /// The last line the dispatcher said for a Vellum action.
+    fn said(out: &str) -> &str {
+        out.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("")
+    }
+
+    fn wait_for(&self, what: &str, done: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(60), "waited too long for {what}: {}", self.read("log"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Starts noted at now.
+    fn noted(&self, n: usize) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        std::fs::write(self.at("run/homecloud-link.starts"), format!("{now}\n").repeat(n)).unwrap();
+    }
+}
+
+fn no_sh() -> bool {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return true;
+    }
+    false
+}
+
+#[test]
+fn a_vellum_action_finishes_in_its_unit_when_the_link_drops() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // an add that breaks the mods, held in Vellum's run until the link has dropped
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    std::fs::write(t.at("block"), "").unwrap();
+    let mut dispatcher = t.command("vellum-add demo").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    t.wait_for("Vellum's add", || t.read("log").contains("vellum add demo"));
+    let _ = dispatcher.kill();
+    let _ = dispatcher.wait();
+    // the unit goes on: it holds the guard and the lock, so no other action runs and the masks stay
+    assert!(t.at("masked").exists() && t.at("run/homecloud-link.lock").exists(), "the unit holds the guard and the lock");
+    let mut other = t.command("restart");
+    let out = other.output().unwrap();
+    assert_eq!(out.status.code(), Some(5), "another write action waits for the unit: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(t.at("masked").exists(), "and the masks stay the unit's");
+    // let Vellum go on: the unit checks, takes back and starts the interface without the dispatcher
+    std::fs::remove_file(t.at("block")).unwrap();
+    t.wait_for("the unit's end", || !t.at("vrunning").exists());
+    let log = t.read("home/root/.vellum/state/homecloud-vellum.log");
+    assert!(log.ends_with("homecloud-link vellum vellum-add demo code=7 ui=restored back=taken\n"), "{log}");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "demo\n", "the world as it was");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.state").trim(), "restored");
+    assert!(!t.at("masked").exists() && !t.at("run/homecloud-link.lock").exists() && !t.at("down").exists(), "the unit let go of all, the interface runs");
+    assert_eq!(t.run("vellum-log").1.lines().last(), Some("homecloud-link vellum-log running=no code=7"));
+}
+
+#[test]
+fn an_add_to_an_interface_running_without_the_mods_is_kept() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // a stock interface: xovi's extensions were removed, and the add brings them back with a mod
+    std::fs::write(t.at("proc/123/maps"), "0000-1000 r-xp 0 00:00 1 /usr/bin/xochitl\n").unwrap();
+    let (code, said, _) = t.run("vellum-add demo");
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with("homecloud-link vellum vellum-add demo code=0 ui=running back=none"), "kept: the mods load at the next start: {said}");
+    assert!(!t.read("log").contains("systemctl stop xochitl.service"), "the interface was not stopped");
+    // one whose hook stops the interface, which then does not start with the mods, is still taken back
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    let (_, said, _) = t.run("vellum-add other");
+    assert!(said.ends_with("code=7 ui=restored back=taken"), "{said}");
+}
+
+#[test]
+fn a_vellum_action_cut_off_is_taken_back_by_the_next_one_first() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // a power cut in an earlier action: its kept copy says what it had, and the world has something since
+    std::fs::write(t.at("home/root/.vellum/state/homecloud-before.world"), "demo\n").unwrap();
+    std::fs::write(t.at("home/root/.vellum/state/homecloud-before.installed"), "demo 1.0-r0\nother 2.0-r0\n").unwrap();
+    std::fs::write(t.at("home/root/.vellum/state/homecloud-before.state"), "kept\n").unwrap();
+    std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\nhalf-added\n").unwrap();
+    let (code, said, log) = t.run("vellum-add other");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("an earlier Vellum action did not finish; it is taken back first"), "{said}");
+    let (fix, update) = (log.find("vellum fix").unwrap(), log.find("vellum update").unwrap());
+    assert!(fix < update, "taken back before the new action runs: {log}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=0 ui=running back=earlier");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "demo\nother\n", "the earlier action's change gone, the new one there");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.state").trim(), "ended");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.world"), "demo\n", "the kept copy is the new action's");
+}
+
+#[test]
+fn a_failed_take_back_is_said_and_stops_the_next_action() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // another version installed than planned: taken back, and the fix fails
+    std::fs::write(t.at("fixfails"), "").unwrap();
+    let (code, said, _) = t.run("vellum-add demo 9.9-r0");
+    assert_eq!(code, Some(0));
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=restored back=failed", "never back as if all were well");
+    assert_eq!(t.read("home/root/.vellum/state/homecloud-before.state").trim(), "failed");
+    // the next action tries the take back first, and runs nothing while it fails
+    let (_, said, log) = t.run("vellum-add other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=4 ui=running back=failed", "an interface that runs is left as it is");
+    assert!(!log.contains("vellum update") && !log.contains("vellum add other"), "{log}");
+    // once it can, the earlier action is taken back and the new one runs
+    std::fs::remove_file(t.at("fixfails")).unwrap();
+    let (_, said, log) = t.run("vellum-add other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add other code=0 ui=running back=earlier");
+    assert!(log.contains("vellum add other"), "{log}");
+    // a del is taken back too, and the server reads what happened
+    std::fs::write(t.at("vcode"), "1").unwrap();
+    let (_, said, log) = t.run("vellum-del other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-del other code=1 ui=restored back=taken");
+    assert!(log.contains("vellum fix"), "{log}");
+    // an uninstall that fails keeps what was kept
+    std::fs::write(t.at("vcode"), "1").unwrap();
+    let (_, gone, _) = t.run("vellum-uninstall keep");
+    assert!(VellumTablet::said(&gone).contains("code=1"), "{gone}");
+    assert!(t.at("home/root/.vellum/state/homecloud-before.world").exists(), "the kept copy stays");
+    std::fs::write(t.at("vcode"), "0").unwrap();
+    let out = Output { code: Some(0), data: Vec::new(), stdout: said, stderr: String::new() };
+    assert_eq!(crate::mods::tablet::outcome(&out).unwrap().2, "taken");
+}
+
+#[test]
+fn a_hung_vellum_run_ends_at_its_limit_and_is_taken_back() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    std::fs::write(t.at("hangs"), "").unwrap();
+    let (code, said, log) = t.run("vellum-add demo");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("vellum add was ended at its time or memory limit"), "{said}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=1 ui=restored back=taken");
+    // the whole action's unit and each Vellum run have their limits
+    assert!(log.contains("systemd-run --unit=homecloud-vellum --collect --wait --quiet -p StandardInput=null") && log.contains("-p RuntimeMaxSec=7200"), "{log}");
+    assert!(log.contains("--unit=homecloud-vellum-run") && log.contains("-p RuntimeMaxSec=600 -p MemoryMax=256M"), "{log}");
+    assert!(log.contains("systemctl stop homecloud-vellum-run.service"), "Vellum's run is stopped before the unit lets go: {log}");
+    // and nothing is left that holds a later action back
+    std::fs::remove_file(t.at("hangs")).unwrap();
+    let (code, said, _) = t.run("vellum-add demo");
+    assert_eq!((code, VellumTablet::said(&said)), (Some(0), "homecloud-link vellum vellum-add demo code=0 ui=running back=none"));
+}
+
+#[test]
+fn several_packages_go_in_one_vellum_del_and_a_refusal_says_when_it_clears() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\nother\nthird\n").unwrap();
+    // several names, one action: one del of them all, and the names joined in the last line
+    let (code, said, log) = t.run("vellum-del demo,other");
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-del demo,other code=0 ui=running back=none", "{said}");
+    let runs: Vec<&str> = log.lines().filter(|l| l.starts_with("vellum del ")).collect();
+    assert_eq!(runs, ["vellum del demo other guarded"], "{log}");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "third\n");
+    // the interface does not settle after it: all of them are taken back together
+    std::fs::write(t.at("home/root/.vellum/etc/apk/world"), "demo\nother\nthird\n").unwrap();
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    let (_, said, _) = t.run("vellum-del demo,other");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-del demo,other code=7 ui=restored back=taken", "{said}");
+    assert_eq!(t.read("home/root/.vellum/etc/apk/world"), "demo\nother\nthird\n");
+    std::fs::remove_file(t.at("breaks-on-add")).unwrap();
+    // the names' form, before the lock: none empty, at most 16, none all, commas for vellum-del only
+    let seventeen = (0..17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+    let long = "x".repeat(65);
+    for wrong in ["vellum-del ,demo", "vellum-del demo,", "vellum-del demo,,other", "vellum-del demo,all", "vellum-del demo,-r", "vellum-del demo,--force", "vellum-del demo,.x", "vellum-del demo,+x", "vellum-del demo,_x", &format!("vellum-del {seventeen}"), &format!("vellum-del demo,{long}"), "vellum-del demo 1.0", "vellum-add demo,other", "vellum-upgrade a,b"] {
+        let out = t.command(wrong).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{wrong}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let sixteen = (0..16).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+    assert_eq!(t.run(&format!("vellum-del {sixteen}")).0, Some(0));
+    // refused by the start guard: the starts line says how many and when a Vellum action is let through again, the
+    // later of the notes and the journal
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(t.at("run/homecloud-link.starts"), format!("{}\n{}\n", now - 500, now - 100)).unwrap();
+    std::fs::write(t.at("journal"), format!("{}.25 host systemd[1]: Started\n{}.5 host systemd[1]: Started\n", now - 400, now - 300)).unwrap();
+    let out = t.command("vellum-del demo,other").output().unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let line = String::from_utf8_lossy(&out.stdout).lines().find(|l| l.starts_with("homecloud-link starts ")).unwrap_or("").to_string();
+    let clear: u64 = line.strip_prefix("homecloud-link starts count=2 clear-in=").unwrap_or_else(|| panic!("{line}")).parse().unwrap();
+    // a loaded machine may take some seconds between this test's clock and the dispatcher's
+    assert!((170..=200).contains(&clear), "the journal's second newest leaves the window in 200 s: {line}");
+    // the same line in vellum-state, which only reads; 0 when fewer than 2 starts are in the window
+    let state = t.command("vellum-state").output().unwrap();
+    assert!(String::from_utf8_lossy(&state.stdout).lines().any(|l| l.starts_with("homecloud-link starts count=2 clear-in=")), "{}", String::from_utf8_lossy(&state.stdout));
+    std::fs::remove_file(t.at("journal")).unwrap();
+    t.noted(1);
+    let state = t.command("vellum-state").output().unwrap();
+    assert!(String::from_utf8_lossy(&state.stdout).lines().any(|l| l == "homecloud-link starts count=1 clear-in=0"), "{}", String::from_utf8_lossy(&state.stdout));
+}
+
+#[test]
+fn a_vellum_action_keeps_one_start_of_the_interface_for_a_crash_restart() {
+    if no_sh() {
+        return;
+    }
+    let t = VellumTablet::new();
+    // three starts in the journal, none noted: refused, and nothing runs
+    std::fs::write(t.at("journal"), "Started\nStarted\nStarted\n").unwrap();
+    let out = t.command("vellum-add demo").output().unwrap();
+    assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(t.read("log").contains("MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s") && !t.read("log").contains("systemd-run"));
+    std::fs::remove_file(t.at("journal")).unwrap();
+    // two starts noted: an action that may need two more is refused, and runs nothing
+    t.noted(2);
+    let out = t.command("vellum-add demo").output().unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("started 2 times in the last 10 minutes"));
+    assert!(!t.read("log").contains("systemd-run"));
+    // one noted; the add crashes the interface once (systemd restarts it: a second) and breaks the mods: the start
+    // after Vellum is the third, and the start after the take back would be the fourth, kept for a crash restart
+    t.noted(1);
+    std::fs::write(t.at("crash-on-add"), "").unwrap();
+    std::fs::write(t.at("breaks-on-add"), "").unwrap();
+    let (code, said, log) = t.run("vellum-add demo");
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=held back=taken", "{said}");
+    assert!(said.contains("it is not started again now"), "{said}");
+    assert_eq!(t.read("run/homecloud-link.starts").lines().count(), 3);
+    assert!(!log.contains("reset-failed"), "the start counter is not reset while the interface is held: {log}");
+    assert!(!t.at("masked").exists(), "the guard is lifted at the end");
+    // the journal is read again before each start: two starts a hook made during the add, which the unit did not
+    // see, hold the next start back
+    t.noted(0);
+    std::fs::write(t.at("journal"), "Started\n").unwrap();
+    std::fs::write(t.at("hook-starts"), "").unwrap();
+    std::fs::remove_file(t.at("crash-on-add")).unwrap();
+    std::fs::write(t.at("restarts"), "0").unwrap();
+    std::fs::write(t.at("down"), "").unwrap();
+    let (_, said, log) = t.run("vellum-add demo");
+    assert_eq!(VellumTablet::said(&said), "homecloud-link vellum vellum-add demo code=7 ui=held back=taken", "{said}");
+    assert!(said.contains("started 3 times in the last 10 minutes") && log.matches("MESSAGE_ID=").count() >= 3, "{said}\n{log}");
+}
+
+/// A tablet that has rmfakecloud-proxy-rs and is not linked yet: linked from scratch, Pair keeps the Rust proxy and
+/// only points it at this server (the patches, the code, its own install, a restart within the start limit); the Go
+/// installer is never written or run. A build the dispatcher does not pin is refused with one sentence, untouched.
+#[tokio::test]
+async fn pair_keeps_a_pinned_rust_proxy_and_points_it_at_this_server() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    state.lock().unwrap().proxyrs = "1.0.0";
+    let id = links.create("admin").unwrap();
+    links.probe(&id, &address).await.unwrap();
+    assert!(confirm_link(&links, &id, Secret::new(PASSWORD)).await.unwrap().linked);
+    let input = Input { code: "abcdefgh".into(), upstream: "http://192.0.2.10:3000".into(), cloud_url: "https://cloud.example.com".into(), uid: "admin".into(), ..Input::default() };
+
+    // a build this server does not know: one sentence, and nothing of the proxy is touched
+    state.lock().unwrap().proxyrs_unknown = true;
+    let err = links.run(&id, Action::Pair, &input).await.unwrap_err();
+    assert_eq!(err, LinkError::Refused(super::UNKNOWN_RUST_PROXY.into()));
+    assert!(state.lock().unwrap().proxy.is_empty() && !state.lock().unwrap().installer_written);
+    state.lock().unwrap().proxyrs_unknown = false;
+    // an install that fails midway, taken back on the tablet: one sentence, and nothing taken as pointed
+    state.lock().unwrap().proxyrs_fails = true;
+    let err = links.run(&id, Action::Pair, &input).await.unwrap_err();
+    assert_eq!(err.to_string(), "The cloud proxy could not point at this server, so its settings before were put back: try again.");
+    state.lock().unwrap().proxyrs_fails = false;
+
+    // the pinned build: kept, pointed at this server; its install changed nothing it restarts for, so Pair restarts
+    // once for the patches
+    let result = links.run(&id, Action::Pair, &input).await.unwrap();
+    assert_eq!((result["installer"].as_bool(), result["mods"].as_bool()), (Some(false), Some(true)), "{result}");
+    {
+        let st = state.lock().unwrap();
+        assert!(!st.installer_written, "the Go installer is never written over the Rust proxy");
+        assert_eq!((st.proxy.as_str(), st.restarted, st.code.as_str()), ("http://192.0.2.10:3000", 1, "abcdefgh"));
+    }
+    // Reapply points it again; an install that restarted the interface itself is not restarted twice
+    state.lock().unwrap().proxyrs_restarts = true;
+    let result = links.run(&id, Action::Reapply, &input).await.unwrap();
+    assert_eq!(result["proxy"], true);
+    assert_eq!(state.lock().unwrap().restarted, 2);
+}
+
+
+/// The Rust proxy's install fails midway: the dispatcher takes its settings back by the tool's own install with the
+/// address it passed on to before, says so, and keeps the interface running; an install that works is said as it is.
+#[test]
+fn a_rust_proxy_install_that_fails_midway_is_taken_back() {
+    let tablet = FakeTablet::new();
+    let root = tablet.root.clone();
+    let at = |p: &str| tablet.dir.path().join(p);
+    let exec = |p: &str, body: &str| {
+        std::fs::write(at(p), body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    // an interface that runs and has not restarted by itself
+    exec("bin/systemctl", &format!("#!/bin/sh\necho \"systemctl $*\" >> \"{root}/tools.log\"\ncase \"$1\" in is-failed) exit 1 ;; show) echo 0 ;; esac\nexit 0\n"));
+    // the stand-in counts as the pinned build: sha256sum, first on the path, says the pinned sum for it
+    exec("bin/sha256sum", &format!("#!/bin/sh\ncase $1 in *rmfakecloud-proxy) echo \"{} $1\" ;; *) exec /usr/bin/env -i PATH=/usr/bin:/bin sha256sum \"$@\" ;; esac\n", super::rstools::PROXY.builds[0].1));
+    // the proxy: its settings change first, then an install to the new address fails; to any other it works
+    let yml = format!("{root}/home/root/rmfakecloud/proxy.yml");
+    exec(
+        "home/root/rmfakecloud/rmfakecloud-proxy",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> \"{root}/calls\"\n[ \"$1\" = install ] || exit 1\nprintf 'upstream: \"%s\"\\n' \"$2\" > \"{yml}\"\n[ \"$2\" = https://new.example.com ] && {{ echo 'writing /etc/hosts failed'; exit 1; }}\necho \"rmfakecloud-proxy installed upstream=$2 restart=no\"\n"
+        ),
+    );
+    std::fs::write(at("home/root/rmfakecloud/proxy.yml"), "addr: \":443\"\nupstream: \"https://cloud.example.com\"\n").unwrap();
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://new.example.com");
+    let calls = std::fs::read_to_string(at("calls")).unwrap_or_default();
+    assert_eq!(code, Some(4), "{said} {calls}");
+    assert_eq!(calls, "install https://new.example.com\ninstall https://cloud.example.com\n", "taken back by its own install");
+    assert!(std::fs::read_to_string(at("home/root/rmfakecloud/proxy.yml")).unwrap().contains("https://cloud.example.com"));
+    // an install that works is not taken back
+    std::fs::remove_file(at("calls")).unwrap();
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://other.example.com");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed upstream=https://other.example.com restart=no"), "{said}");
+    assert_eq!(std::fs::read_to_string(at("calls")).unwrap(), "install https://other.example.com\n");
+}
+
+/// A stand-in for the tailnet's resolver: it answers one PTR query with `name`, with "no such name" for None, or not at
+/// all when `silent`; it says the name it was asked.
+async fn resolver(name: Option<&'static str>, silent: bool) -> (std::net::SocketAddr, tokio::task::JoinHandle<String>) {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let at = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        let (n, from) = socket.recv_from(&mut buf).await.unwrap();
+        let q = &buf[..n];
+        let mut at = 12;
+        let mut asked = Vec::new();
+        while q[at] != 0 {
+            let l = q[at] as usize;
+            asked.push(String::from_utf8_lossy(&q[at + 1..at + 1 + l]).into_owned());
+            at += 1 + l;
+        }
+        let question = &q[12..at + 5];
+        if !silent {
+            let mut r = vec![q[0], q[1], 0x81, if name.is_some() { 0x80 } else { 0x83 }, 0, 1, 0, u8::from(name.is_some()), 0, 0, 0, 0];
+            r.extend_from_slice(question);
+            if let Some(name) = name {
+                let mut data = Vec::new();
+                for label in name.split('.') {
+                    data.push(label.len() as u8);
+                    data.extend_from_slice(label.as_bytes());
+                }
+                data.push(0);
+                r.extend_from_slice(&[0xc0, 12, 0, 12, 0, 1, 0, 0, 0, 60, 0, data.len() as u8]);
+                r.extend_from_slice(&data);
+            }
+            socket.send_to(&r, from).await.unwrap();
+        }
+        asked.join(".")
+    });
+    (at, task)
+}
+
+/// A typed 100.x address is a tailnet node's when the tailnet's resolver names it with a MagicDNS name; another name, no
+/// name, or no answer is not enough, and the page then asks for the name.
+#[tokio::test]
+async fn a_tailscale_address_is_taken_when_the_tailnet_resolver_names_it() {
+    let node: IpAddr = "100.101.102.103".parse().unwrap();
+    let (at, asked) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert_eq!(super::tailnet::reverse_name(node, at).await.as_deref(), Some("remarkable.example.ts.net"));
+    assert_eq!(asked.await.unwrap(), "103.102.101.100.in-addr.arpa");
+    let (at, _) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert!(super::address_taken("100.101.102.103", node, at).await);
+    for (name, silent) in [(Some("host.example.com"), false), (None, false), (None, true)] {
+        let (at, _) = resolver(name, silent).await;
+        assert!(!super::address_taken("100.101.102.103", node, at).await, "{name:?} {silent}");
+    }
+    // a short name any DNS turned into a 100.x address: taken only when the tailnet's resolver names the address
+    let (at, _) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert!(super::address_taken("remarkable", node, at).await);
+    let (at, _) = resolver(None, false).await;
+    assert!(!super::address_taken("remarkable", node, at).await, "a carrier's DNS");
+    // a full MagicDNS name typed needs no resolver
+    let (at, _) = resolver(None, true).await;
+    assert!(super::address_taken("remarkable.example.ts.net", node, at).await);
+    // never an address outside 100.64.0.0/10, whatever the resolver says
+    let (at, _) = resolver(Some("remarkable.example.ts.net"), false).await;
+    assert!(!super::address_taken("192.0.2.10", "192.0.2.10".parse().unwrap(), at).await);
+    assert_eq!(super::TYPE_THE_NAME, "Type the tablet's Tailscale name instead.");
+    // an answer to another query, or a name with a bad label, is no answer
+    assert_eq!(super::tailnet::ptr_answer(&[0, 1, 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0], 2), None);
+}
+
+/// Every refusal of the link flow is one sentence, and none names the command it no longer offers.
+#[test]
+fn link_refusals_are_one_sentence_without_the_command() {
+    let all = [
+        LinkError::BadAddress("x y".into()), LinkError::NotPrivate, LinkError::Tailscale, LinkError::Unreachable,
+        LinkError::NotDropbear("OpenSSH".into()), LinkError::NoTablet, LinkError::PasswordRefused, LinkError::NotHome("this address is not on your home network".into()),
+        LinkError::CandidateChanged { first: String::new(), now: String::new() }, LinkError::Refused(super::NOT_PROVEN.into()),
+        LinkError::Refused(super::PASSWORD_NOT_HERE.into()), LinkError::Refused(super::not_resolved("remarkable")), LinkError::Refused(super::TAILSCALE_NOT_ALLOWED.into()),
+        LinkError::Refused(super::TYPE_THE_NAME.into()), LinkError::Refused(super::NOT_TAILSCALE.into()),
+    ];
+    for e in all {
+        let said = e.to_string();
+        assert!(!said.to_lowercase().contains("command") && !said.starts_with("refused"), "{said}");
+        // one sentence, or the two short ones of a wrong password
+        assert!(said.starts_with(char::is_uppercase) && said.ends_with('.') && (said.matches(". ").count() == 0 || said == "Wrong password. Try again."), "one sentence: {said}");
+    }
+}
+
+#[test]
+fn a_restart_into_the_other_slot_waits_for_the_owner_even_on_the_same_software() {
+    let installed: std::collections::BTreeMap<String, String> =
+        [("homecloud", homecloud_sum()), ("pairing", pairing_sum()), ("installer", proxy::INSTALLERS[0].1.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let mut i = LinkInfo { linked: true, version: "3.22.0.64".into(), dispatcher: CURRENT_DISPATCHER, installed, ..LinkInfo::default() };
+    // the first slot read and the same slot again change nothing
+    super::slot_changed(&mut i, "3");
+    super::slot_changed(&mut i, "3");
+    assert!(redo_left(&i).is_empty() && i.slot == "3");
+    // the other slot, the same software: both wait, from the slot it left
+    super::slot_changed(&mut i, "2");
+    assert_eq!((i.slot_from.as_str(), i.slot.as_str(), redo_left(&i)), ("3", "2", vec!["patches", "proxy"]));
+    let said = super::api::software_changed_json(&i);
+    assert_eq!((said["from"].as_str(), said["to"].as_str(), said["slot"].as_u64(), said["slotFrom"].as_u64()), (Some("3.22.0.64"), Some("3.22.0.64"), Some(2), Some(3)));
+    // back into the slot it came from: nothing waits
+    super::slot_changed(&mut i, "3");
+    assert!(redo_left(&i).is_empty() && i.slot_from.is_empty());
+}
+
+#[tokio::test]
+async fn check_reads_the_slot_and_a_restart_the_server_ran_offers_reconnect_at_once() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.check(DEVICE).await.unwrap().slot, "3", "the fake tablet runs from slot 3");
+    links.note_slot(DEVICE, 2);
+    let info = links.info(DEVICE).unwrap();
+    assert_eq!((info.slot.as_str(), info.slot_from.as_str()), ("2", "3"));
+}
+
+#[test]
+fn a_changed_software_waits_for_the_owner_until_the_patches_and_proxy_are_set_up_again() {
+    let installed = |proxy: (&str, &str)| -> std::collections::BTreeMap<String, String> {
+        [("homecloud", homecloud_sum()), ("pairing", pairing_sum()), (proxy.0, proxy.1.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    };
+    let mut i = LinkInfo { linked: true, version: "3.22.0.64".into(), dispatcher: CURRENT_DISPATCHER, installed: installed(("installer", proxy::INSTALLERS[0].1)), ..LinkInfo::default() };
+    // the first read and a read on the same software change nothing
+    software_changed(&mut i, "3.22.0.64");
+    assert!(redo_left(&i).is_empty());
+    // another software: both wait, from the first one it changed from
+    software_changed(&mut i, "3.23.0.1");
+    i.version = "3.23.0.1".into();
+    assert_eq!((i.software_from.as_str(), redo_left(&i)), ("3.22.0.64", vec!["patches", "proxy"]));
+    i.redone.insert("patches".into());
+    assert_eq!(redo_left(&i), vec!["proxy"]);
+    // a second change starts over, still from the first software
+    software_changed(&mut i, "3.24.0.1");
+    i.version = "3.24.0.1".into();
+    assert_eq!((i.software_from.as_str(), redo_left(&i)), ("3.22.0.64", vec!["patches", "proxy"]));
+    // back on the software it came from: nothing waits
+    software_changed(&mut i, "3.22.0.64");
+    assert!(redo_left(&i).is_empty() && i.software_from.is_empty());
+    // a proxy a Rust tool runs is repaired by that tool: only the patches wait
+    i.version = "3.22.0.64".into();
+    i.installed = installed(("proxyrs", "1.0.0"));
+    software_changed(&mut i, "3.23.0.1");
+    assert_eq!(redo_left(&i), vec!["patches"]);
+    // nothing installed: nothing to set up again
+    i.installed.clear();
+    assert!(redo_left(&i).is_empty());
+}
+
+#[tokio::test]
+async fn the_timeline_says_the_link_and_each_action_with_its_cause() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let cloud = Input { cloud_url: "https://cloud.example.com/".into(), uid: "admin".into(), ..Input::default() };
+    links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    // refused before the tablet is reached: nothing happened to it, so no event
+    assert!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.is_err());
+    let t = links.timeline(DEVICE);
+    let said: Vec<(&str, &str, &str)> = t.iter().map(|e| (e.kind.as_str(), e.title.as_str(), e.mood.as_str())).collect();
+    assert_eq!(said, [("link", "Linked to this server", "ok"), ("install", "Patches installed", "ok")], "{t:?}");
+    // the tablet's key and tokens never go into it
+    let text = std::fs::read_to_string(links.timeline_file(DEVICE)).unwrap();
+    assert!(!text.contains("token:") && !text.contains("PRIVATE KEY"));
+}
+
+#[tokio::test]
+async fn readiness_reads_the_tablet_quietly_and_says_what_holds_it() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // held by another action: the holder is named, and the read runs beside it all the same
+    let ran = state.lock().unwrap().ran.len();
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
+    assert_eq!(links.running(DEVICE).as_deref(), Some("a backup"));
+    let r = links.ready_kept(DEVICE).await;
+    drop(held);
+    // a read of the tablet is not what runs on it
+    let read = links.hold_as(DEVICE, "a read of the tablet").unwrap();
+    assert_eq!(links.running(DEVICE), None);
+    drop(read);
+    // the read: the tablet answers its status and facts only, which write nothing
+    assert_eq!((r.reach, r.battery, r.starts), ("ok", Some((76, true)), Some((2, 90))));
+    assert_eq!(r.facts.as_ref().and_then(|f| f.home_free_kb), Some(2_048_000));
+    assert!(r.next_ok_at().is_some(), "two starts in this boot's window: the next good time is said");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing written on the tablet");
+    // kept a while: a second ask does not reach the tablet
+    let n = state.lock().unwrap().ran.len();
+    assert_eq!(links.ready_kept(DEVICE).await, r);
+    assert_eq!(state.lock().unwrap().ran.len(), n);
+    // a job that runs is named
+    links.jobs.lock().unwrap().insert(DEVICE.to_string(), super::backup::Job::new("backup"));
+    assert_eq!(links.running(DEVICE).as_deref(), Some("a backup"));
+}
+
+#[tokio::test]
+async fn a_read_that_hangs_is_let_go_within_its_limit() {
+    // let go at its limit: it ends before a far later guard, and not before the limit
+    let started = std::time::Instant::now();
+    let said = tokio::select! {
+        said = super::read_within(DEVICE, "os-state", Duration::from_millis(200), std::future::pending::<Result<(), LinkError>>()) => said,
+        () = tokio::time::sleep(Duration::from_secs(60)) => panic!("a read that hangs was not let go"),
+    };
+    assert!(started.elapsed() >= Duration::from_millis(200), "not before its limit");
+    assert!(matches!(said, Err(LinkError::Failed(e)) if e.starts_with("the tablet did not answer within")));
+    assert_eq!(super::read_within(DEVICE, "os-state", Duration::from_millis(200), async { Ok(7) }).await, Ok(7));
+}
+
+/// `facts`: one line, beside anything and with no lock: the tablet's own battery, its clock, the room under /home/root
+/// and the interface's starts counted over this boot's journal only.
+#[test]
+fn facts_reads_one_line_and_counts_this_boot_s_starts() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let t = VellumTablet::new();
+    t.script("bin/df", "echo 'Filesystem 1K-blocks Used Available Use% Mounted on'\necho '/dev/root 30000000 1000000 2048000 4% /home'");
+    let (code, said, log) = t.run("facts");
+    assert_eq!(code, Some(0), "{log}");
+    let line = said.lines().last().unwrap();
+    assert!(line.starts_with("homecloud-link facts battery=") && line.contains(" home-free=2048000 starts=0 clear-in=0"), "{line}");
+    let f = super::readiness::facts_line(&said).unwrap();
+    assert!(f.clock.is_some_and(|c| c > 1_700_000_000), "{line}");
+    assert!(log.contains("journalctl") && log.lines().filter(|l| l.starts_with("journalctl")).all(|l| l.contains(" -b ")), "this boot only: {log}");
+    assert!(!log.contains("systemctl stop") && !t.at("run/homecloud-link.lock").exists(), "no lock, nothing stopped: {log}");
+    // two starts in the window: the count and when the next one is let through
+    std::fs::write(t.at("journal"), "Started\nStarted\n").unwrap();
+    let f = super::readiness::facts_line(&t.run("facts").1).unwrap();
+    assert_eq!(f.starts.map(|s| s.0), Some(2));
+    assert!(f.starts.is_some_and(|s| s.1 >= 1));
+    // only the one word
+    assert_eq!(t.run("facts more").0, Some(2));
+}
+
+/// The tablet holds three link keys and one key of the owner's: the dispatcher names the two other link keys, takes the
+/// lines of those named off, refuses its own and any other word, and leaves every line that is not a link key's as it
+/// was. Run with the shell the tests run under, BusyBox's on the BusyBox job.
+#[test]
+fn the_dispatcher_takes_only_named_other_link_keys_off() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let tablet = FakeTablet::new();
+    let ssh = tablet.dir.path().join("home/root/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let line = |tag: &str| format!("no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command=\"/home/root/.homecloud/link.sh rmfakecloud-link-{tag}\" ssh-ed25519 CHANGE_ME rmfakecloud-link-{tag}\n");
+    let foreign = "ssh-ed25519 CHANGE_ME owner@example.com\n";
+    let before = format!("{}{foreign}{}{}", line("RM03A0000000000"), line("test"), line("new-0123456789ab"));
+    let keys = ssh.join("authorized_keys");
+    std::fs::write(&keys, &before).unwrap();
+    // the other link keys, by their ids: never this key's own, never the owner's key
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys RM03A0000000000 new-0123456789ab"));
+    // its own id, a word of another form, and too many ids are refused, and nothing changes
+    let many = (0..17).map(|i| format!("k{i}")).collect::<Vec<_>>().join(",");
+    for bad in ["link-keys-drop test", "link-keys-drop RM03A0000000000,test", "link-keys-drop a;b", "link-keys-drop ,a", "link-keys-drop a b", "link-keys-drop owner@example.com", &format!("link-keys-drop {many}")] {
+        let (code, said, _) = tablet.run("rmfakecloud-link-test", bad);
+        assert_eq!(code, Some(2), "{bad}: {said}");
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), before, "{bad}");
+    }
+    // one named: that line goes, every other stays in its place
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys-drop new-0123456789ab,absent");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys-drop 1"));
+    assert_eq!(std::fs::read_to_string(&keys).unwrap(), format!("{}{foreign}{}", line("RM03A0000000000"), line("test")));
+    // the last one: the owner's key and this key's stay
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys-drop RM03A0000000000");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys-drop 1"));
+    assert_eq!(std::fs::read_to_string(&keys).unwrap(), format!("{foreign}{}", line("test")));
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "link-keys");
+    assert_eq!((code, said.as_str()), (Some(0), "homecloud-link link-keys"));
+}
+
+/// More link keys of replaced links than the tablet names at once: they go 16 at a time, the rest at the next check.
+#[tokio::test]
+async fn replaced_link_keys_go_sixteen_at_a_time() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let old: Vec<String> = (0..18).map(|i| format!("new-{i:012x}")).collect();
+    let mut info = links.info(DEVICE).unwrap();
+    info.replaced = old.clone();
+    links.save(DEVICE, &info).unwrap();
+    state.lock().unwrap().link_keys = old.clone();
+    let first = links.check(DEVICE).await.unwrap();
+    assert_eq!(state.lock().unwrap().link_keys, old[16..].to_vec(), "the first 16 named go");
+    assert_eq!(first.replaced, old[16..].to_vec(), "the rest stay to go later");
+    assert!(first.other_keys.is_empty(), "keys still to go are not unknown");
+    let second = links.check(DEVICE).await.unwrap();
+    assert!(state.lock().unwrap().link_keys.is_empty() && second.replaced.is_empty() && second.other_keys.is_empty());
+}
+
+#[tokio::test]
+async fn a_connect_makes_the_link_its_account_s_and_a_linked_tablet_keeps_its_own() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    // a Connect not confirmed yet is the account's that made it, and made again with no account said it stays so
+    links.probe_by(DEVICE, &address, "alice").await.unwrap();
+    links.probe(DEVICE, &address).await.unwrap();
+    assert_eq!(links.info(DEVICE).unwrap().account, "alice");
+    // a second account's Connect before it is confirmed: the link is that account's
+    links.probe_by(DEVICE, &address, "bob").await.unwrap();
+    assert_eq!(links.info(DEVICE).unwrap().account, "bob");
+    links.probe_by(DEVICE, &address, "alice").await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert!(links.link_of(DEVICE, "alice").is_some() && links.link_of(DEVICE, "bob").is_none());
+    // once linked, another Connect changes the address only: the link stays the account's, whoever connects
+    links.probe_by(DEVICE, &address, "bob").await.unwrap();
+    assert!(links.link_of(DEVICE, "alice").is_some() && links.link_of(DEVICE, "bob").is_none());
+}
+
+#[test]
+fn whose_link_is_said_by_its_account_then_its_patches_then_who_made_it() {
+    let mut i = LinkInfo { owner: "maker".into(), cloud_uid: "patched".into(), ..LinkInfo::default() };
+    assert_eq!(super::account_of(&i), Some("patched"), "the patches' account before who pressed Add");
+    i.account = "paired".into();
+    assert_eq!(super::account_of(&i), Some("paired"));
+    i.account.clear();
+    i.cloud_uid.clear();
+    assert_eq!(super::account_of(&i), Some("maker"));
+    assert_eq!(super::account_of(&LinkInfo::default()), None);
+}
+
+/// Forget is for a tablet that does not answer. While it answers with its own host key, or an action holds it, Forget
+/// is refused before anything and nothing runs on it. Once it does not answer, the account's part runs first, then the
+/// link goes here with nothing sent; the backups and the timeline stay, with the forget in it.
+#[tokio::test]
+async fn forget_is_refused_while_the_tablet_answers_and_sends_it_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(3), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    std::fs::create_dir_all(links.folder(DEVICE).join("backups")).unwrap();
+    std::fs::write(links.folder(DEVICE).join("backups/a-backup"), b"kept").unwrap();
+    let ran = state.lock().unwrap().ran.len();
+    let mut asked = false;
+    assert_eq!(links.forget_away(DEVICE, || { asked = true; Ok(()) }).await.unwrap_err(), LinkError::Answers);
+    assert!(!asked && links.info(DEVICE).is_some_and(|i| i.linked), "refused before the account's part: the link stays");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing ran on the tablet");
+    // the tablet goes away: nothing answers at its address any more
+    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = gone;
+    links.save(DEVICE, &info).unwrap();
+    // an action that holds it comes first
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
+    assert_eq!(links.forget_away(DEVICE, || Ok(())).await.unwrap_err(), LinkError::HeldBy("a backup".into()));
+    drop(held);
+    // the account's part failing forgets nothing
+    assert_eq!(links.forget_away(DEVICE, || Err::<(), _>("the disk is full".into())).await.unwrap_err(), LinkError::Failed("the disk is full".into()));
+    assert!(links.info(DEVICE).is_some_and(|i| i.linked), "the link stays when the account's part fails");
+    assert_eq!(links.forget_away(DEVICE, || Ok(7)).await.unwrap(), 7);
+    assert!(links.info(DEVICE).is_none() && !links.folder(DEVICE).join("id_ed25519").exists(), "the link and its key are gone here");
+    assert!(links.folder(DEVICE).join("backups").is_dir(), "its backups stay");
+    let last = links.timeline(DEVICE).pop().unwrap();
+    assert!(last.kind == "forget" && last.mood == "warn" && last.cause.contains("stay on the tablet"), "{last:?}");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing was sent to the tablet");
+    // a link already gone is not linked
+    assert_eq!(links.forget_away(DEVICE, || Ok(())).await.unwrap_err(), LinkError::NotLinked);
+}
+
+/// rmKeepAwake: installed from the pinned release on the owner's press, its switch and state read from the tablet's
+/// own status line, repaired and removed by its own program; nothing restarts the interface, and an older dispatcher
+/// is told to update.
+#[tokio::test]
+async fn keep_awake_is_the_tablet_s_own_mod_installed_switched_and_removed_as_it_says() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // not installed: an answer, not a failure
+    let none = links.keep_awake(DEVICE, None).await.unwrap();
+    assert_eq!(none, super::keepawake::Status::none());
+    // before the release is pinned, nothing is fetched and nothing reaches the tablet
+    if !super::keepawake::pinned() {
+        let err = links.run(DEVICE, Action::InstallKeepawake, &Input::default()).await.unwrap_err();
+        assert_eq!(err, LinkError::Refused("Keep awake is not released yet".into()));
+        let st = state.lock().unwrap();
+        assert!(!st.keepawake_sent && st.keepawake.is_empty(), "an empty pin sends nothing to the tablet");
+    }
+    super::keepawake::preload(b"made up program");
+    let restarted = state.lock().unwrap().restarted;
+    let done = links.run(DEVICE, Action::InstallKeepawake, &Input::default()).await.unwrap();
+    assert_eq!((done["keepAwake"]["installed"].as_bool(), done["keepAwake"]["version"].as_str(), done["keepAwake"]["switch"].as_str()), (Some(true), Some("0.1.0"), Some("off")), "{done}");
+    assert_eq!(state.lock().unwrap().restarted, restarted, "the interface is not restarted");
+    // the switch: what the tablet says after it, never what was asked
+    let on = links.keep_awake(DEVICE, Some(true)).await.unwrap();
+    assert_eq!((on.switch, on.holding, on.reasons.clone()), ("on", true, vec!["switch".to_string()]));
+    assert!(state.lock().unwrap().keepawake_on);
+    assert_eq!(links.keep_awake(DEVICE, None).await.unwrap(), on);
+    // its piece, by the version its status line says, with its repair
+    state.lock().unwrap().keepawake_repair = true;
+    let installed = links.check(DEVICE).await.unwrap().installed;
+    let piece = super::pieces::states(&installed, CURRENT_DISPATCHER)["keepawake"].clone();
+    assert_eq!((piece.state, piece.installed.as_str(), piece.repair), ("current", "0.1.0", true));
+    assert!(links.keep_awake(DEVICE, None).await.unwrap().repair);
+    let repaired = links.run(DEVICE, Action::RepairKeepawake, &Input::default()).await.unwrap();
+    assert_eq!(repaired["keepAwake"]["repair"].as_bool(), Some(false));
+    // removed by its own uninstall; then there is nothing to repair or remove
+    let removed = links.run(DEVICE, Action::RemoveKeepawake, &Input::default()).await.unwrap();
+    assert_eq!(removed["keepAwake"]["installed"].as_bool(), Some(false));
+    assert_eq!(links.run(DEVICE, Action::RepairKeepawake, &Input::default()).await.unwrap_err(), LinkError::Refused("Keep awake is not installed".into()));
+    assert_eq!(state.lock().unwrap().restarted, restarted, "nothing restarted the interface");
+    // the plans write only its own places, and none restarts the interface; the queue counts none as a restart
+    for a in [Action::InstallKeepawake, Action::RepairKeepawake, Action::RemoveKeepawake] {
+        let plan = a.plan();
+        assert!(plan.check().is_ok() && Action::from_name(a.name()) == Some(a) && a.needs() == KEEPAWAKE_DISPATCHER, "{plan:?}");
+        assert!(!plan.steps.iter().any(|s| matches!(s, Step::Restart { .. })), "{plan:?}");
+        assert!(!super::api::restarts_interface(a.name()));
+    }
+    // a dispatcher from before 77 is told to update, and nothing runs
+    let older = tempfile::tempdir().unwrap();
+    let links = Links::new(older.path());
+    let (address, _) = tablet_with(host_key(2), "SSH-2.0-dropbear_2025.89", false, KEEPAWAKE_DISPATCHER - 1).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.keep_awake(DEVICE, None).await.unwrap_err(), LinkError::Outdated);
+}
+
+#[test]
+fn keep_awake_s_piece_is_unavailable_without_a_build_and_offers_an_update_only_to_a_newer_pin() {
+    let said = |v: &str| [("keepawake".to_string(), v.to_string())].into_iter().collect::<std::collections::BTreeMap<_, _>>();
+    let state = |v: &str| super::pieces::states(&said(v), CURRENT_DISPATCHER)["keepawake"].clone();
+    assert_eq!(state("nobuild").state, "unavailable");
+    assert_eq!(state("none").state, if super::keepawake::pinned() { "none" } else { "unavailable" });
+    let installed = state("0.1.0");
+    assert!(matches!(installed.state, "current" | "update") && installed.installed == "0.1.0" && !installed.repair);
+    assert!(state("9.9.9").state == "current", "a newer one than the pin is never an update");
+    assert!(state("0.1.0+repair").repair);
+}
+
+
+/// Tailscale's "check": it holds the login and says its approval link meanwhile. The link is handed on once, as soon as
+/// it comes, and the login then waits for the approval, up to its limit; with no link, the shorter wait. (A stand-in
+/// SSH server cannot say a banner while it holds a login, so the wait is tested apart from SSH.)
+#[tokio::test]
+async fn a_login_tailscale_holds_waits_for_the_approval() {
+    let banner = Arc::new(Mutex::new(String::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    let on_seen = move |url: String| kept.lock().unwrap().push(url);
+    let (approve, approved) = tokio::sync::oneshot::channel::<bool>();
+    let said = banner.clone();
+    let tailscale = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        *said.lock().unwrap() = "# To authenticate, visit: https://login.tailscale.com/a/CHANGE_ME\n".into();
+        // past the shorter wait, the approval comes
+        tokio::time::sleep(super::TAILSCALE_WAIT + Duration::from_millis(500)).await;
+        let _ = approve.send(true);
+    });
+    super::approved(async { approved.await.unwrap_or(false) }, &banner, &on_seen).await.unwrap();
+    tailscale.await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec!["https://login.tailscale.com/a/CHANGE_ME".to_string()], "handed on once");
+    // an approval that never comes ends the login at its limit, with the link said
+    let began = std::time::Instant::now();
+    let e = super::approved(std::future::pending::<bool>(), &banner, &|_| {}).await.unwrap_err();
+    assert!(e == LinkError::TailscaleApproval("https://login.tailscale.com/a/CHANGE_ME".into()) && began.elapsed() >= super::TAILSCALE_APPROVAL, "{e:?}");
+    // no link: the shorter wait, then what to do in the tailnet's rules
+    let e = super::approved(std::future::pending::<bool>(), &Mutex::new(String::new()), &|_| {}).await.unwrap_err();
+    assert!(matches!(e, LinkError::Refused(ref w) if w.contains("SSH rules")), "{e:?}");
+    // refused outright with the link said: the link, not followed
+    let e = super::approved(async { false }, &banner, &|_| {}).await.unwrap_err();
+    assert_eq!(e, LinkError::TailscaleApproval("https://login.tailscale.com/a/CHANGE_ME".into()));
+}
+
+/// A link over Tailscale asks, once its login is let in and before anything is read or written, whether the tablet is
+/// still the account's: when not, nothing is written.
+#[tokio::test]
+async fn a_link_over_tailscale_writes_nothing_once_the_tablet_is_no_longer_the_account_s() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let state = Arc::new(Mutex::new(State::default()));
+    let (tailscale, _) = tablet_on(host_key(9), "SSH-2.0-Tailscale", false, DISPATCHER_VERSION, state.clone()).await;
+    state.lock().unwrap().none = true;
+    let asked = Arc::new(Mutex::new(0));
+    let counted = asked.clone();
+    let still = move || {
+        *counted.lock().unwrap() += 1;
+        Err("the tablet is no longer one of this account's, so nothing was written".to_string())
+    };
+    let e = links.link_tailscale_by(DEVICE, &tailscale, "alice", &|_| {}, &still).await.unwrap_err();
+    assert_eq!(e, LinkError::Refused("the tablet is no longer one of this account's, so nothing was written".into()));
+    assert_eq!(*asked.lock().unwrap(), 1, "asked once, after the login");
+    assert!(state.lock().unwrap().ran.is_empty(), "nothing was read or written on the tablet");
+    assert!(links.info(DEVICE).is_none_or(|i| !i.linked), "and nothing is linked here");
 }

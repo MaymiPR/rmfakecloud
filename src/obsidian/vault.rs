@@ -15,6 +15,131 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// Text up to this many characters per chunk; binary this many bytes.
+/// Most bytes of an answer of the vault's database, whose address the account chose. An answer is held in memory
+/// and parsed there, on a server that may be a Raspberry Pi, so each kind has a limit near what a vault needs. A
+/// larger answer is an error, as one that cannot be read is: never an empty vault.
+///
+/// A list names each file with the ids of its pieces, not its content: about 300 bytes a file and 50 a piece, so a
+/// note of 10 kB is about 1 kB of list and a vault of 20,000 such notes about 20 MB.
+#[cfg(not(test))]
+const LIST_REPLY: u64 = 64 << 20;
+/// The pieces of a file are asked for some at a time. A piece is about 140 kB as LiveSync writes it (100 kB of a
+/// file), so an answer with [`PIECES`] of them is about 9 MB; where pieces are larger, fewer are asked for at once.
+#[cfg(not(test))]
+const PIECES_REPLY: u64 = 32 << 20;
+const PIECES: usize = 64;
+/// Small in the tests, so that an answer over the limit is cheap to make.
+#[cfg(test)]
+const LIST_REPLY: u64 = 2 << 20;
+#[cfg(test)]
+const PIECES_REPLY: u64 = 256 << 10;
+
+/// The largest file of the vault this server reads: a file is whole in memory while it is read and made into a
+/// document, at about three times its size, so the limit is a quarter of the memory that is free (`available`, in
+/// bytes; 256 MB where the system does not say), and never over 1 GB.
+fn file_limit(available: Option<u64>) -> u64 {
+    available.map_or(256 << 20, |a| (a / 4).clamp(16 << 20, 1 << 30))
+}
+
+/// The pieces a vault has read, by id, so that a file read again, or one that shares pieces with another, is not
+/// fetched twice (a piece never changes). It holds at most `cap` bytes: over that, the pieces used longest ago go.
+struct Pieces {
+    held: HashMap<String, (String, u64)>,
+    bytes: usize,
+    cap: usize,
+    used: u64,
+}
+
+impl Pieces {
+    /// A sixteenth of the memory that is free (a quarter of the largest file), between 4 MB and 256 MB.
+    fn new(available: Option<u64>) -> Pieces {
+        Pieces { held: HashMap::new(), bytes: 0, cap: (file_limit(available) / 4) as usize, used: 0 }
+    }
+
+    fn get(&mut self, id: &str) -> Option<String> {
+        self.used += 1;
+        let (piece, used) = self.held.get_mut(id)?;
+        *used = self.used;
+        Some(piece.clone())
+    }
+
+    /// Lets the pieces go, so that the next read fetches them from the vault.
+    fn forget(&mut self, ids: &[String]) {
+        for id in ids {
+            if let Some((gone, _)) = self.held.remove(id) {
+                self.bytes -= gone.len();
+            }
+        }
+    }
+
+    fn put(&mut self, id: String, piece: String) {
+        self.used += 1;
+        self.bytes += piece.len();
+        if let Some((old, _)) = self.held.insert(id, (piece, self.used)) {
+            self.bytes -= old.len();
+        }
+        if self.bytes > self.cap {
+            // down to three quarters at once, so that not every piece put in sorts the lot again
+            let mut by_use: Vec<(u64, String)> = self.held.iter().map(|(id, (_, used))| (*used, id.clone())).collect();
+            by_use.sort_unstable();
+            for (_, id) in by_use {
+                if self.bytes <= self.cap / 4 * 3 {
+                    break;
+                }
+                if let Some((gone, _)) = self.held.remove(&id) {
+                    self.bytes -= gone.len();
+                }
+            }
+        }
+    }
+}
+
+/// The memory that is free for new work: what is left under the limit of the container the server runs in (its
+/// control group: version 2's `memory.max`, then version 1's `memory.limit_in_bytes`), and what the system says is
+/// free (Linux's MemAvailable), whichever is less. A container with no limit of its own has the system's.
+fn memory_available() -> Option<u64> {
+    memory_available_in(std::path::Path::new("/sys/fs/cgroup"), std::path::Path::new("/proc/meminfo"))
+}
+
+fn memory_available_in(group: &std::path::Path, meminfo: &std::path::Path) -> Option<u64> {
+    let number = |file: &str| std::fs::read_to_string(group.join(file)).ok()?.trim().parse::<u64>().ok();
+    // version 1 names a limit near the largest number where there is none
+    let left = |limit: &str, used: &str| Some(number(limit).filter(|l| *l < 1 << 60)?.saturating_sub(number(used).unwrap_or(0)));
+    let container = left("memory.max", "memory.current").or_else(|| left("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes"));
+    let system = std::fs::read_to_string(meminfo).ok().and_then(|info| {
+        let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+        Some(kb << 10)
+    });
+    match (container, system) {
+        (Some(c), Some(s)) => Some(c.min(s)),
+        (c, s) => c.or(s),
+    }
+}
+
+/// An answer that says only whether something changed or was written.
+const SHORT_REPLY: u64 = 1 << 20;
+
+/// The body of an answer, given up as soon as it passes `cap` bytes.
+async fn body(r: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
+    crate::integrations::net::read_capped(r, cap).await.map_err(|e| match e.downcast_ref::<crate::integrations::net::TooLarge>() {
+        Some(_) => anyhow::Error::new(TooLarge(cap)),
+        None => e,
+    })
+}
+
+/// An answer of the vault's database that passed its limit.
+#[derive(Debug)]
+struct TooLarge(u64);
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 >> 20 {
+            0 => write!(f, "the vault's database sent an answer larger than {} kB", self.0 >> 10),
+            mb => write!(f, "the vault's database sent an answer larger than {mb} MB"),
+        }
+    }
+}
+impl std::error::Error for TooLarge {}
+
 const TEXT_CHUNK: usize = 1000;
 const BINARY_CHUNK: usize = 100 * 1024;
 const SYNC_PARAMETERS: &str = "_local/obsidian_livesync_sync_parameters";
@@ -66,7 +191,7 @@ impl Poller {
     pub async fn wait(&self, since: &str, secs: u64) -> Result<bool> {
         let url = format!("{}/_changes?feed=longpoll&timeout={}&since={}&limit=1", self.db, secs * 1000, urlencoding::encode(since));
         let r = self.http.get(url).timeout(std::time::Duration::from_secs(secs + 30)).basic_auth(&self.user, Some(&self.password)).send().await?;
-        let v: Value = r.error_for_status()?.json().await?;
+        let v: Value = serde_json::from_slice(&body(r.error_for_status()?, SHORT_REPLY).await?)?;
         Ok(v["results"].as_array().is_some_and(|a| !a.is_empty()))
     }
 }
@@ -89,13 +214,11 @@ pub struct Vault {
     /// the database generation LiveSync marked the database with (its "obsydian_livesync_version" document)
     pub generation: i64,
     key: Option<[u8; 32]>,
-    /// chunk id -> content (chunks never change)
-    chunks: Mutex<HashMap<String, String>>,
+    /// the pieces read, up to a share of the memory
+    chunks: Mutex<Pieces>,
 }
 
-fn b64() -> base64::engine::GeneralPurpose {
-    base64::engine::general_purpose::STANDARD
-}
+use super::livesync::b64;
 
 impl Vault {
     /// Opens the vault's database. With encryption on, reads the vault's salt (made by LiveSync, or here when the
@@ -119,7 +242,7 @@ impl Vault {
             settings,
             generation: 0,
             key: None,
-            chunks: Mutex::new(HashMap::new()),
+            chunks: Mutex::new(Pieces::new(memory_available())),
         };
         let info = v
             .get_json("")
@@ -194,7 +317,7 @@ impl Vault {
             .send()
             .await?;
         let status = r.status();
-        let v = answer(status, &r.bytes().await?)?;
+        let v = answer(status, &body(r, LIST_REPLY).await?)?;
         if !status.is_success() {
             bail!(
                 "{} {}",
@@ -215,7 +338,7 @@ impl Vault {
             .send()
             .await?;
         let status = r.status();
-        let v = answer(status, &r.bytes().await?)?;
+        let v = answer(status, &body(r, SHORT_REPLY).await?)?;
         if status.as_u16() == 409 {
             return Ok(None);
         }
@@ -229,16 +352,17 @@ impl Vault {
         Ok(Some(v["rev"].as_str().unwrap_or("").to_string()))
     }
 
-    async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
+    /// POST `doc` and read an answer of at most `cap` bytes.
+    async fn post_json(&self, path: &str, doc: &Value, cap: u64) -> Result<Value> {
         let r = self
             .http
             .post(self.url(path))
             .basic_auth(&self.user, Some(&self.password))
-            .json(body)
+            .json(doc)
             .send()
             .await?;
         let status = r.status();
-        let v = answer(status, &r.bytes().await?)?;
+        let v = answer(status, &body(r, cap).await?)?;
         if !status.is_success() {
             bail!(
                 "{} {}",
@@ -371,7 +495,7 @@ impl Vault {
             }
         }
         for part in ids.chunks(500) {
-            let v = self.post_json("_all_docs?include_docs=true", &json!({"keys": part})).await?;
+            let v = self.post_json("_all_docs?include_docs=true", &json!({"keys": part}), LIST_REPLY).await?;
             for row in rows_of(&v, "rows")? {
                 if row["doc"].is_object() {
                     if let Some(e) = self.readable(&row["doc"])? {
@@ -386,19 +510,48 @@ impl Vault {
         Ok((out, seq))
     }
 
-    async fn chunks(&self, ids: &[String]) -> Result<Vec<String>> {
-        let missing: Vec<String> = {
-            let cache = self.chunks.lock().unwrap();
-            ids.iter()
-                .filter(|i| !cache.contains_key(*i))
-                .cloned()
-                .collect()
+    /// The pieces of a file in their order, or nothing where they come to more than `most` bytes together: the
+    /// bytes that arrive are counted, a piece as often as the file names it, and the fetching ends at the limit.
+    async fn chunks(&self, ids: &[String], most: u64) -> Result<Option<Vec<String>>> {
+        let mut times: HashMap<&str, u64> = HashMap::new();
+        for i in ids {
+            *times.entry(i).or_default() += 1;
+        }
+        let mut bytes = 0u64;
+        let mut count = |id: &str, piece: &str| {
+            bytes = bytes.saturating_add((piece.len() as u64).saturating_mul(times.get(id).copied().unwrap_or(0)));
+            bytes <= most
         };
-        if !missing.is_empty() {
-            let v = self
-                .post_json("_all_docs?include_docs=true", &json!({"keys": missing}))
-                .await?;
-            let mut got = HashMap::new();
+        // what this file is made of is held here until it is put together: the remembered pieces may go meanwhile
+        let mut have: HashMap<String, String> = HashMap::new();
+        let mut missing: Vec<String> = Vec::new();
+        {
+            let mut cache = self.chunks.lock().unwrap();
+            for i in times.keys() {
+                match cache.get(i) {
+                    Some(piece) => {
+                        if !count(i, &piece) {
+                            return Ok(None);
+                        }
+                        have.insert(i.to_string(), piece);
+                    }
+                    None => missing.push(i.to_string()),
+                }
+            }
+        }
+        // some at a time, and fewer where an answer passes its limit: one piece alone that does is an error
+        let (mut at, mut some) = (0, PIECES);
+        while at < missing.len() {
+            let part = &missing[at..missing.len().min(at + some)];
+            let v = match self.post_json("_all_docs?include_docs=true", &json!({"keys": part}), PIECES_REPLY).await {
+                Err(e) if e.downcast_ref::<TooLarge>().is_some() && part.len() > 1 => {
+                    some = part.len() / 2;
+                    continue;
+                }
+                answer => answer?,
+            };
+            at += part.len();
+            let mut got: Vec<(String, String)> = Vec::new();
             for row in rows_of(&v, "rows")? {
                 let doc = &row["doc"];
                 let Some(id) = doc["_id"].as_str() else {
@@ -411,24 +564,41 @@ impl Vault {
                     })?;
                     data = livesync::decrypt(key, &data)?;
                 }
-                got.insert(id.to_string(), data);
+                got.push((id.to_string(), data));
             }
-            self.chunks.lock().unwrap().extend(got);
+            let mut cache = self.chunks.lock().unwrap();
+            for (id, piece) in got {
+                if !count(&id, &piece) {
+                    return Ok(None);
+                }
+                cache.put(id.clone(), piece.clone());
+                have.insert(id, piece);
+            }
         }
-        let cache = self.chunks.lock().unwrap();
         ids.iter()
             .map(|i| {
-                cache
-                    .get(i)
+                have.get(i)
                     .cloned()
                     .ok_or_else(|| anyhow!("a piece of the file is missing in the vault ({i})"))
             })
-            .collect()
+            .collect::<Result<Vec<String>>>()
+            .map(Some)
     }
 
     /// The content of a file.
     pub async fn read(&self, e: &Entry) -> Result<Vec<u8>> {
-        let pieces = self.chunks(&e.children).await?;
+        #[cfg(not(test))]
+        let limit = file_limit(memory_available());
+        #[cfg(test)]
+        let limit = 1 << 20;
+        if e.size.max(0) as u64 > limit {
+            bail!("{}: too large for this server ({} MB; it reads files up to {} MB with the memory it has)", e.path, e.size >> 20, limit >> 20);
+        }
+        // the size is what the vault says; what it sends is counted too (a binary file comes as base64, a third more)
+        let most = if e.kind == "plain" { limit } else { limit / 3 * 4 + 4 * e.children.len() as u64 };
+        let Some(pieces) = self.chunks(&e.children, most).await? else {
+            bail!("{}: too large for this server (the vault sent more than the {} MB it reads with the memory it has)", e.path, limit >> 20);
+        };
         if e.kind == "plain" {
             return Ok(pieces.concat().into_bytes());
         }
@@ -440,6 +610,15 @@ impl Vault {
             out.extend(b64().decode(p.trim())?);
         }
         Ok(out)
+    }
+
+    /// A file as the vault holds it now: its document and every piece fetched again, none taken from what this
+    /// server remembers. For reading back what was just written.
+    pub async fn read_back(&self, path: &str) -> Result<Option<(Entry, Vec<u8>)>> {
+        let Some(e) = self.find(path).await?.filter(|e| !e.deleted) else { return Ok(None) };
+        self.chunks.lock().unwrap().forget(&e.children);
+        let data = self.read(&e).await?;
+        Ok(Some((e, data)))
     }
 
     /// The current document of a path, if any.
@@ -502,7 +681,7 @@ impl Vault {
         if !docs.is_empty() {
             // a chunk that exists already has the same content: its conflict is ignored. Any other refusal means a
             // piece of the file is not in the vault, and the file is not written
-            let v = self.post_json("_bulk_docs", &json!({"docs": docs})).await?;
+            let v = self.post_json("_bulk_docs", &json!({"docs": docs}), LIST_REPLY).await?;
             for row in rows_of(&v, "")? {
                 if let Some(error) = row["error"].as_str().filter(|e| *e != "conflict") {
                     bail!("{path}: the vault refused a piece of the file ({error}: {})", row["reason"].as_str().unwrap_or(""));
@@ -510,7 +689,7 @@ impl Vault {
             }
             let mut cache = self.chunks.lock().unwrap();
             for (id, p) in children.iter().zip(&pieces) {
-                cache.insert(id.clone(), p.clone());
+                cache.put(id.clone(), p.clone());
             }
         }
         let id = self.settings.document_id(path)?;
@@ -720,6 +899,119 @@ mod tests {
         v.put_json("f:0123", &doc).await.unwrap().unwrap();
         assert_eq!(v.list().await.unwrap().0.len(), 1);
         assert!(v.changes(&next, None).await.unwrap().0.is_empty());
+    }
+
+    /// An answer larger than its limit is given up while it arrives and is an error that says so: the list of a
+    /// vault, the wait for a change, and the pieces of one file.
+    #[tokio::test]
+    async fn an_answer_over_its_limit_is_an_error() {
+        use axum::routing::get;
+        let url = super::super::fakecouch::start().await;
+        let db = format!("large-{}", uuid::Uuid::new_v4().simple());
+        reqwest::Client::new().put(format!("{url}/{db}")).basic_auth("admin", Some("admin")).send().await.unwrap();
+        reqwest::Client::new().put(format!("{url}/{db}/obsydian_livesync_version")).basic_auth("admin", Some("admin")).json(&json!({"version": 12, "type": "versioninfo"})).send().await.unwrap();
+        let s = Settings { couchdb_uri: url, couchdb_user: "admin".into(), couchdb_password: "admin".into(), couchdb_dbname: db, ..Default::default() };
+        let writer = Vault::open(s.clone(), crate::integrations::net::Reach::ANY).await.unwrap();
+        // no two pieces alike, so each piece is its own document
+        let bytes = |n: u32| (0..n).map(|i: u32| (i ^ (i >> 8) ^ (i >> 16).wrapping_mul(31)) as u8).collect::<Vec<u8>>();
+        // six pieces that pass the limit of one answer together: they are asked for fewer at a time, and the file reads
+        let several = bytes(600 << 10);
+        writer.write("Media/several.bin", &several, 1_700_000_000_000).await.unwrap();
+        // a file larger than this server reads (1 MB in the tests) is refused by its size, before a piece is asked for
+        writer.write("Media/big.bin", &bytes((1 << 20) + (200 << 10)), 1_700_000_000_000).await.unwrap();
+        writer.write("Notes/Small.md", b"small", 1_700_000_000_000).await.unwrap();
+        // opened again, so no piece is remembered from the writing
+        let mut v = Vault::open(s, crate::integrations::net::Reach::ANY).await.unwrap();
+        let (files, _) = v.list().await.unwrap();
+        let of = |p: &str| files.iter().find(|e| e.path == p).unwrap().clone();
+        assert_eq!(v.read(&of("Notes/Small.md")).await.unwrap(), b"small");
+        assert!(of("Media/several.bin").children.len() as u64 * (130 << 10) > PIECES_REPLY, "the pieces pass one answer's limit");
+        assert!(v.read(&of("Media/several.bin")).await.unwrap() == several);
+        let said = v.read(&of("Media/big.bin")).await.map(|d| format!("read {} bytes", d.len())).unwrap_or_else(|e| e.to_string());
+        assert_eq!(said, "Media/big.bin: too large for this server (1 MB; it reads files up to 1 MB with the memory it has)");
+        assert!(v.chunks.lock().unwrap().held.len() <= 7, "no piece of the refused file was fetched");
+        // the limit follows the memory that is free: a quarter of it, between 16 MB and 1 GB
+        assert_eq!(file_limit(None), 256 << 20);
+        assert_eq!(file_limit(Some(2 << 30)), 512 << 20);
+        assert_eq!(file_limit(Some(32 << 20)), 16 << 20);
+        assert_eq!(file_limit(Some(64 << 30)), 1 << 30);
+        // what the vault sends is counted, whatever size the entry names: the same file under a small size, and a file
+        // that names its pieces again and again
+        let said = v.read(&Entry { size: 10, ..of("Media/big.bin") }).await.map(|d| format!("read {} bytes", d.len())).unwrap_or_else(|e| e.to_string());
+        assert_eq!(said, "Media/big.bin: too large for this server (the vault sent more than the 1 MB it reads with the memory it has)");
+        let again = Entry { size: 10, children: std::iter::repeat_n(of("Media/several.bin").children, 3).flatten().collect(), ..of("Media/several.bin") };
+        assert!(v.read(&again).await.unwrap_err().to_string().contains("the vault sent more than the 1 MB"));
+        // the memory: the container's limit before the system's, and the lesser of the two
+        let dir = tempfile::tempdir().unwrap();
+        let (group, meminfo) = (dir.path().join("group"), dir.path().join("meminfo"));
+        std::fs::create_dir_all(group.join("memory")).unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), None);
+        std::fs::write(&meminfo, "MemTotal:  8000000 kB\nMemAvailable:    4194304 kB\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(4 << 30));
+        std::fs::write(group.join("memory/memory.limit_in_bytes"), "9223372036854771712\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(4 << 30), "version 1 with no limit");
+        std::fs::write(group.join("memory/memory.limit_in_bytes"), "1073741824\n").unwrap();
+        std::fs::write(group.join("memory/memory.usage_in_bytes"), "268435456\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(768 << 20), "version 1");
+        std::fs::write(group.join("memory.max"), "max\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(768 << 20), "version 2 with no limit");
+        std::fs::write(group.join("memory.max"), "536870912\n").unwrap();
+        std::fs::write(group.join("memory.current"), "134217728\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(384 << 20), "version 2 before version 1");
+        std::fs::write(&meminfo, "MemAvailable:    102400 kB\n").unwrap();
+        assert_eq!(memory_available_in(&group, &meminfo), Some(100 << 20), "the system has less");
+        assert!(memory_available().is_none_or(|m| m > 0));
+        assert_eq!((Pieces::new(None).cap, Pieces::new(Some(2 << 30)).cap, Pieces::new(Some(1 << 20)).cap), (64 << 20, 128 << 20, 4 << 20));
+
+        // a database that never stops answering: the list and the wait end at their limits
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endless = format!("http://{}", listener.local_addr().unwrap());
+        let stream = || async { axum::body::Body::from_stream(futures::stream::repeat_with(|| Ok::<_, std::io::Error>(bytes::Bytes::from(vec![b' '; 64 << 10])))) };
+        tokio::spawn(async move { axum::serve(listener, axum::Router::new().fallback(get(stream))).await.unwrap() });
+        let poller = Poller { db: format!("{endless}/db"), ..v.poller() };
+        assert!(poller.wait("0", 1).await.unwrap_err().to_string().contains("larger than 1 MB"));
+        v.db = format!("{endless}/db");
+        let said = v.list().await.unwrap_err().to_string();
+        assert_eq!(said, format!("the vault's database sent an answer larger than {} MB", LIST_REPLY >> 20));
+    }
+
+    /// The pieces a vault remembers stay under their limit however many files are read, the ones used longest ago
+    /// going first, and a file larger than the limit still reads whole.
+    #[tokio::test]
+    async fn the_remembered_pieces_stay_under_their_limit() {
+        let url = super::super::fakecouch::start().await;
+        let db = format!("pieces-{}", uuid::Uuid::new_v4().simple());
+        reqwest::Client::new().put(format!("{url}/{db}")).basic_auth("admin", Some("admin")).send().await.unwrap();
+        reqwest::Client::new().put(format!("{url}/{db}/obsydian_livesync_version")).basic_auth("admin", Some("admin")).json(&json!({"version": 12, "type": "versioninfo"})).send().await.unwrap();
+        let s = Settings { couchdb_uri: url, couchdb_user: "admin".into(), couchdb_password: "admin".into(), couchdb_dbname: db, ..Default::default() };
+        let v = Vault::open(s, crate::integrations::net::Reach::ANY).await.unwrap();
+        let cap = 300 << 10;
+        v.chunks.lock().unwrap().cap = cap;
+        // forty files of about 150 kB each, no two pieces alike: twenty times the limit in all
+        let content = |n: u32| (0..110u32 << 10).map(|i| (i ^ (i >> 8) ^ n.wrapping_mul(131)) as u8).collect::<Vec<u8>>();
+        for n in 0..40 {
+            v.write(&format!("Media/{n}.bin"), &content(n), 1_700_000_000_000).await.unwrap();
+            assert!(v.chunks.lock().unwrap().bytes <= cap, "after writing file {n}");
+        }
+        let (files, _) = v.list().await.unwrap();
+        assert_eq!(files.len(), 40);
+        for e in &files {
+            let n: u32 = e.path.trim_start_matches("Media/").trim_end_matches(".bin").parse().unwrap();
+            assert!(v.read(e).await.unwrap() == content(n), "{}", e.path);
+            let held = v.chunks.lock().unwrap();
+            assert!(held.bytes <= cap && held.bytes == held.held.values().map(|(p, _)| p.len()).sum::<usize>(), "after reading {}", e.path);
+        }
+        // the file read last is still remembered, the first one is not
+        let (last, first) = (files.last().unwrap(), &files[0]);
+        {
+            let mut held = v.chunks.lock().unwrap();
+            assert!(last.children.iter().all(|c| held.get(c).is_some()) && first.children.iter().any(|c| held.get(c).is_none()));
+        }
+        // a file of more than the limit: read whole, though not all of it is remembered
+        let large = (0..600u32 << 10).map(|i| (i ^ (i >> 8) ^ (i >> 16).wrapping_mul(31)) as u8).collect::<Vec<u8>>();
+        v.write("Media/large.bin", &large, 1_700_000_000_000).await.unwrap();
+        let e = v.find("Media/large.bin").await.unwrap().unwrap();
+        assert!(v.read(&e).await.unwrap() == large && v.chunks.lock().unwrap().bytes <= cap);
     }
 
     /// An answer that cannot be read is an error, never an empty vault or "from the start".

@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 
 // A modal sheet on the native <dialog>: focus stays inside, Escape closes it.
-export function Dialog({ title, onClose, onSubmit, children, footer }) {
+export function Dialog({ title, onClose, onSubmit, children, footer, wide }) {
   const ref = useRef(null);
   useEffect(() => {
     const d = ref.current;
     if (d && !d.open) d.showModal();
+    // the control marked data-autofocus starts with the focus (on a dangerous question, Cancel)
+    const first = d && d.querySelector("[data-autofocus]");
+    if (first) first.focus();
   }, []);
   const submit = (e) => {
     e.preventDefault();
     if (onSubmit) onSubmit(e);
   };
   return (
-    <dialog ref={ref} className="sheet" onClose={onClose} onCancel={onClose}
+    <dialog ref={ref} className={wide ? "sheet wide" : "sheet"} onClose={onClose} onCancel={onClose}
       onClick={(e) => { if (e.target === ref.current) onClose(); }}>
       <form onSubmit={submit}>
         <h2>{title}</h2>
@@ -40,8 +43,9 @@ export function ConfirmHost() {
   return (
     <Dialog title={q.title} onClose={() => done(false)} onSubmit={() => done(true)}
       footer={<>
-        <button type="button" className="btn" onClick={() => done(false)}>Cancel</button>
-        <button type="submit" className={`btn primary ${q.danger ? "danger" : ""}`} autoFocus>{q.action || "OK"}</button>
+        {/* on a dangerous question Cancel has the focus, so Enter on a dialog just opened answers no */}
+        <button type="button" className="btn" onClick={() => done(false)} data-autofocus={q.danger ? "" : undefined}>Cancel</button>
+        <button type="submit" className={`btn primary ${q.danger ? "danger" : ""}`} data-autofocus={q.danger ? undefined : ""}>{q.action || "OK"}</button>
       </>}>
       {q.text && <p className="sheet-text">{q.text}</p>}
     </Dialog>

@@ -29,12 +29,13 @@ built from this commit.
 - [ ] The reMarkable's Home cloud page shows the server online with this version
 - [ ] Obsidian: a note changed in the vault reaches the reMarkable, a notebook comes back as a note, and **Send to
       vault** lands in `Inbox/reMarkable/`
-- [ ] Paprika: a tick in the rMPaprika app reaches Paprika and one made in Paprika comes back; a recipe opens
+- [ ] Paprika: a tick in the rmPaprika app reaches Paprika and one made in Paprika comes back; a recipe opens
 - [ ] The server log has no `level=error` line
 
 ## Publishing
 
 - [ ] `version` in `Cargo.toml` is x.y.z, `Cargo.lock` follows, the CHANGELOG section is dated
+- [ ] `appVersion` in `helm/Chart.yaml` is the tag, `vx.y.z`, and the chart's `version` is raised
 - [ ] Approval given for the tag
-- [ ] The tag `x.y.z` is pushed; Build and release is green; `ghcr.io/maymipr/rmfakecloud-rs:x.y.z` pulls on amd64 and
+- [ ] The tag `vx.y.z` is pushed; Build and release is green; `ghcr.io/maymipr/rmfakecloud-rs:vx.y.z` pulls on amd64 and
       arm64

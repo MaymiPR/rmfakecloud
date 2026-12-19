@@ -1,4 +1,4 @@
-//! Notebooks into the vault, and page-note edits back onto the reMarkable (rMObsidian's flow 1 and write-back).
+//! Notebooks into the vault, and page-note edits back onto the reMarkable (rmObsidian's flow 1 and write-back).
 //!
 //! A notebook becomes a folder: `reMarkable/<its folders>/<Name>/<Name>.md` (the notebook note: your own text above
 //! "## Pages", the server's list of pages below), `<Name> Pages/Page 01.md` (one note per page: the page's image, then
@@ -509,7 +509,7 @@ impl Engine {
                     };
                     if summary.is_some() {
                         if info.clock_from.is_none() || base_text != info.text {
-                            info.before = Some(base_text.clone());
+                            info.before = Some(base_text);
                             info.clock_from = Some(clock_was);
                         }
                         info.clock_to = Some(clock_now);

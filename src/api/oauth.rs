@@ -8,7 +8,7 @@
 use super::{bad_req, err500, status, Web, S};
 use crate::integrations::cloud::{self, Kind};
 use crate::user::IntegrationConfig;
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -43,18 +43,19 @@ struct StartReq {
     integration: String,
 }
 
-/// The origin's host must be the one this request came to, so the provider can only send the browser back here.
-fn origin_matches(origin: &str, headers: &HeaderMap, trust_proxy: bool) -> bool {
+/// The origin's host must be the one this request came to, so the provider can only send the browser back here. The
+/// forwarded host counts only when the request came from a trusted proxy (`from_proxy`).
+fn origin_matches(origin: &str, headers: &HeaderMap, from_proxy: bool) -> bool {
     let Some(rest) = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) else { return false };
     if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
         return false;
     }
     let host = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string());
-    let seen = if trust_proxy { host("x-forwarded-host").or_else(|| host("host")) } else { host("host") };
+    let seen = if from_proxy { host("x-forwarded-host").or_else(|| host("host")) } else { host("host") };
     seen.is_some_and(|h| h.eq_ignore_ascii_case(rest))
 }
 
-async fn start(State(app): State<S>, web: Web, Path(provider): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+async fn start(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, web: Web, Path(provider): Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     let Some(kind) = Kind::of(&provider) else { return bad_req("not a provider that is connected by signing in") };
     let Some(oauth) = cloud::app(kind) else {
         let (id, secret) = match kind {
@@ -72,7 +73,7 @@ async fn start(State(app): State<S>, web: Web, Path(provider): Path<String>, hea
         return bad_req("give the integration a name");
     }
     let origin = req.origin.trim_end_matches('/').to_string();
-    if !origin_matches(&origin, &headers, app.cfg.trust_proxy) {
+    if !origin_matches(&origin, &headers, app.cfg.is_trusted_proxy(addr.ip())) {
         return bad_req("the address of the web ui does not match this server");
     }
     if !req.integration.is_empty() {
@@ -83,7 +84,7 @@ async fn start(State(app): State<S>, web: Web, Path(provider): Path<String>, hea
     }
     let nonce = cloud::new_nonce();
     let state = cloud::State {
-        uid: web.uid.clone(),
+        uid: web.uid,
         provider: kind.provider().into(),
         name: req.name.trim().to_string(),
         origin: origin.clone(),
@@ -103,7 +104,7 @@ async fn start(State(app): State<S>, web: Web, Path(provider): Path<String>, hea
 /// Back to the integrations page, saying how it went.
 fn back(query: &str) -> Response {
     let clear = format!("{COOKIE}=; Path={COOKIE_PATH}; Max-Age=0; HttpOnly; SameSite=Lax");
-    (StatusCode::SEE_OTHER, [(header::LOCATION, format!("/integrations?{query}")), (header::SET_COOKIE, clear)]).into_response()
+    (StatusCode::SEE_OTHER, [(header::LOCATION, format!("/connections?{query}")), (header::SET_COOKIE, clear)]).into_response()
 }
 
 fn failed(why: &str) -> Response {
@@ -134,24 +135,27 @@ async fn callback(State(app): State<S>, headers: HeaderMap, Query(q): Query<Hash
         Err(e) => return failed(&e.to_string()),
     };
     let Some(refresh) = tokens.refresh else { return failed("the provider gave no lasting access; remove the app's access in your account and connect again") };
-    let mut user = match app.st.get_user(&st.uid) {
-        Ok(u) => u,
-        Err(_) => return failed("the account is gone"),
-    };
-    let id = if let Some(slot) = user.integrations.iter_mut().find(|i| !integration.is_empty() && i.id == integration) {
-        slot.refreshtoken = refresh;
-        slot.accesstoken.clear();
-        slot.id.clone()
-    } else {
-        let int = IntegrationConfig { id: uuid::Uuid::new_v4().to_string(), provider: kind.provider().into(), name: st.name.clone(), refreshtoken: refresh, ..Default::default() };
-        let id = int.id.clone();
-        user.integrations.push(int);
-        id
-    };
-    cloud::forget(&st.uid, &id);
-    if let Err(e) = app.st.update_user(&user) {
-        tracing::error!("{e}");
-        return failed("the account could not be saved");
+    if app.st.get_user(&st.uid).is_err() {
+        return failed("the account is gone");
+    }
+    let saved = app.st.modify_user(&st.uid, |user| {
+        Ok(if let Some(slot) = user.integrations.iter_mut().find(|i| !integration.is_empty() && i.id == integration) {
+            slot.refreshtoken = refresh;
+            slot.accesstoken.clear();
+            slot.id.clone()
+        } else {
+            let int = IntegrationConfig { id: uuid::Uuid::new_v4().to_string(), provider: kind.provider().into(), name: st.name.clone(), refreshtoken: refresh, ..Default::default() };
+            let id = int.id.clone();
+            user.integrations.push(int);
+            id
+        })
+    });
+    match saved {
+        Ok(id) => cloud::forget(&st.uid, &id),
+        Err(e) => {
+            tracing::error!("{e}");
+            return failed("the account could not be saved");
+        }
     }
     tracing::info!("[ui] {} connected {} as {:?}", st.uid, kind.provider(), st.name);
     back(&format!("connected={}", urlencoding::encode(&st.name)))
@@ -174,5 +178,12 @@ mod tests {
         h.insert("x-forwarded-host", "public.example.com".parse().unwrap());
         assert!(origin_matches("https://public.example.com", &h, true));
         assert!(!origin_matches("https://public.example.com", &h, false));
+        // the forwarded host counts only from a trusted proxy, not from any peer while RM_TRUST_PROXY is on
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![("127.0.0.1".parse().unwrap(), 32)];
+        let from = |peer: &str| origin_matches("https://public.example.com", &h, cfg.is_trusted_proxy(peer.parse().unwrap()));
+        assert!(from("127.0.0.1"));
+        assert!(!from("192.0.2.7"));
     }
 }

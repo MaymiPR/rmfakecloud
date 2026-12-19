@@ -1,6 +1,10 @@
 */node_modules
 target
+**/target
 ui/node_modules
 ui/dist
 data
 .git
+# local tool state and editors' worktrees; never part of the image
+.claude
+**/__pycache__

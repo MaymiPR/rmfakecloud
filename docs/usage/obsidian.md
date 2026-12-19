@@ -1,7 +1,7 @@
 # Obsidian
 
 The server keeps a reMarkable and an [Obsidian](https://obsidian.md/) vault in step, the way
-[rMObsidian](https://github.com/MaymiPR/rmobsidian) does, without a server of its own:
+[rmObsidian](https://github.com/MaymiPR/rmobsidian) does, without a server of its own:
 
 - **Notes to the reMarkable.** The notes of the vault folders you choose arrive on the reMarkable as PDFs the size of
   its screen, in its folder **Obsidian**, with the same folders below it. An edit in Obsidian redraws the PDF.
@@ -21,8 +21,8 @@ its CouchDB database, so the vault must sync with LiveSync. End-to-end encryptio
 
 1. In Obsidian, open **Settings**, **Self-hosted LiveSync**, **Setup**, and choose **Copy current settings as a new
    setup URI**. Pick a passphrase for the URI.
-2. In the web app, **Integrations**, **Add integration**, kind **Obsidian vault**. Paste the URI and the passphrase
-   picked in step 1 (not the vault's encryption passphrase), then **Connect the vault**.
+2. In the web app, **Connections**, **Add a connection**, **Obsidian**. Paste the URI and the passphrase picked in
+   step 1 (not the vault's encryption passphrase), then **Connect**.
 
 LiveSync offers a time-limited URI and a compatible one, and the server opens both. A time-limited URI opens until the
 end of the week it was made, Thursday 00:00 UTC; after that, copy a new one.
@@ -34,35 +34,37 @@ reach it by its own address there: open **The database is reached another way fr
 The server opens the database before it keeps anything, and says what is wrong when it cannot: a database LiveSync has
 not set up yet, a wrong passphrase, or an address the server cannot reach. The vault's address and keys are kept on the
 server for your account only, in `users/<name>/obsidian/config.json` (readable by the server alone). The vault's
-settings open; later, the **Obsidian** row in **Integrations** opens them again.
+settings open; later, the **Obsidian** row in **Connections** opens them again.
 
 Nothing syncs until you choose folders there.
 
 ## The Obsidian settings
 
-![The Obsidian settings: the status, the pause and the folders](../screenshots/obsidian.png)
+![The Obsidian settings: the status, what needs you and what syncs](../screenshots/obsidian.png)
 
-The page opens with what the sync last did, then one box named **Settings**: **Pause everything**, the folders, and
-whether the vault shows under **Import files**. Below it are four rows that open a page of their own: **Notes and
-notebooks**, **Removing**, **Switch notes on the reMarkable** and **Advanced**. A setting says itself in one line.
-**Recent activity** and the lists behind an alert open in a dialog. **Choose folders** opens the folder tree; nothing
-changes until **Save**. A vault folder is listed once it holds a note, since LiveSync syncs notes, not empty folders.
+One page, in sections: the status, **Needs you** when something waits, **What syncs**, **When things disagree**,
+**Kept for you** and **Advanced**. Lists and the folder tree open in a dialog. **Choose folders** changes nothing
+until **Save**. A vault folder is listed once it holds a note, since LiveSync syncs notes, not empty folders. What
+deletes or disconnects asks first.
 
 | Part | What it does |
 |---|---|
-| Status | A dot before the page's name: filled while it runs, a ring when paused, a square when the last sync failed or something waits for you, dashed while it starts (its words are in its tooltip). Below it: why a sync failed; when it last synced and its last line; how many notebooks and notes sync; the recent activity. **Sync now** starts a pass at once |
-| Removals waiting | More than five removals at once wait for **Allow these removals**: so many can be a fault (a vault briefly empty) rather than your doing. A folder that is switched off counts: its notes' copies on the reMarkable, or its notebooks' notes in the vault, are removals too |
+| Status | When it last synced, how many notes and notebooks sync, and a word: **Works**, **Syncing**, **Paused**, or what is wrong. A failed sync shows at the top of the page. **Sync now** starts a pass at once; **Pause everything** stops all syncing |
+| Needs you, removals | More than five removals at once wait: so many can be a fault (a vault briefly empty) rather than your doing. **Look** lists them; **Allow** lets them go. A folder that is switched off counts: its notes' copies on the reMarkable, or its notebooks' notes in the vault, are removals too |
+| Needs you, changed in both places | Notes changed on the reMarkable and in the vault before the two met. **Compare** shows both; keep one, or keep both (every line of either version, once, in order) |
 | Waiting for the settings file | After a start, nothing is sent, brought in or removed until the vault's settings file is read: without it the server does not know which folders are chosen. **Recent activity** says so once; it goes on by itself when the file syncs, or when the settings are saved again |
-| Changed in both places | Notes changed on the reMarkable and in the vault before the two met. **Compare** shows both; keep one, or keep both (every line of either version, once, in order) |
-| Settings | **Pause everything**; the vault folders to send and the reMarkable folders to bring in (a folder follows its parent until you choose for it); **Show the vault under Import files** |
-| Notes and notebooks | Text size of the PDFs; whether handwriting comes back; whether edits in the vault change the reMarkable; whether typed pages get an image; whether the plugin shows list numbers as the reMarkable does |
-| Removing | What happens when a copy is deleted (keep the original, bring the copy back, or delete the original too); trash or delete for good; the vault's trash with **Restore**; what no longer syncs, with **Sync again** |
-| Switch notes on the reMarkable | A guide in three steps: the files of rMObsidian's tablet patch, the commands that put them on the reMarkable, the restart. Its row says whether the reMarkable has used the menu entry |
-| Advanced | When a note changes in both places: always ask; join what can be joined and ask about the rest; or join and let the reMarkable or the vault win the rest. The database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Disconnect**. The database and that address may be in the server's own network only for an administrator's account, or when `RM_OUTBOUND_ALLOW` names the host ([CONFIGURATION.md](../CONFIGURATION.md)) |
+| What syncs | The vault folders to send and the reMarkable folders to bring in (a folder follows its parent until you choose for it); **Show the vault under Import files**. Folded: the notes' text size and whether handwriting comes back; whether edits in the vault change the reMarkable, whether typed pages get an image, and whether the plugin shows list numbers as the reMarkable does; the menu entries on the tablet |
+| When things disagree | When a note changes in both places: always ask; join and ask about the rest; or join and let the reMarkable or the vault win. What happens when a copy is deleted: keep the original, bring the copy back, or delete the original too. Removals go to the trash, or **Delete for good** |
+| Kept for you | What no longer syncs, with **Sync again**; the vault's trash with **Restore**, and **Empty** |
+| Advanced | The database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Recent activity**; **Disconnect**. The database and that address may be in the server's own network only for an administrator's account, or when `RM_OUTBOUND_ALLOW` names the host ([CONFIGURATION.md](../CONFIGURATION.md)) |
 
-Every setting is written to the rMObsidian plugin's settings file in the vault (`reMarkable/rMObsidian settings.json`),
-and the status to `reMarkable/rMObsidian status.json`, so the plugin, when installed, shows and changes the same
-settings from inside Obsidian. The plugin is not needed.
+Every setting is written to the rmObsidian plugin's settings file in the vault (`reMarkable/rmObsidian settings.json`),
+and the status to `reMarkable/rmObsidian status.json`, so the plugin, when installed, shows and changes the same
+settings from inside Obsidian. The plugin is not needed. Both files are found whatever the case of their names. One
+still named `rMObsidian`, from before the project's rename, gets the new name once. A vault that ignores case (LiveSync's
+default) renames that file in place. A vault that keeps case gets a copy under the new name, and the old file is removed
+once the copy reads back. When that vault holds both files with different settings, the newer one is used and the other
+is kept as `reMarkable/rmObsidian settings.json.bak` (`.bak.2` and on when one is there already).
 
 A pass runs when a reMarkable syncs, a few seconds after the vault changes, and every two minutes. A note is sent once
 it has been still for 10 seconds, an edited page note after 3 seconds.
@@ -170,7 +172,7 @@ While the note is a notebook, its **Handwriting** section shows those pages as t
 a PDF page, and a page file the server cannot read as strokes, do not go into the notebook: they stay on the PDF
 and return with it.
 
-The reMarkable folders **Obsidian** and **Kitchen** (rMPaprika's recipes) are never brought into the vault. A notebook
+The reMarkable folders **Obsidian** and **Kitchen** (rmPaprika's recipes) are never brought into the vault. A notebook
 whose note starts with the front matter `remarkable: frozen` is left as it is.
 
 ## Notes as PDFs
@@ -214,20 +216,23 @@ for the PDF.
 
 ### The switch in the reMarkable's menu
 
-rMObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
+rmObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
 qt-resource-rebuilder) adds **Convert to notebook** and **Convert to PDF** under **More** for a held document, with
 **Send to vault as PDF** and **Send to vault as PNG**; **Archive to server** is this server's Home cloud patch's, which
-the menu entry needs (**Devices**, the tablet, **Install patches**). It asks this server, at your address
+the menu entry needs (**Tablet**, its **Tools** tab, **Link to this server**, **Home cloud patches**). It asks this server, at your address
 followed by `/obsidian`. With several documents selected, the entries take all of them: the server is asked for one
 document after the other, and one notice at the end counts them and gives the reason for any that did not go. The
 convert entries show when every selected document is of one kind.
 
-![The guide: download the files, copy them to the reMarkable, restart xovi](../screenshots/obsidian-guide.png)
+On a tablet linked to this server, the menu entries are an extra: the tablet's **Tools** installs, updates and
+repairs them, and the Obsidian page's fold **Menu entries on the tablet** says how they are on each linked tablet,
+with **Repair** when their key no longer works (it restarts the tablet's interface once, and asks first). Without a
+linked tablet, the same fold puts them on by hand:
 
-1. In the Obsidian settings, open **Switch notes on the reMarkable** and choose **Download the files**. Two files
+1. In the Obsidian settings, open **Menu entries on the tablet** and choose **Download the files**. Two files
    arrive: `config.qml`, which holds this server's address, a token made for it and the vault address its
    **Send to vault as PDF** and **Send to vault as PNG** send to; and `rmobsidian-3.29.qmd`, the menu entry itself.
-   The entry is fetched from rMObsidian's repository at the commit this server is made for, so the two cannot drift
+   The entry is fetched from rmObsidian's repository at the commit this server is made for, so the two cannot drift
    apart; the step names that commit and links the file.
 2. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the two files are
    in, and run the commands shown. They use [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp)
@@ -241,10 +246,9 @@ convert entries show when every selected document is of one kind.
 
 3. Restart xovi.
 
-A step is marked done when the server has seen it: a `config.qml` was made, the reMarkable asked. Once the reMarkable
-has used an entry the guide is one line that says when, and **Steps** opens its steps in a dialog. **Download the menu entry** fetches
-that file again without touching the token. A new `config.qml` replaces the old one: the page asks before it
-makes one, since the file on the reMarkable stops working until the new one is in its place. The
+Once the reMarkable has used an entry, the fold says when. **New config.qml** replaces the old one, with the menu
+entry beside it: the page asks before it makes one, since the file on the reMarkable stops working until the new one
+is in its place. The
 server answers the patch at `/obsidian/api/switch`; it needs no other port.
 
 The entry asks for what the document becomes, a notebook or a PDF, so a tap repeated before the reMarkable has synced
@@ -298,14 +302,14 @@ everything** does not hold these switches, as they are not kept in step with the
 A document can go to this server's archive (the web app's **Archive**, where **Restore** brings it back), off the
 reMarkable:
 
-- in Obsidian with the rMObsidian plugin, **Archive on the server** in a note's right-click menu or the command
+- in Obsidian with the rmObsidian plugin, **Archive on the server** in a note's right-click menu or the command
   palette, for a sent note or a note made from a notebook;
 - on the reMarkable, **Archive to server** under **More**, for the held document or every selected one: it is
   this server's Home cloud patch's ([below](#the-home-cloud-panel-on-the-remarkable)), and asks this server at
-  `/api/v1/archive` with the tablet's token. A menu entry of rMObsidian's from before has its own, which asks at
+  `/api/v1/archive` with the tablet's token. A menu entry of rmObsidian's from before has its own, which asks at
   `/obsidian/api/archive` with the switch's token; the Home cloud patch then hides its own.
 
-The note it came from or went to stays in the vault and no longer syncs; it is listed under **Removing**, **No longer
+The note it came from or went to stays in the vault and no longer syncs; it is listed under **Kept for you**, **No longer
 synced**, where **Sync again** sends a new copy.
 
 ## Status and pause for the reMarkable
@@ -325,7 +329,7 @@ token of the Home cloud patch, or the switch's token, as `Authorization: Bearer 
 Two ways put what the reMarkable draws itself into the vault, under `Inbox/reMarkable/`, with no setup on this
 page. A file of the same name already there is never written over: the new one gets a number.
 
-- **Send to vault:** rMObsidian's **Send to vault as PDF** and **Send to vault as PNG** under **More**
+- **Send to vault:** rmObsidian's **Send to vault as PDF** and **Send to vault as PNG** under **More**
   ([the switch in the reMarkable's menu](#the-switch-in-the-remarkables-menu)).
 - **Send by email:** on the reMarkable, **Share**, **Send by email** to the vault address, `obsidian@vault.invalid`
   unless the server sets another ([CONFIGURATION.md](../CONFIGURATION.md#sending-to-the-obsidian-vault)). The PDF,
@@ -376,7 +380,7 @@ server** under **More** for held documents. It needs no Obsidian piece on the ta
 
 The page and **Archive to server** read the address and the tablet's token from
 `/home/root/.config/homecloud/config.qml`, which the [tablet link](../remarkable/tablet-link.md) writes with the
-patches; a tablet set up before reads rMObsidian's `config.qml` instead. Without either the panel keeps the
+patches; a tablet set up before reads rmObsidian's `config.qml` instead. Without either the panel keeps the
 reMarkable's own description. **Obsidian sync** shows only when the server answers with the account's Obsidian
 state, which only an account with a linked vault has. **Paprika sync** shows only for an account that also has
 Paprika connected; the server says only which state it is in, never anything of the Paprika account.
@@ -416,9 +420,9 @@ obsidian (alice) [menu 3f9a1c]: answered: document 0f3a9c1e-... is switched to n
 The lines hold the names of notes, documents and folders. They never hold a token, the address called after a sync,
 the vault's keys or what a note says. `LOGLEVEL=error` leaves them out.
 
-## Moving from the rMObsidian Server
+## Moving from the rmObsidian Server
 
-The rMObsidian Server and this integration must not run at the same time on one vault: stop the rMObsidian Server
+The rmObsidian Server and this integration must not run at the same time on one vault: stop the rmObsidian Server
 before you connect the vault here. Its state is not brought over: this integration keeps its own from the first
 sync. The tablet patch keeps working with a token made here.
 

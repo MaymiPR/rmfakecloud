@@ -15,12 +15,17 @@ pub mod backup;
 pub mod config;
 pub mod files;
 pub mod os;
+pub mod download;
 pub mod tailnet;
 pub mod home;
 pub mod converter;
 pub mod tripletap;
+pub mod keepawake;
 pub mod pieces;
 pub mod rstools;
+pub mod timeline;
+pub mod health;
+pub mod readiness;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -42,13 +47,13 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 59;
+pub const DISPATCHER_VERSION: u32 = 77;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
 /// the integrations' clients, 13 keeps a crash of the interface on its way out from rebooting the tablet, 14 clears
 /// the masks of a run that was killed before it could, 15 writes the cloud patches' own config.qml, and 16 says what
-/// of each piece is installed and removes the icons rMObsidian's menu entry no longer uses, and 17 says what the
+/// of each piece is installed and removes the icons rmObsidian's menu entry no longer uses, and 17 says what the
 /// tablet's system is doing (read only) for the tablet's page, and 18 adds the hash table's head and whether the
 /// update service starts at boot, 19 switches automatic updates on and off, and 20 does it while the interface is
 /// stopped, so the interface reads the new setting as it starts again, and 21 says what each client's config.qml
@@ -79,17 +84,74 @@ pub const DISPATCHER_VERSION: u32 = 59;
 /// anything runs, and 49 says the Rust proxy and triple-tap by their own files and status lines, and never runs the
 /// Go proxy's installer or the shell triple-tap over them, and 51 reads the room left in df's POSIX form from the
 /// right (BusyBox wraps a long device name, which made every put back refuse with 0 MB free) and takes a size of at
-/// most 12 digits, so its arithmetic cannot overflow, and 58 moves rMPaprika's AppLoad copy aside into the backup
-/// folder where its sidebar entry opens it, and 59 installs, repairs and removes the Rust proxy and triple-tap by their
-/// own commands from pinned builds in place of the Go proxy and the shell triple-tap.
-pub const CURRENT_DISPATCHER: u32 = 59;
-/// The dispatcher that runs the Rust tools (`rs-file`, `rs-proxy`, `rs-tripletap`).
-pub const RS_DISPATCHER: u32 = 59;
+/// most 12 digits, so its arithmetic cannot overflow, and 58 moves rmPaprika's AppLoad copy aside into the backup
+/// folder where its sidebar entry opens it, and 59 starts the interface without the mods, builds the hash table again,
+/// runs xovi's debug start, sets the sleep screen, runs Vellum's reenable and uninstall, and says whether Tailscale
+/// SSH is on, and 60 names the sleep screen's copy of the settings as the other copies are, keeps the five newest,
+/// and puts the old picture back when the settings are not written, and 61 runs Vellum in its own unit, keeps what it
+/// had and takes an action back that installed another version than planned or left the interface unsettled, and
+/// says Vellum's sources and keys, and 62 checks its key's tag first and every action's words in their exact form
+/// before the lock, so a word it does not take starts no recovery, and 63 runs a whole Vellum action in its own unit
+/// (see [`VELLUM_UNIT_DISPATCHER`]), and 64 installs an OS image only when the tablet's updater names the key it
+/// checks the image's signature with (`-k` in `09-swupdate-args`), and 65 keeps rmfakecloud-proxy-rs where it is and
+/// points it at this server (see [`RS_PROXY_DISPATCHER`]), and 66 removes several packages
+/// in one Vellum action (`vellum-del` with up to 16 names joined by commas), and says when the start guard clears: a
+/// refusal by it, and `vellum-state`, say `homecloud-link starts count=N clear-in=SECONDS`, the seconds until a
+/// Vellum action is let through again (0 when it is now), and 67 takes the interface's device and user tokens away
+/// when the tablet is unpaired here, so it shows itself as not paired (see [`UNPAIR_DISPATCHER`]), and 68 checks each
+/// name of a `vellum-del` list as it checks one name, and 69 holds off the reboot on a crash also where
+/// emergency.target's own file is in /etc (masking rm-emergency.service, which it requires) and refuses to stop the
+/// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
+/// by its own install with the address it passed on to before, and 71 kept the tablet awake with the pen's input
+/// events (the server no longer asks for it), and 72 restarts the tablet on the owner's press once a new slot waits for
+/// it (`os-reboot`), through the crash guard, and 73 judges the interface alone after a Vellum action when it ran
+/// without the mods before and was not started again: what Vellum added loads at its next start, and 74 reads the
+/// tablet's own battery for an install or a restart into another slot (not the pen's), lets either run from 20% while
+/// it charges, says the battery in `os-state`, and starts the link's SSH over Tailscale once Tailscale is up rather
+/// than failing every 15 seconds until it is, and 75 says its `facts` in one line, read only and with no lock (see
+/// [`readiness::FACTS_DISPATCHER`]), and 76 names the other link keys on the tablet and takes those named off it
+/// (see [`LINK_KEYS_DISPATCHER`]), and 77 installs, repairs and removes rmKeepAwake and says its status line, and no
+/// longer has 71's `keep-awake` (see [`KEEPAWAKE_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 77;
 
-/// From dispatcher 58 the link moves rMPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
+/// From dispatcher 77 the link runs rmKeepAwake's own install, repair and uninstall (`keepawake-file`,
+/// `keepawake-setup`) and its `on`, `off` and `status` (`keepawake`), beside anything, and says its version in `pieces`.
+pub const KEEPAWAKE_DISPATCHER: u32 = 77;
+
+/// From dispatcher 76 the link names the other link keys in the tablet's authorized_keys by their tags' ids
+/// (`link-keys`), and takes the lines of those named off it (`link-keys-drop`), never its own and never a line that
+/// is not a link key's.
+pub const LINK_KEYS_DISPATCHER: u32 = 76;
+
+/// From dispatcher 67 Unpair tells a linked tablet (`unpair`): it takes its tokens out of xochitl.conf.
+pub const UNPAIR_DISPATCHER: u32 = 67;
+
+/// From dispatcher 58 the link moves rmPaprika's AppLoad copy aside (`client-remove rmpaprika/appload`).
 pub const SIDEBAR_ONLY_DISPATCHER: u32 = 58;
-/// The first software on which rMPaprika's own sidebar entry opens it, so the AppLoad copy is left out.
+/// The first software on which rmPaprika's own sidebar entry opens it, so the AppLoad copy is left out.
 pub const SIDEBAR_FROM: &str = "3.29.1";
+/// From dispatcher 59 the tablet page's own actions (see [`CURRENT_DISPATCHER`]).
+pub const TOOLS_DISPATCHER: u32 = 59;
+/// How long building the hash table may take: the owner types the passcode on the tablet while it runs.
+const HASHTAB_LIMIT: Duration = Duration::from_secs(960);
+/// The picture the tablet shows asleep, and the most it may be.
+pub const SLEEP_SCREEN: &str = "/home/root/.homecloud/sleep-screen.png";
+pub const SLEEP_SCREEN_LARGEST: usize = 8 * 1024 * 1024;
+
+/// From dispatcher 61 Vellum's actions take a planned version, are taken back when they fail it, and run in their
+/// own unit, whose output `vellum-log` reads; `vellum-state` says the sources, the keys' sums, `stale=` and the snapshot.
+pub const VELLUM_TRIAL_DISPATCHER: u32 = 61;
+/// From dispatcher 63 a Vellum action runs whole in its own unit, which holds the guard and the tablet's lock to its
+/// end: a dropped link stops neither the check nor the take back; each run of Vellum has a time and a memory limit;
+/// an earlier action that did not finish is taken back first; a failed take back is said (`back=failed`); and the
+/// interface keeps one of its 4 starts in 10 minutes for a crash restart. The server runs Vellum's writing actions only from it.
+pub const VELLUM_UNIT_DISPATCHER: u32 = 63;
+/// From dispatcher 66 `vellum-del` takes up to 16 names joined by commas as one action.
+pub const VELLUM_MANY_DISPATCHER: u32 = 66;
+/// From dispatcher 69 a crash of the interface on its way out reboots no tablet: the guard also holds off emergency.target.
+pub const CRASH_GUARD_DISPATCHER: u32 = 69;
+/// The most names one `vellum-del` takes.
+pub const VELLUM_MANY_NAMES: usize = 16;
 
 /// From dispatcher 45 the dispatcher replaces itself with a newer one sent over the link's key (`dispatcher-put`).
 pub const DISPATCHER_PUT: u32 = 45;
@@ -179,6 +241,51 @@ async fn read_configs(conn: &mut Conn) -> Option<std::collections::BTreeMap<Stri
     conn.run("configs", b"").await.ok().and_then(|o| configs_of(&o.stdout))
 }
 
+/// A read found the tablet on `version`: when it ran another one before, what an update undoes waits to be set up again,
+/// from the first software it changed from; back on that one, nothing waits.
+fn software_changed(info: &mut LinkInfo, version: &str) {
+    if version.is_empty() || info.version.is_empty() || info.version == version {
+        return;
+    }
+    if info.software_from.is_empty() {
+        info.software_from = info.version.clone();
+    }
+    info.redone.clear();
+    if info.software_from == version {
+        info.software_from.clear();
+    }
+}
+
+/// A slot read running: one other than the slot last read is a restart into the other slot, whose system has none of
+/// the cloud connection, even with the same software. Going back to the slot it changed from needs nothing again.
+fn slot_changed(info: &mut LinkInfo, slot: &str) {
+    if slot.is_empty() || info.slot == slot {
+        return;
+    }
+    if !info.slot.is_empty() {
+        if info.slot_from.is_empty() {
+            info.slot_from = info.slot.clone();
+            info.redone.clear();
+        } else if info.slot_from == slot {
+            info.slot_from.clear();
+        }
+    }
+    info.slot = slot.to_string();
+}
+
+/// What still waits to be set up again after the software or the slot changed: the cloud patches and the cloud
+/// proxy the tablet has, not redone since; a proxy a Rust tool runs is repaired by that tool, not here.
+pub fn redo_left(info: &LinkInfo) -> Vec<&'static str> {
+    if info.software_from.is_empty() && info.slot_from.is_empty() {
+        return Vec::new();
+    }
+    let states = pieces::states(&info.installed, info.dispatcher);
+    ["patches", "proxy"]
+        .into_iter()
+        .filter(|p| states.get(p).is_some_and(|s| s.state != "none" && s.tool.is_empty()) && !info.redone.contains(*p))
+        .collect()
+}
+
 /// The dispatcher that tries an install on software it was not tested on.
 pub const TRIAL_DISPATCHER: u32 = 24;
 /// An install tried on software it was not tested on.
@@ -246,24 +353,35 @@ const SSH_SERVER: &str = "SSH-2.0-dropbear";
 const CONNECT: Duration = Duration::from_secs(5);
 /// The longest an action may take: the proxy's installer makes certificates and restarts the interface.
 const ACTION: Duration = Duration::from_secs(180);
+/// What a hold for a read of the tablet starts with: a press waits for one to end.
+pub(crate) const READ: &str = "a read of";
+/// The longest a read of the tablet holds it, connecting included: a read that does not end by then is let go and
+/// logged, so a tablet that hangs on one (as right after a restart) does not hold every press back for minutes.
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+/// Check link reads more (the pieces, the configs, the slot): its own limit.
+const CHECK_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 60 });
+/// How long a press waits for a read of the tablet to end.
+const PRESS_WAITS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 /// The longest a transfer may go without a byte moving: the tablet stopped reading or sending.
 pub(crate) const STALL: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(120) };
 
 /// Where an action may write on the tablet: under these folders, or these exact files. Outside /home/root only the
 /// cloud proxy's installer writes, run by Pair and Re-apply, and only these: the hosts file, the proxy's service, its
-/// certificate authority and the trust store made with it (and, by rmfakecloud-proxy-rs, the link that enables the
-/// service), and triple-tap its service and the link that enables it.
+/// certificate authority and the trust store made with it.
 pub const ALLOW_ROOTS: &[&str] = &["/home/root/", "/etc/ssl/certs/"];
 pub const ALLOW_FILES: &[&str] = &[
     "/etc/hosts",
     "/etc/systemd/system/rmfakecloud-proxy.service",
-    "/etc/systemd/system/multi-user.target.wants/rmfakecloud-proxy.service",
     "/usr/local/share/ca-certificates/ca.crt",
     tripletap::SERVICE,
     tripletap::SERVICE_LINK,
+    keepawake::UNIT,
+    keepawake::WANTS,
 ];
 /// Where the pairing patch reads a pairing code once.
 pub const PAIR_CODE: &str = "/home/root/.config/homecloud/pair-code";
+/// The cloud proxy's installer, which rmfakecloud-proxy puts on the tablet.
+pub const PROXY_INSTALLER: &str = "/home/root/rmfakecloud/install.sh";
 /// Where nothing is ever written, whatever the allowed places say: the bootloader, the partitions, the A/B slots,
 /// the update mechanism and the firmware.
 pub const DENY: &[&str] = &[
@@ -371,9 +489,9 @@ pub enum Action {
     Reapply,
     /// xovi-tripletap: pressing the power button three times starts xovi again, so the mods come back.
     InstallTripletap,
-    /// rMObsidian's menu entry with its config.qml (a new token) and icons: Send to vault and Convert in the More menu.
+    /// rmObsidian's menu entry with its config.qml (a new token) and icons: Send to vault and Convert in the More menu.
     InstallObsidian,
-    /// rMPaprika's app for AppLoad, and its sidebar entry when the release has one, with its config.qml (a new token).
+    /// rmPaprika's app for AppLoad, and its sidebar entry when the release has one, with its config.qml (a new token).
     InstallPaprika,
     /// Automatic updates off: `AutoUpdate=false` under `[General]` of xochitl.conf, a copy of the file kept first,
     /// and the update service stopped until the next start. Only on the owner's own press.
@@ -385,11 +503,35 @@ pub enum Action {
     InstallConverter,
     /// rm-convert taken off the tablet: the three files, its unit stopped, the interface restarted.
     RemoveConverter,
-    /// xovi-tripletap-rs taken off the tablet by its own uninstall: its service and its folder; the interface stays.
-    RemoveTripletap,
     /// One client's config.qml written again with this server's address and a new token, the interface restarted
     /// so the client reads it, and the file checked: the one click that repairs a refused token.
     RepairConfig,
+    /// The interface started without the mods (xovi's stock start), until the next restart.
+    StockStart,
+    /// qt-resource-rebuilder's hash table built again for the software that runs; the tablet asks for its passcode.
+    RebuildHashtable,
+    /// xovi's debug start for 30 seconds, its output shown, then the interface with the mods again.
+    XoviDebug,
+    /// The sleep screen: a PNG named by SleepScreenPath in xochitl.conf (the picture comes in `Input::picture`).
+    SleepScreen,
+    /// The sleep screen back to the tablet's own.
+    SleepScreenReset,
+    /// Vellum's mods on the system partition set up again after an OS update (`vellum reenable`).
+    VellumReenable,
+    /// Vellum taken off the tablet, its packages kept. Only on the owner's own confirmed press.
+    VellumUninstall,
+    /// Vellum taken off the tablet with every package it installed. Only on the owner's own confirmed press.
+    VellumUninstallAll,
+    /// The tablet unpaired on this server: the devicetoken and usertoken lines taken out of xochitl.conf, so it shows
+    /// itself as not paired. Only with Unpair, never on its own, so it has no name `from_name` knows.
+    Unpair,
+    /// rmKeepAwake, the optional mod that keeps the tablet awake: the pinned release's program sent, and its own
+    /// install run. Also its update. Never restarts the interface.
+    InstallKeepawake,
+    /// rmKeepAwake's own repair, after an OS update took its service.
+    RepairKeepawake,
+    /// rmKeepAwake's own uninstall: its service, its folder and its patch.
+    RemoveKeepawake,
 }
 
 /// The tablet's own settings, whose AutoUpdate line the updates switch changes.
@@ -417,6 +559,11 @@ pub struct Input {
     pub client: String,
     /// Install anyway: an install that depends on the software runs on software it was not tested on, as a trial.
     pub anyway: bool,
+    /// The sleep screen's PNG.
+    pub picture: Vec<u8>,
+    /// Update all: the Send to vault entry, rmPaprika and the converter are written without the restart that loads
+    /// them, which a later action of the same run makes once. Not for a trial, which needs its own restart.
+    pub later: bool,
 }
 
 /// The cloud patches' own settings on the tablet: this server's address and the tablet's token for the Home cloud page
@@ -457,7 +604,7 @@ async fn client_config(conn: &mut Conn, name: &str, input: &Input) -> Result<(),
     }
 }
 
-/// rMPaprika's AppLoad copy moved aside into the tablet's backup folder, where the sidebar entry opens the app.
+/// rmPaprika's AppLoad copy moved aside into the tablet's backup folder, where the sidebar entry opens the app.
 async fn appload_aside(conn: &mut Conn) -> Result<(), LinkError> {
     let out = conn.run("client-remove rmpaprika/appload", b"").await?;
     if out.code != Some(0) {
@@ -467,22 +614,15 @@ async fn appload_aside(conn: &mut Conn) -> Result<(), LinkError> {
 }
 
 fn proxy_steps(upstream: &str) -> Vec<Step> {
-    let p = &rstools::PROXY;
     vec![
-        Step::Write { path: format!("{RS_STAGED}/{}", p.name), what: format!("{} {} from github.com/MaymiPR, checked against its pinned sha256, unless the tablet has it or a newer one", p.repository, p.version) },
-        Step::Run { command: format!("{} install {upstream}", p.name), what: "the tool's own install: it copies itself into its place (over the Go proxy, on a tablet that has it) and writes the files below; the link's copy is then removed. After a software update, Re-apply runs its repair instead".into() },
-        Step::Write { path: "/home/root/rmfakecloud/proxy.yml".into(), what: "the address the proxy passes everything on to".into() },
+        Step::Run { command: format!("{PROXY_INSTALLER} install {upstream}"), what: "the cloud proxy's own installer; on a Paper Pro it makes the system partition writable for the files below, and Vellum's mount-restore makes it read-only again".into() },
         Step::Write { path: "/etc/hosts".into(), what: "reMarkable's cloud names, pointed at the proxy".into() },
         Step::Write { path: "/etc/systemd/system/rmfakecloud-proxy.service".into(), what: "the proxy's service".into() },
-        Step::Write { path: "/etc/systemd/system/multi-user.target.wants/rmfakecloud-proxy.service".into(), what: "the service enabled".into() },
         Step::Write { path: "/usr/local/share/ca-certificates/ca.crt".into(), what: "the proxy's certificate authority".into() },
         Step::Write { path: "/etc/ssl/certs/ca-certificates.crt".into(), what: "the trust store, made again with it".into() },
-        Step::Restart { what: "the tool restarts the interface once, only when the names it resolves or the authorities it trusts changed; refused while the interface fails by itself".into() },
+        Step::Restart { what: "the installer restarts the interface; refused while the interface fails by itself".into() },
     ]
 }
-
-/// Where the link keeps a pinned build of a Rust tool until its own install copies it into its place.
-pub const RS_STAGED: &str = "/home/root/.homecloud/rs";
 
 impl Action {
     pub fn from_name(name: &str) -> Option<Action> {
@@ -501,7 +641,17 @@ impl Action {
             "repair-config" => Some(Action::RepairConfig),
             "install-converter" => Some(Action::InstallConverter),
             "remove-converter" => Some(Action::RemoveConverter),
-            "remove-tripletap" => Some(Action::RemoveTripletap),
+            "stock-start" => Some(Action::StockStart),
+            "rebuild-hashtable" => Some(Action::RebuildHashtable),
+            "xovi-debug" => Some(Action::XoviDebug),
+            "sleep-screen" => Some(Action::SleepScreen),
+            "sleep-screen-reset" => Some(Action::SleepScreenReset),
+            "vellum-reenable" => Some(Action::VellumReenable),
+            "vellum-uninstall" => Some(Action::VellumUninstall),
+            "vellum-uninstall-all" => Some(Action::VellumUninstallAll),
+            "install-keepawake" => Some(Action::InstallKeepawake),
+            "repair-keepawake" => Some(Action::RepairKeepawake),
+            "remove-keepawake" => Some(Action::RemoveKeepawake),
             _ => None,
         }
     }
@@ -522,7 +672,18 @@ impl Action {
             Action::RepairConfig => "repair-config",
             Action::InstallConverter => "install-converter",
             Action::RemoveConverter => "remove-converter",
-            Action::RemoveTripletap => "remove-tripletap",
+            Action::StockStart => "stock-start",
+            Action::RebuildHashtable => "rebuild-hashtable",
+            Action::XoviDebug => "xovi-debug",
+            Action::SleepScreen => "sleep-screen",
+            Action::SleepScreenReset => "sleep-screen-reset",
+            Action::VellumReenable => "vellum-reenable",
+            Action::VellumUninstall => "vellum-uninstall",
+            Action::VellumUninstallAll => "vellum-uninstall-all",
+            Action::Unpair => "unpair",
+            Action::InstallKeepawake => "install-keepawake",
+            Action::RepairKeepawake => "repair-keepawake",
+            Action::RemoveKeepawake => "remove-keepawake",
         }
     }
 
@@ -549,8 +710,7 @@ impl Action {
         }
     }
 
-    /// The piece whose Go or shell original this action installs on a dispatcher before 59: refused there where a
-    /// Rust tool does that piece's work.
+    /// The piece whose Go or shell original this action installs: refused where a Rust tool does that piece's work.
     pub fn over_rust(self) -> Option<&'static str> {
         match self {
             Action::Pair | Action::Reapply => Some("proxy"),
@@ -568,14 +728,21 @@ impl Action {
             // interface needs it
             Action::FetchFonts => 8,
             Action::Restart | Action::Reapply | Action::InstallTripletap | Action::InstallPaprika => 14,
-            // 16 says which Home cloud patch the tablet has, which rMObsidian's menu entry needs, and removes its old icons
+            // 16 says which Home cloud patch the tablet has, which rmObsidian's menu entry needs, and removes its old icons
             Action::InstallObsidian => 16,
             // 15 writes the cloud patches' own config.qml, which both write with the patches
             Action::InstallPatches | Action::Pair => 15,
             Action::UpdatesOff | Action::UpdatesOn => 20,
             Action::RepairConfig => CONFIGS_DISPATCHER,
             Action::InstallConverter | Action::RemoveConverter => 23,
-            Action::RemoveTripletap => RS_DISPATCHER,
+            Action::StockStart
+            | Action::RebuildHashtable
+            | Action::XoviDebug
+            | Action::SleepScreen
+            | Action::SleepScreenReset => TOOLS_DISPATCHER,
+            Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => VELLUM_UNIT_DISPATCHER,
+            Action::Unpair => UNPAIR_DISPATCHER,
+            Action::InstallKeepawake | Action::RepairKeepawake | Action::RemoveKeepawake => KEEPAWAKE_DISPATCHER,
         }
     }
 
@@ -588,6 +755,7 @@ impl Action {
                 steps: patches()
                     .chain([
                         Step::Write { path: PAIR_CODE.into(), what: "a pairing code, which the pairing patch reads once".into() },
+                        Step::Write { path: PROXY_INSTALLER.into(), what: format!("the cloud proxy's installer, rmfakecloud-proxy {} from github.com/ddvk, when the tablet does not have it", proxy::VERSION) },
                     ])
                     .chain(proxy_steps(upstream))
                     .collect(),
@@ -653,34 +821,23 @@ impl Action {
                     Step::Read { path: "/home/root/.config/<client>/config.qml".into(), what: "the address and the token's sha256, to check this server accepts it".into() },
                 ],
             },
-            Action::InstallTripletap => {
-                let t = &rstools::TRIPLETAP;
-                Plan {
-                    action: self.name(),
-                    steps: vec![
-                        Step::Write { path: format!("{RS_STAGED}/{}", t.name), what: format!("{} {} from github.com/MaymiPR, checked against its pinned sha256, unless the tablet has it or a newer one", t.repository, t.version) },
-                        Step::Run { command: format!("{} install", t.name), what: "the tool's own install, which replaces the shell triple-tap's service on a tablet that has it; after a software update, its repair instead. The link's copy is then removed".into() },
-                        Step::Write { path: format!("{}/xovi-tripletap", tripletap::DIR), what: "the tool, copied into its place by itself".into() },
-                        Step::Write { path: format!("{}/config", tripletap::DIR), what: "its settings, only when there are none".into() },
-                        Step::Write { path: format!("{}/version.txt", tripletap::DIR), what: "its version".into() },
-                        Step::Write { path: tripletap::SERVICE.into(), what: "triple-tap's service".into() },
-                        Step::Write { path: tripletap::SERVICE_LINK.into(), what: "the service enabled and started; the interface is not restarted".into() },
-                    ],
-                }
-            }
-            Action::RemoveTripletap => Plan {
+            Action::InstallTripletap => Plan {
                 action: self.name(),
-                steps: vec![
-                    Step::Run { command: format!("{} uninstall", rstools::TRIPLETAP.name), what: "the tool's own uninstall: its service stopped and removed; the interface is not restarted".into() },
-                    Step::Remove { path: tripletap::SERVICE.into(), what: "triple-tap's service".into() },
-                    Step::Remove { path: tripletap::SERVICE_LINK.into(), what: "the link that enabled it".into() },
-                    Step::Remove { path: tripletap::DIR.into(), what: "its folder, its settings with it".into() },
-                ],
+                steps: ["main.sh", "config.default", "enable.sh", "uninstall.sh", "xovi-tripletap.service", "evtest", "config", "version.txt"]
+                    .iter()
+                    .map(|name| Step::Write { path: format!("{}/{name}", tripletap::DIR), what: format!("xovi-tripletap {} from github.com/rmitchellscott, at its pinned commit", tripletap::VERSION) })
+                    .chain([
+                        Step::Run { command: format!("{}/enable.sh", tripletap::DIR), what: "triple-tap's own enable script; on a Paper Pro it makes the system partition writable for its service, and Vellum's mount-restore makes it read-only again".into() },
+                        Step::Write { path: tripletap::SERVICE.into(), what: "triple-tap's service".into() },
+                        Step::Write { path: tripletap::SERVICE_LINK.into(), what: "the service enabled".into() },
+                        Step::Restart { what: "xovi's start, so the mods load again; refused while the interface fails by itself".into() },
+                    ])
+                    .collect(),
             },
             Action::InstallObsidian => Plan {
                 action: self.name(),
                 steps: vec![
-                    Step::Write { path: format!("{XOVI_PATCHES}/{}", clients::RMOBSIDIAN_FILE), what: format!("rMObsidian's menu entry from github.com/MaymiPR, at commit {}", &clients::RMOBSIDIAN_REF[..8]) },
+                    Step::Write { path: format!("{XOVI_PATCHES}/{}", clients::RMOBSIDIAN_FILE), what: format!("rmObsidian's menu entry from github.com/MaymiPR, at commit {}", &clients::RMOBSIDIAN_REF[..8]) },
                     Step::Write { path: format!("{}/config.qml", clients::RMOBSIDIAN_DIR), what: "this server's address and a new token; the token before stops working".into() },
                     Step::Remove { path: format!("{}/archive-cloud.svg", clients::RMOBSIDIAN_DIR), what: "an icon the menu entry no longer uses".into() },
                     Step::Remove { path: format!("{}/archive-server.svg", clients::RMOBSIDIAN_DIR), what: "an icon the menu entry no longer uses".into() },
@@ -706,13 +863,96 @@ impl Action {
                     ],
                 }
             }
+            Action::StockStart => Plan {
+                action: self.name(),
+                steps: vec![Step::Restart { what: "the interface starts without the mods, through xovi's stock start, until it restarts; refused while it fails by itself".into() }],
+            },
+            Action::RebuildHashtable => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "/home/root/xovi/rebuild_hashtable".into(), what: "qt-resource-rebuilder's hash table built for the software that runs; the tablet asks for its passcode, and it can take minutes".into() },
+                    Step::Restart { what: "the interface starts again through xovi's start; refused while it fails by itself".into() },
+                ],
+            },
+            Action::XoviDebug => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "/home/root/xovi/debug".into(), what: "xovi's debug start for 30 seconds; its output is shown here".into() },
+                    Step::Restart { what: "the interface starts again through xovi's start; refused while it fails by itself".into() },
+                ],
+            },
+            Action::SleepScreen | Action::SleepScreenReset => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: format!("{CONF_BACKUPS}/xochitl.conf.<time>"), what: "a copy of the tablet's settings as they are".into() },
+                    if self == Action::SleepScreen {
+                        Step::Write { path: SLEEP_SCREEN.into(), what: "the picture, a PNG of at most 8 MiB".into() }
+                    } else {
+                        Step::Remove { path: SLEEP_SCREEN.into(), what: "the picture set here before".into() }
+                    },
+                    Step::Restart { what: "the interface stops while the line changes, as it keeps its settings in memory, and starts again through xovi's start; refused while it fails by itself".into() },
+                    Step::Write { path: XOCHITL_CONF.into(), what: if self == Action::SleepScreen { "one line, SleepScreenPath under [General]".into() } else { "the SleepScreenPath line taken away".into() } },
+                ],
+            },
+            Action::Unpair => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: format!("{CONF_BACKUPS}/xochitl.conf.<time>"), what: "a copy of the tablet's settings as they are".into() },
+                    Step::Restart { what: "the interface stops while the lines go, as it keeps its settings in memory, and starts again through xovi's start; only when it holds a token, and refused while it fails by itself".into() },
+                    Step::Write { path: XOCHITL_CONF.into(), what: "the devicetoken and usertoken lines taken away, their values never read".into() },
+                ],
+            },
+            Action::InstallKeepawake => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Write { path: "/home/root/.homecloud/rmkeepawake.new".into(), what: format!("rmKeepAwake {} from github.com/MaymiPR, its pinned release's program, until its own install has run", if keepawake::VERSION.is_empty() { "(not released yet)" } else { keepawake::VERSION }) },
+                    Step::Run { command: "rmkeepawake install".into(), what: "its own install; nothing restarts the interface".into() },
+                    Step::Write { path: keepawake::BIN.into(), what: "its program, with its version and its switch beside it".into() },
+                    Step::Write { path: keepawake::PATCH.into(), what: "the switch in the tablet's own settings, loaded at the interface's next start".into() },
+                    Step::Write { path: keepawake::UNIT.into(), what: "its service, in the root partition's own /etc as well, so it lasts".into() },
+                    Step::Write { path: keepawake::WANTS.into(), what: "the service enabled".into() },
+                ],
+            },
+            Action::RepairKeepawake => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "rmkeepawake repair".into(), what: "its own repair after an OS update; nothing restarts the interface".into() },
+                    Step::Write { path: keepawake::UNIT.into(), what: "its service again".into() },
+                    Step::Write { path: keepawake::WANTS.into(), what: "the service enabled again".into() },
+                ],
+            },
+            Action::RemoveKeepawake => Plan {
+                action: self.name(),
+                steps: vec![
+                    Step::Run { command: "rmkeepawake uninstall".into(), what: "its own uninstall: the service stops; nothing restarts the interface".into() },
+                    Step::Remove { path: keepawake::WANTS.into(), what: "the service's link".into() },
+                    Step::Remove { path: keepawake::UNIT.into(), what: "its service".into() },
+                    Step::Remove { path: keepawake::PATCH.into(), what: "the switch in the tablet's settings".into() },
+                    Step::Remove { path: keepawake::BIN.into(), what: "its folder, its switch with it".into() },
+                ],
+            },
+            Action::VellumReenable => Plan {
+                action: self.name(),
+                steps: vec![Step::Run { command: "vellum reenable".into(), what: "Vellum sets up its mods on the system partition again after an OS update".into() }],
+            },
+            Action::VellumUninstall | Action::VellumUninstallAll => Plan {
+                action: self.name(),
+                steps: vec![Step::Run {
+                    command: if self == Action::VellumUninstallAll { "vellum self uninstall --all -y".into() } else { "vellum self uninstall -y".into() },
+                    what: if self == Action::VellumUninstallAll {
+                        "Vellum and every package it installed are removed, xovi and the mods with them".into()
+                    } else {
+                        "Vellum is removed; the packages it installed stay on the tablet".into()
+                    },
+                }],
+            },
             Action::InstallPaprika => Plan {
                 action: self.name(),
                 steps: clients::RMPAPRIKA_APP
                     .iter()
-                    .map(|(name, _)| Step::Write { path: format!("{}/{name}", clients::APPLOAD_DIR), what: format!("rMPaprika {} from github.com/MaymiPR, for AppLoad, when the tablet has it and runs software before {SIDEBAR_FROM}", crate::tablet::RMPAPRIKA_VERSION) })
+                    .map(|(name, _)| Step::Write { path: format!("{}/{name}", clients::APPLOAD_DIR), what: format!("rmPaprika {} from github.com/MaymiPR, for AppLoad, when the tablet has it and runs software before {SIDEBAR_FROM}", crate::tablet::RMPAPRIKA_VERSION) })
                     .chain([
-                        Step::Write { path: format!("{XOVI_PATCHES}/rmpaprika-sidebar-3.29.qmd"), what: "rMPaprika's sidebar entry, when its release has one".into() },
+                        Step::Write { path: format!("{XOVI_PATCHES}/rmpaprika-sidebar-3.29.qmd"), what: "rmPaprika's sidebar entry, when its release has one".into() },
                         Step::Remove { path: clients::APPLOAD_DIR.into(), what: format!("the AppLoad copy, from {SIDEBAR_FROM} on where the sidebar entry opens the app: moved aside into /home/root/.homecloud/backup") },
                         Step::Write { path: clients::SIDEBAR_QML.into(), what: "the app the sidebar entry opens, when its release has one".into() },
                         Step::Write { path: format!("{}/config.qml", clients::RMPAPRIKA_DIR), what: "this server's address and a new token; the token before stops working".into() },
@@ -751,26 +991,33 @@ pub enum LinkError {
     Failing,
     /// another action runs on this tablet now
     Busy,
+    /// this server holds the tablet for something else now: what, in a few words ("a backup")
+    HeldBy(String),
     /// the SSH session ended in the middle of an action: the tablet restarted (or left the network)
     Dropped,
+    /// Forget is for a tablet that does not answer, and this one answered with its own host key
+    Answers,
     Refused(String),
     Failed(String),
-    /// the device at a home address does not answer like a reMarkable: why
+    /// the address is not one the root password may go to: why
     NotHome(String),
+    /// a tablet not linked yet answered a new Connect with another host key than the first Connect, a few minutes
+    /// ago: the two fingerprints, when the address passed the network rule (else empty)
+    CandidateChanged { first: String, now: String },
 }
 
 impl std::fmt::Display for LinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BadAddress(a) => write!(f, "{a:?} is not an address: type the tablet's address, as 192.0.2.10 or 192.0.2.10:22"),
-            Self::NotPrivate => write!(f, "the address is not on a private network: the link reaches tablets on home Wi-Fi or over USB only"),
-            Self::Tailscale => write!(f, "that is a Tailscale address: choose Tailscale to link over it"),
-            Self::Unreachable => write!(f, "the tablet is not reachable (asleep or off the network): wake it, or use the command below"),
-            Self::NotDropbear(s) => write!(f, "the address answers with {s}, not the tablet's own SSH server (Tailscale SSH answers on a Tailscale address): use the tablet's Wi-Fi or USB address"),
+            Self::BadAddress(_) => write!(f, "That is not an address: type it as 192.168.1.10."),
+            Self::NotPrivate => write!(f, "That address is not on a private network: use the tablet's Wi-Fi or USB address."),
+            Self::Tailscale => write!(f, "That is a Tailscale address: choose Tailscale."),
+            Self::Unreachable => write!(f, "The tablet is not reachable: wake it, then try again."),
+            Self::NotDropbear(_) => write!(f, "That is not the tablet's own SSH server: use its Wi-Fi or USB address."),
             Self::HostKeyChanged => write!(f, "the tablet answered with another host key than the one pinned at its first link, so nothing was sent: if it was reset or replaced, choose Forget this tablet, then link it again"),
-            Self::NoTablet => write!(f, "no reMarkable answered at that address: check the address and that the tablet is awake, or link over Tailscale, USB or the command"),
+            Self::NoTablet => write!(f, "No reMarkable answered there: check the address and wake the tablet, or link over Tailscale or USB."),
             Self::TailscaleApproval(url) => write!(f, "Tailscale wants you to approve this once: open {url}, approve, then choose Link over Tailscale again"),
-            Self::PasswordRefused => write!(f, "the tablet did not accept the password: check it in the tablet's settings, or install the key with the command below"),
+            Self::PasswordRefused => write!(f, "Wrong password. Try again."),
             Self::KeyRefused => write!(f, "the tablet did not accept this server's key: link it again"),
             Self::NotForced => write!(f, "the tablet runs any command with this server's key, not only the link's actions: unlink"),
             Self::Unsupported(v) => write!(f, "this was not tested on software {v}: Install anyway tries it, and puts the tablet's files back if the interface does not run with it"),
@@ -780,12 +1027,27 @@ impl std::fmt::Display for LinkError {
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
             Self::Failing => write!(f, "The tablet's interface keeps failing on its own. Restart the tablet, then try again"),
             Self::Busy => write!(f, "another action runs on this tablet now: wait for it to finish"),
+            Self::HeldBy(what) => write!(f, "{what} runs on this tablet now: wait for it to finish, then try again"),
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
-            Self::Refused(why) => write!(f, "refused: {why}"),
+            Self::Answers => write!(f, "the tablet answers now, so it is not forgotten: Unlink and Unpair take this server's key and its pairing off the tablet itself"),
+            Self::Refused(why) => write!(f, "{}", sentence(why)),
             Self::Failed(why) => write!(f, "{why}"),
-            Self::NotHome(why) => write!(f, "{why}: link over Tailscale, USB or the command"),
+            Self::NotHome(why) => write!(f, "{}", sentence(&format!("{why}: link over Tailscale or USB"))),
+            Self::CandidateChanged { first, now } if !first.is_empty() && !now.is_empty() => write!(f, "Another device answered than a few minutes ago ({first}, now {now}), so nothing was kept: if the tablet was reset, try again in 10 minutes."),
+            Self::CandidateChanged { .. } => write!(f, "Another device answered than a few minutes ago, so nothing was kept: if the tablet was reset, try again in 10 minutes."),
         }
     }
+}
+
+/// A reason as the page shows it: one sentence, capitalised, with its full stop.
+fn sentence(why: &str) -> String {
+    let why = why.trim();
+    let mut c = why.chars();
+    let mut s = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
+    if !s.ends_with(['.', '?', '!']) {
+        s.push('.');
+    }
+    s
 }
 
 /// A password, kept out of logs and wiped after use.
@@ -883,6 +1145,55 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
         return Err(LinkError::NotPrivate);
     }
     Ok(found[0])
+}
+
+/// How long a Connect that finds no tablet takes, whatever the reason: longer than a lookup and a connection take to
+/// fail, so a closed port, silence, a failed lookup and another device answer alike.
+const PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// How long Forget tries a tablet's addresses before it counts as not answering.
+const FORGET_TRIES: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// How long a tablet not linked yet keeps the host key its first Connect saw against another answering.
+const CANDIDATE_KEPT: Duration = Duration::from_secs(600);
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' stand-ins all listen on the loopback address, which the rules take as USB: this makes it off the
+    /// home network instead.
+    pub(crate) static OFF_HOME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the root password may go to `ip`, judged before any connection: this server would reach it from its own
+/// USB network, or it is on the home network (`home::home_check`).
+fn password_may_go(ip: IpAddr) -> bool {
+    #[cfg(test)]
+    if OFF_HOME.with(|o| o.get()) {
+        return false;
+    }
+    tailnet::route_from(ip).is_some_and(usb_local) || home::home_check(ip).is_ok()
+}
+
+/// A first contact's network part: the name looked up, the address counted against the tries and judged by the
+/// network rule, then, only where the password may go or a linked tablet's pinned key is checked, a connection for
+/// the host key. Off the home network nothing is connected to and no key is read: the command's secret proves the
+/// tablet later. Returns the host key read (if any), whether the password may go there, and how far the home check
+/// went. Every failure but a locked tablet on the home network and too many tries is [`LinkError::NoTablet`].
+async fn first_contact(address: &str, pinned: Option<&PublicKey>) -> Result<(Option<String>, bool, String), LinkError> {
+    let addr = resolve(address).await.map_err(|_| LinkError::NoTablet)?;
+    address_tries_left(addr.ip())?;
+    let may = password_may_go(addr.ip());
+    if !may && pinned.is_none() {
+        return Ok((None, false, String::new()));
+    }
+    let conn = Conn::open(addr, pinned).await.map_err(|e| match e {
+        LinkError::Locked | LinkError::HostKeyChanged if may => e,
+        _ => LinkError::NoTablet,
+    })?;
+    let host_key = conn.host_key.to_openssh().map_err(|_| LinkError::NoTablet);
+    let password = may && conn.password_here();
+    let usb = conn.local.is_some_and(|l| usb_local(l.ip()));
+    conn.close().await;
+    let home = if password && !usb { home::home_check(addr.ip()).map(|c| c.name().to_string()).unwrap_or_default() } else { String::new() };
+    Ok((Some(host_key?), password, home))
 }
 
 // ---------------------------------------------------------------- the SSH connection
@@ -1077,16 +1388,13 @@ impl Conn {
     }
 
     /// Logs in as root with no credentials: Tailscale SSH lets a node in when the tailnet's SSH rules allow it. When
-    /// its rules ask for an approval first ("check"), it says so with a link and waits: the link is given back, not
-    /// followed.
-    pub async fn none(&mut self) -> Result<(), LinkError> {
-        let res = tokio::time::timeout(TAILSCALE_WAIT, self.handle.authenticate_none("root")).await;
-        let approval = || tailscale_approval(&self.banner.lock().unwrap());
-        match res {
-            Ok(Ok(r)) if r.success() => Ok(()),
-            Ok(Ok(_)) | Ok(Err(_)) => Err(approval().map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval)),
-            Err(_) => Err(approval().map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval)),
-        }
+    /// its rules ask for an approval first ("check"), it says so with a link and holds the login: the link is handed
+    /// to `seen` as soon as it comes, never followed, and the login waits for the owner's approval up to
+    /// [`TAILSCALE_APPROVAL`], then goes on by itself.
+    pub async fn none(&mut self, seen: &(dyn Fn(String) + Send + Sync)) -> Result<(), LinkError> {
+        let banner = self.banner.clone();
+        let handle = &mut self.handle;
+        approved(async move { handle.authenticate_none("root").await.is_ok_and(|r| r.success()) }, &banner, seen).await
     }
 
     pub async fn key(&mut self, key: &PrivateKey) -> Result<(), LinkError> {
@@ -1317,6 +1625,10 @@ pub struct LinkInfo {
     /// network); never kept.
     #[serde(skip)]
     pub password: bool,
+    /// At a probe on the home network: how far the address check went ("same", "listed" or "unknown", from
+    /// `home::Checked::name`); empty over USB or off the home network. Never kept.
+    #[serde(skip)]
+    pub home: String,
     /// How each system slot ("2", "3") was last seen: "booted", "installing", "done" or "failed"; the next boot is
     /// switched only to one that booted or whose last install was done.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1330,6 +1642,10 @@ pub struct LinkInfo {
     /// A link made before the tablet was paired: who made it. Its folder is `new-<id>` until the tablet pairs.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    /// The account whose pairing code paired the tablet through this link, or that linked it again since; empty for a
+    /// link paired before it was kept. See [`account_of`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// The pairing code Pair wrote on the tablet: the tablet that pairs with it is this link's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pair_code: String,
@@ -1337,6 +1653,13 @@ pub struct LinkInfo {
     /// before pairing keeps its first id on the tablet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag_id: String,
+    /// The tags' ids of the links this one replaced on the same tablet: their keys' lines are taken off the tablet at
+    /// the next check this link makes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<String>,
+    /// The link keys on the tablet this server does not know, by their tags' ids, as the last check found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_keys: Vec<String>,
     /// When Pair wrote the pairing code, whether the code is typed on the tablet (no xovi) and whether the tablet still
     /// held a device token: the page waits for the tablet with them while the code works.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1348,7 +1671,7 @@ pub struct LinkInfo {
     /// xovi-tripletap's version on the tablet, when its service is enabled; empty when it is not, or not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tripletap: String,
-    /// rMObsidian's menu entry and rMPaprika's app on the tablet: the version this server pins, "another version", or
+    /// rmObsidian's menu entry and rmPaprika's app on the tablet: the version this server pins, "another version", or
     /// empty when it is not there or not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub obsidian: String,
@@ -1382,6 +1705,21 @@ pub struct LinkInfo {
     pub cloud_token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cloud_uid: String,
+    /// The software the tablet ran before a read found another one, while what an update undoes (the cloud patches and
+    /// the cloud proxy, those it has) is not all set up again since; empty otherwise. The page offers the owner one press
+    /// for it, never run by itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub software_from: String,
+    /// Of those, what was set up again since the software changed: "patches", "proxy".
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub redone: std::collections::BTreeSet<String>,
+    /// The slot the tablet was last read running from ("2" or "3"); empty before one was read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slot: String,
+    /// The slot it ran from before a read found it in the other one, while what the other slot lacks (the cloud
+    /// patches and the cloud proxy) is not all set up again since; empty otherwise. Kept as `software_from` is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slot_from: String,
 }
 
 impl LinkInfo {
@@ -1415,8 +1753,14 @@ pub struct Links {
     pub anyway: bool,
     /// a backup or a restore running on a tablet, by device, for its page
     pub(crate) jobs: Mutex<std::collections::HashMap<String, backup::Job>>,
-    /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
-    busy: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// the tablets an action runs on now, with what it is in a few words: one action at a time on each, a second one
+    /// is refused, saying which one holds it
+    busy: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// the OS image downloads running, by device: their file and how to stop them; one at a time on each
+    pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
+    /// The free space tests pretend the data disk has, one reading after another; the last stays.
+    #[cfg(test)]
+    pub fake_free: std::sync::Mutex<Vec<u64>>,
 }
 
 /// A tablet held for one action; let go when it is dropped, whatever way the action ends.
@@ -1427,8 +1771,31 @@ pub(crate) struct Held<'a> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.links.busy.lock().unwrap().remove(&self.device);
+        self.links.give_back(&self.device);
     }
+}
+
+/// A read of the tablet within `limit`, or an error the page shows, with a line in the log saying which read it was.
+pub(crate) async fn read_within<T>(device: &str, what: &str, limit: Duration, read: impl std::future::Future<Output = Result<T, LinkError>>) -> Result<T, LinkError> {
+    match tokio::time::timeout(limit, read).await {
+        Ok(r) => r,
+        Err(_) => {
+            tracing::warn!(target: "audit", "tablet link: {what} of device {device} did not end within {} s: let go", limit.as_secs());
+            Err(LinkError::Failed(format!("the tablet did not answer within {} seconds", limit.as_secs())))
+        }
+    }
+}
+
+/// The account a link belongs to: the one that paired its tablet through it or linked it last, else, for a link kept
+/// from before, the account its patches were installed for, else the one that made it while the tablet was not paired
+/// yet; none when none of these is known. This is the one answer to whose tablet a link is.
+pub fn account_of(info: &LinkInfo) -> Option<&str> {
+    [&info.account, &info.cloud_uid, &info.owner].into_iter().map(String::as_str).find(|a| !a.is_empty())
+}
+
+/// The account of a link made again over an old one: the account that makes it, or the old link's when none is said.
+fn relinked_account(old: &LinkInfo, uid: &str) -> String {
+    if uid.is_empty() { old.account.clone() } else { uid.to_string() }
 }
 
 /// A device id as a folder name: letters, digits and dashes only.
@@ -1450,15 +1817,67 @@ fn restrict(_: &Path, _: u32) {}
 
 impl Links {
     pub fn new(data_dir: &Path) -> Links {
-        Links { dir: data_dir.join("tablets"), anyway: false, jobs: Mutex::default(), busy: std::sync::Mutex::new(std::collections::HashSet::new()) }
+        Links {
+            dir: data_dir.join("tablets"),
+            anyway: false,
+            jobs: Mutex::default(),
+            busy: std::sync::Mutex::new(std::collections::HashMap::new()),
+            downloads: Mutex::default(),
+            #[cfg(test)]
+            fake_free: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
     /// Holds the tablet for one action, or refuses at once when another runs on it.
     pub(crate) fn hold(&self, device: &str) -> Result<Held<'_>, LinkError> {
-        if !self.busy.lock().unwrap().insert(device.to_string()) {
-            return Err(LinkError::Busy);
-        }
+        self.hold_as(device, "another action")
+    }
+
+    /// Holds the tablet for `what` ("a backup", "a read of the tablet"), or refuses at once, saying what holds it.
+    pub(crate) fn hold_as(&self, device: &str, what: &str) -> Result<Held<'_>, LinkError> {
+        self.take(device, what)?;
         Ok(Held { links: self, device: device.to_string() })
+    }
+
+    /// The tablet taken for `what`, to be given back with [`Links::give_back`]; refused, saying what holds it.
+    pub(crate) fn take(&self, device: &str, what: &str) -> Result<(), LinkError> {
+        let mut busy = self.busy.lock().unwrap();
+        if let Some(holder) = busy.get(device) {
+            return Err(LinkError::HeldBy(holder.clone()));
+        }
+        busy.insert(device.to_string(), what.to_string());
+        Ok(())
+    }
+
+    pub(crate) fn give_back(&self, device: &str) {
+        self.busy.lock().unwrap().remove(device);
+    }
+
+    /// What holds the tablet now, in a few words; none when nothing does.
+    pub fn holder(&self, device: &str) -> Option<String> {
+        self.busy.lock().unwrap().get(device).cloned()
+    }
+
+    /// Waits up to [`PRESS_WAITS`] for a read of the tablet to end, for a press that takes the tablet by itself.
+    pub(crate) async fn reads_done(&self, device: &str) {
+        let until = tokio::time::Instant::now() + PRESS_WAITS;
+        while self.holder(device).is_some_and(|h| h.starts_with(READ)) && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// A press waits a little for a read of the tablet to end ([`READ`] holds), rather than being refused because of
+    /// one: up to [`PRESS_WAITS`]. Another action is said at once.
+    pub(crate) async fn hold_after_reads(&self, device: &str, what: &str) -> Result<Held<'_>, LinkError> {
+        let until = tokio::time::Instant::now() + PRESS_WAITS;
+        loop {
+            match self.hold_as(device, what) {
+                Err(LinkError::HeldBy(h)) if h.starts_with(READ) && tokio::time::Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                other => return other,
+            }
+        }
     }
 
     fn folder(&self, device: &str) -> PathBuf {
@@ -1519,9 +1938,17 @@ impl Links {
         Ok(())
     }
 
-    /// Forgets a link here, without reaching the tablet.
+    /// Forgets a link here, without reaching the tablet, with its timeline.
     pub fn forget(&self, device: &str) {
         let _ = std::fs::remove_dir_all(self.folder(device));
+        let _ = std::fs::remove_file(self.timeline_file(device));
+    }
+
+    /// The link of tablet `device` when it is account `uid`'s, or none. A device id is the tablet's own word at
+    /// pairing and the links are kept by it for every account, so a link with that id is not by itself this account's:
+    /// only the account it belongs to ([`account_of`]) is.
+    pub fn link_of(&self, device: &str, uid: &str) -> Option<LinkInfo> {
+        self.info(device).filter(|i| !uid.is_empty() && account_of(i) == Some(uid))
     }
 
     /// The id the key on the tablet is tagged with.
@@ -1531,14 +1958,23 @@ impl Links {
 
     /// A tablet paired with `code`: the link Pair wrote that code with becomes the link of `device`. False when no link
     /// waits for this code, or `device` already has one.
-    pub fn paired(&self, code: &str, device: &str) -> bool {
+    pub fn paired(&self, code: &str, device: &str, account: &str) -> bool {
         if code.is_empty() || !valid_device(device) || unpaired(device) {
             return false;
         }
         let Some((id, mut info)) = self.all().into_iter().find(|(id, i)| unpaired(id) && i.pair_code == code) else { return false };
-        // a tablet linked before, added again: the new link replaces the old one, whose key on the tablet stays
-        // without its private half here and so works for no one; the tablet's backups stay
+        // a tablet linked before, added again: the new link replaces the old one, whose key's line on the tablet the
+        // new link takes off at its next check (its private half is gone here, so it works for no one meanwhile); the
+        // tablet's backups stay
         if self.folder(device).exists() {
+            if let Some(old) = self.info(device) {
+                let old_tag = self.tag_id(device);
+                for t in old.replaced.into_iter().chain([old_tag]) {
+                    if t != info.tag_id && !info.replaced.contains(&t) {
+                        info.replaced.push(t);
+                    }
+                }
+            }
             if self.clear_link(device).is_err() {
                 return false;
             }
@@ -1548,6 +1984,7 @@ impl Links {
         info.pair_at.clear();
         info.pair_token = None;
         info.pair_typed = false;
+        info.account = account.to_string();
         info.owner.clear();
         if !self.folder(device).exists() {
             if std::fs::rename(self.folder(&id), self.folder(device)).is_err() {
@@ -1613,46 +2050,78 @@ impl Links {
 
     /// First contact: connects without a pin, keeps the tablet's host key to be pinned and makes this server's key.
     /// Nothing is written on the tablet.
+    #[cfg(test)]
     pub async fn probe(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
+        self.probe_by(device, address, "").await
+    }
+
+    /// [`Links::probe`] made by an account: the link it makes is that account's.
+    pub async fn probe_by(&self, device: &str, address: &str, uid: &str) -> Result<LinkInfo, LinkError> {
         let _held = self.hold(device)?;
         // the tablet's SSH port only, so the form cannot time other ports
         let (host, port) = parse_address(address)?;
         if port != 22 && !(cfg!(test) && host.starts_with("127.")) {
             return Err(LinkError::Refused("the tablet's SSH port is 22: type its address without another port".into()));
         }
-        let addr = resolve(address).await?;
-        // nothing, a closed port and another device's SSH are one answer: the form does not map the network
-        let conn = Conn::open(addr, None).await.map_err(|e| match e {
-            LinkError::Unreachable | LinkError::NotDropbear(_) => LinkError::NoTablet,
-            e => e,
-        })?;
-        let host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
-        let password = conn.password_here();
-        conn.close().await;
-        self.key(device)?;
-        let old = self.info(device).unwrap_or_default();
-        // a linked tablet stays linked: the same host key answering changes only its address, and another one is not
-        // taken (Unlink first, on purpose)
-        if old.linked && !old.host_key.is_empty() {
-            let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
-            if !same {
-                return Err(LinkError::HostKeyChanged);
+        // a typed address is judged before anything is sent; a name only once it is looked up, below
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            if tailscale(ip) {
+                return Err(LinkError::Tailscale);
             }
+            if !private(ip) {
+                return Err(LinkError::NotPrivate);
+            }
+            // the tests' stand-in tablets listen on the loopback address
+            if (ip.is_loopback() || ip.is_unspecified()) && !cfg!(test) {
+                return Err(LinkError::Refused("that is this server's own address: type the tablet's address".into()));
+            }
+        }
+        // a failed lookup, a closed port, silence, another device's SSH and a tablet that answers are all answered after
+        // one fixed wait: the form says nothing by its time about what is on the network
+        let old = self.info(device).unwrap_or_default();
+        let pin = if old.linked && !old.host_key.is_empty() { Some(Self::pinned(&old)?) } else { None };
+        let began = tokio::time::Instant::now();
+        let reached = tokio::time::timeout(PROBE_WAIT, first_contact(address, pin.as_ref())).await.unwrap_or(Err(LinkError::NoTablet));
+        tokio::time::sleep_until(began + PROBE_WAIT).await;
+        let (host_key, password, home) = reached?;
+        self.key(device)?;
+        // a linked tablet stays linked: its pinned key answering changes only its address, and another one is not
+        // taken (Forget this tablet first, on purpose)
+        if pin.is_some() {
             let mut info = old;
             info.address = address.trim().to_string();
             self.save(device, &info)?;
             info.password = password;
+            info.home = home;
             return Ok(info);
+        }
+        // off the home network no key was read: the command's secret proves the tablet at its first answer. A key a
+        // Connect on the home network kept a few minutes ago stays, with its secret: the proof is then checked
+        // against it
+        let window = !old.host_key.is_empty() && self.age(device).is_some_and(|a| a < CANDIDATE_KEPT);
+        if host_key.is_none() && window {
+            let mut info = old;
+            info.address = address.trim().to_string();
+            self.save(device, &info)?;
+            return Ok(info);
+        }
+        let host_key = host_key.unwrap_or_default();
+        // a tablet not linked yet keeps the key its first Connect saw for a while: another key answering then is said,
+        // with both fingerprints, and replaces nothing
+        let same = old.host_key.split_whitespace().take(2).eq(host_key.split_whitespace().take(2));
+        if window && !host_key.is_empty() && !same {
+            tracing::info!(target: "audit", "tablet link: device {device}: a new Connect answered with another host key than the first");
+            return Err(LinkError::CandidateChanged { first: fingerprint(&old.host_key), now: fingerprint(&host_key) });
         }
         // a link made before pairing keeps who made it and its tag; the key that answered is only a candidate until
         // the tablet proves it with the paste command's secret, or the root password is given over USB or at home
-
         let mut secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
         let proof = secret.iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
+        let mut info = LinkInfo { address: address.trim().to_string(), host_key, account: relinked_account(&old, uid), owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
         self.save(device, &info)?;
         info.password = password;
+        info.home = home;
         Ok(info)
     }
 
@@ -1660,20 +2129,43 @@ impl Links {
     /// allow it (none auth), the dispatcher and the key are written as linking writes them, and the link's own SSH
     /// port on the tailnet (2222) is started; its host key is pinned there, over the tailnet, which only that node
     /// answers, and every later connection uses the key alone.
+    #[cfg(test)]
     pub async fn link_tailscale(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
+        self.link_tailscale_by(device, address, "", &|_| {}, &|| Ok(())).await
+    }
+
+    /// [`Links::link_tailscale`] made by an account: the link it makes is that account's.
+    /// `seen` gets Tailscale's approval link as soon as Tailscale asks for one; the link then waits for the approval.
+    /// `still` is asked once the login is let in, before anything is read or written: the approval may come minutes
+    /// after the press, so the tablet may no longer be the account's, or the account no longer an administrator.
+    pub async fn link_tailscale_by(&self, device: &str, address: &str, uid: &str, seen: &(dyn Fn(String) + Send + Sync), still: &(dyn Fn() -> Result<(), String> + Send + Sync)) -> Result<LinkInfo, LinkError> {
         let (host, port) = parse_address(address)?;
         // the tests' stand-ins answer on ports of their own
         if port != 22 && !cfg!(test) {
             return Err(LinkError::Refused("type the tablet's Tailscale name or address, without a port".into()));
         }
-        let found: Vec<SocketAddr> = tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port)))
-            .await
-            .map_err(|_| LinkError::NoTablet)?
-            .map_err(|_| LinkError::NoTablet)?
-            .collect();
-        if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
-            return Err(LinkError::Refused("that is not a Tailscale address (100.64.0.0/10) or a tailnet name".into()));
+        // the name is the owner's own input: one that does not resolve here is said as such, apart from nothing answering
+        let found: Vec<SocketAddr> = match tokio::time::timeout(CONNECT, tokio::net::lookup_host((host.as_str(), port))).await {
+            Ok(Ok(found)) => found.collect(),
+            _ => Vec::new(),
+        };
+        if found.is_empty() {
+            return Err(LinkError::Refused(not_resolved(&host)));
         }
+        // a name stands for the node's 100.x address and, often, its Tailscale IPv6 one: the 100.x address is used
+        let found: Vec<SocketAddr> = found.into_iter().filter(|a| !tailscale_v6(a.ip())).collect();
+        if found.is_empty() || !found.iter().all(|a| tailscale(a.ip()) || cfg!(test) && a.ip().is_loopback()) {
+            return Err(LinkError::Refused(NOT_TAILSCALE.into()));
+        }
+        // 100.64.0.0/10 is also a carrier's shared address space: a node there is taken from a server on a tailnet
+        // itself, by a full MagicDNS name typed, or when the tailnet's own resolver names the address the name or the
+        // typed address came to; a short name any DNS turns into such an address is not enough
+        let ip = found[0].ip();
+        if !(cfg!(test) && ip.is_loopback()) && !address_taken(&host, ip, tailnet::RESOLVER).await {
+            tracing::info!(target: "audit", "tablet link: device {device}: {ip} is not named by the tailnet's resolver");
+            return Err(LinkError::Refused(TYPE_THE_NAME.into()));
+        }
+        address_tries_left(found[0].ip())?;
         let _held = self.hold(device)?;
         // a linked tablet's record is never replaced here: Link again, or Unlink first
         if self.info(device).is_some_and(|i| i.linked) {
@@ -1686,7 +2178,14 @@ impl Links {
             e => e,
         })?;
         let ran = async {
-            conn.none().await?;
+            conn.none(seen).await?;
+            still().map_err(LinkError::Refused)?;
+            // read-only, before anything is written as root: the node is a reMarkable
+            let looked = conn.run(NODE_CHECK, b"").await?;
+            if !remarkable_node(&looked.stdout) {
+                tracing::info!(target: "audit", "tablet link: device {device}: the Tailscale node is not a reMarkable; nothing written");
+                return Err(LinkError::Refused("that Tailscale node is not a reMarkable, so nothing was written".into()));
+            }
             for (command, input) in install_commands(&tag_id, &line) {
                 let out = conn.run(&command, input.as_bytes()).await?;
                 if out.code != Some(0) {
@@ -1710,10 +2209,10 @@ impl Links {
         }
         .await;
         let Ok((own, host_key)) = started else {
-            return Err(LinkError::Refused("the tablet's own SSH did not start on Tailscale (it needs xovi and developer mode): link over the home network, USB or the command".into()));
+            return Err(LinkError::Refused("the tablet's SSH did not start on Tailscale: it needs xovi and developer mode".into()));
         };
         let old = self.info(device).unwrap_or_default();
-        let info = LinkInfo { address: own.clone(), tailnet: own, host_key, owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
+        let info = LinkInfo { address: own.clone(), tailnet: own, host_key, account: relinked_account(&old, uid), owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
         self.save(device, &info)?;
         tracing::info!(target: "audit", "tablet link: device {device}: linked over Tailscale SSH, no password");
         self.check_held(device).await
@@ -1738,14 +2237,32 @@ impl Links {
     /// key alone. The password is used for this one connection, only over this server's USB network or the home
     /// network it shares with the tablet (see [`home_network`]), and only to the host key the probe saw, from an SSH
     /// server that says it is Dropbear, as the tablet's is.
-    pub async fn link(&self, device: &str, password: Secret) -> Result<LinkInfo, LinkError> {
-        let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
+    pub async fn link(&self, device: &str, password: Secret, confirmed: &str) -> Result<LinkInfo, LinkError> {
         let line = self.key_line(device)?;
         let _held = self.hold(device)?;
+        let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
+        // the password goes only with the key the page read at this address, before anything is sent
+        if !key_confirmed(&info, confirmed) {
+            return Err(LinkError::Refused("the tablet's key was not read first: choose Link again".into()));
+        }
         {
             let plan = link_plan();
             plan.check().map_err(LinkError::Refused)?;
-            let mut conn = Self::reach(&info).await?;
+            // what answers is not passed on before the password: its identification and errors are one answer
+            let mut conn = Self::reach(&info).await.map_err(|e| match e {
+                LinkError::NotDropbear(_) | LinkError::Failed(_) => LinkError::NoTablet,
+                e => e,
+            })?;
+            // the address's tries, however it was typed
+            if let Err(e) = address_tries_left(conn.peer.ip()) {
+                conn.close().await;
+                return Err(e);
+            }
+            // the network rule before anything is asked: off the home network nothing tells what answered
+            if !conn.password_here() {
+                conn.close().await;
+                return Err(LinkError::Refused(PASSWORD_NOT_HERE.into()));
+            }
             // nothing secret first: root's login methods, asked with "none"
             if let Err(e) = conn.looks_like_a_remarkable().await {
                 conn.close().await;
@@ -1808,34 +2325,70 @@ impl Links {
         self.check_held(device).await
     }
 
+    /// A tablet not proven yet, at the first Check after the command: counted against the tries of its address,
+    /// answered after the same fixed wait as Connect, and every failure is one answer, so a Check says no more about
+    /// the network than a Connect does.
+    async fn first_answer(&self, device: &str, info: &mut LinkInfo, key: &PrivateKey) -> Result<Conn, LinkError> {
+        let began = tokio::time::Instant::now();
+        let tried = tokio::time::timeout(PROBE_WAIT, self.prove(device, info, key)).await.unwrap_or(Err(LinkError::NoTablet));
+        tokio::time::sleep_until(began + PROBE_WAIT).await;
+        tried.map_err(|e| match e {
+            LinkError::Refused(w) if w.starts_with("too many tries") => LinkError::Refused(w),
+            _ => LinkError::Refused(NOT_PROVEN.into()),
+        })
+    }
+
+    /// The tablet that answers gives back the sha256 of the secret the paste command left: then, and only then, the
+    /// key it answered with is trusted. Without a secret to prove nothing is connected to; a wrong answer pins nothing
+    /// and forgets the secret.
+    async fn prove(&self, device: &str, info: &mut LinkInfo, key: &PrivateKey) -> Result<Conn, LinkError> {
+        if info.proof.is_empty() {
+            return Err(LinkError::NoTablet);
+        }
+        let addr = resolve(&info.address).await?;
+        address_tries_left(addr.ip())?;
+        // a Connect on the home network kept the key that answered; off it, none, and the proof decides
+        let pin = if info.host_key.is_empty() { None } else { Some(Self::pinned(info)?) };
+        let mut conn = Conn::open(addr, pin.as_ref()).await?;
+        if let Err(e) = conn.key(key).await {
+            conn.close().await;
+            return Err(e);
+        }
+        let said = conn.run("proof", b"").await;
+        let want = format!("homecloud-link proof {}", proxy::sha256(format!("{}\n", info.proof).as_bytes()));
+        if !said.as_ref().is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == want) {
+            conn.close().await;
+            info.host_key.clear();
+            info.proof.clear();
+            self.save(device, info)?;
+            tracing::info!(target: "audit", "tablet link: device {device}: the first answer did not prove the tablet; nothing pinned");
+            return Err(LinkError::Refused(NOT_PROVEN.into()));
+        }
+        info.proven = true;
+        info.proof.clear();
+        if info.host_key.is_empty() {
+            info.host_key = conn.host_key.to_openssh().map_err(|e| LinkError::Failed(e.to_string()))?;
+        }
+        Ok(conn)
+    }
+
     /// Checks the link with the key alone: the dispatcher answers, and the key runs nothing else.
     pub async fn check(&self, device: &str) -> Result<LinkInfo, LinkError> {
-        let _held = self.hold(device)?;
-        self.check_held(device).await
+        let _held = self.hold_as(device, "a read of the tablet")?;
+        read_within(device, "check", CHECK_LIMIT, self.check_held(device)).await
     }
 
     async fn check_held(&self, device: &str) -> Result<LinkInfo, LinkError> {
         let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
-        let mut conn = Self::reach(&info).await?;
-        conn.key(&key).await?;
-        // a key not proven yet is proven first, before anything else is asked or sent: the tablet gives back the
-        // sha256 of the secret the paste command left; another answer pins nothing
-        if !info.linked && !info.proven {
-            let said = conn.run("proof", b"").await;
-            let want = format!("homecloud-link proof {}", proxy::sha256(format!("{}\n", info.proof).as_bytes()));
-            let proven = !info.proof.is_empty() && said.as_ref().is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == want);
-            if !proven {
-                conn.close().await;
-                info.host_key.clear();
-                info.proof.clear();
-                self.save(device, &info)?;
-                tracing::info!(target: "audit", "tablet link: device {device}: the first answer did not prove the tablet; nothing pinned");
-                return Err(LinkError::Refused("the tablet did not answer with the command's secret, so nothing was linked: connect again and run the new command on the tablet".into()));
-            }
-            info.proven = true;
-            info.proof.clear();
-        }
+        // a key not proven yet is proven first, before anything else is asked or sent
+        let mut conn = if !info.linked && !info.proven {
+            self.first_answer(device, &mut info, &key).await?
+        } else {
+            let mut conn = Self::reach(&info).await?;
+            conn.key(&key).await?;
+            conn
+        };
         let (version, dispatcher, board) = match status(&mut conn).await {
             Ok(v) => v,
             Err(e) => {
@@ -1863,14 +2416,27 @@ impl Links {
         let system = if dispatcher >= SYSTEM_DISPATCHER { conn.run("system", b"").await.ok().and_then(|o| system_of(&o.stdout)) } else { None };
         // what each client's config.qml holds, to check its token against this server's
         let configs = if dispatcher >= CONFIGS_DISPATCHER { read_configs(&mut conn).await } else { None };
+        // the slot it runs from, read only, from a dispatcher that can say: a restart into the other slot is seen
+        let slot = if dispatcher >= os::OS_DISPATCHER { conn.run("os-state", b"").await.ok().and_then(|o| os::running_slot(&o.stdout)) } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
-        conn.close().await;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
+            conn.close().await;
             return Err(LinkError::NotForced);
         }
+        // the other link keys on the tablet: the replaced links' go, the ones this server does not know are said
+        if dispatcher >= LINK_KEYS_DISPATCHER {
+            self.tend_keys(device, &mut conn, &mut info).await;
+        }
+        conn.close().await;
         if !info.linked {
             info.linked = true;
             info.linked_at = crate::util::now_rfc3339nano();
+            self.note(device, timeline::Event::new("link", "Linked to this server", "You linked it; the server reaches it over SSH with its own key.", "ok"));
+        }
+        self.note_software(device, &info.version, &version);
+        software_changed(&mut info, &version);
+        if let Some(slot) = slot {
+            slot_changed(&mut info, &slot.to_string());
         }
         info.version = version;
         info.dispatcher = dispatcher;
@@ -1897,46 +2463,158 @@ impl Links {
         Ok(info)
     }
 
+    /// The other link keys on the tablet, over an open connection of this link's: the lines of the links this one
+    /// replaced are taken off, and the rest that no link here has are kept in `other_keys` for the page to say.
+    /// Nothing fails the check: a read or a removal that does not work is tried again at the next one.
+    async fn tend_keys(&self, device: &str, conn: &mut Conn, info: &mut LinkInfo) {
+        let Some(mut on) = link_keys(conn).await else { return };
+        // the dispatcher takes at most 16 at a time, and the tablet names at most 16: what is left goes at a later check
+        let mine: Vec<String> = info.replaced.iter().filter(|t| on.contains(t)).cloned().collect();
+        let mut gone: Vec<String> = Vec::new();
+        for part in mine.chunks(16) {
+            let ids = part.join(",");
+            match conn.run(&format!("link-keys-drop {ids}"), b"").await {
+                Ok(o) if o.code == Some(0) && o.stdout.trim().starts_with("homecloud-link link-keys-drop ") => {
+                    tracing::info!(target: "audit", "tablet link: device {device}: the keys of the links it replaced were taken off the tablet: {ids}");
+                    gone.extend(part.iter().cloned());
+                }
+                _ => {
+                    tracing::info!(target: "audit", "tablet link: device {device}: the keys of the links it replaced could not be taken off yet");
+                    break;
+                }
+            }
+        }
+        on.retain(|t| !gone.contains(t));
+        // a replaced tag the tablet did not name stays only while the tablet may hold more than it names
+        let full = on.len() + gone.len() >= 16;
+        info.replaced.retain(|t| !gone.contains(t) && (full || on.contains(t)));
+        let known: Vec<String> = self.all().into_iter().map(|(id, i)| if i.tag_id.is_empty() { id } else { i.tag_id }).collect();
+        on.retain(|t| !known.contains(t) && !info.replaced.contains(t));
+        if on != info.other_keys && !on.is_empty() {
+            tracing::info!(target: "audit", "tablet link: device {device}: the tablet holds link keys this server does not know: {}", on.join(","));
+        }
+        info.other_keys = on;
+    }
+
+    /// Takes the link keys this server does not know off the tablet: those the tablet names now, not a list the page
+    /// sent. Its own key and every line that is not a link key's stay. The number taken off.
+    pub async fn drop_other_keys(&self, device: &str) -> Result<usize, LinkError> {
+        let _held = self.hold(device)?;
+        let mut info = self.info(device).ok_or(LinkError::NotLinked)?;
+        if !info.linked {
+            return Err(LinkError::NotLinked);
+        }
+        if info.dispatcher < LINK_KEYS_DISPATCHER {
+            return Err(LinkError::Outdated);
+        }
+        let key = self.key(device)?;
+        let mut conn = Self::reach(&info).await?;
+        conn.key(&key).await?;
+        let Some(on) = link_keys(&mut conn).await else {
+            conn.close().await;
+            return Err(LinkError::Failed("the tablet did not name its link keys".into()));
+        };
+        let known: Vec<String> = self.all().into_iter().map(|(id, i)| if i.tag_id.is_empty() { id } else { i.tag_id }).collect();
+        let unknown: Vec<String> = on.into_iter().filter(|t| !known.contains(t)).collect();
+        let mut gone = 0;
+        for part in unknown.chunks(16) {
+            let o = conn.run(&format!("link-keys-drop {}", part.join(",")), b"").await;
+            let said = o.as_ref().ok().filter(|o| o.code == Some(0)).and_then(|o| o.stdout.trim().strip_prefix("homecloud-link link-keys-drop ").and_then(|n| n.parse::<usize>().ok()));
+            let Some(n) = said else {
+                conn.close().await;
+                return Err(LinkError::Failed(o.map(|o| said_err(&o)).unwrap_or_else(|e| e.to_string())));
+            };
+            gone += n;
+        }
+        if !unknown.is_empty() {
+            tracing::info!(target: "audit", "tablet link: device {device}: link keys this server does not know were taken off the tablet: {}", unknown.join(","));
+        }
+        conn.close().await;
+        info.other_keys.clear();
+        self.save(device, &info)?;
+        Ok(gone)
+    }
+
     /// One Vellum action on a linked tablet, under the tablet's hold (Busy while another action runs). `action` is
     /// one of "vellum-state", "vellum-add", "vellum-del", "vellum-upgrade"; `arg` is a package name
     /// (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`, at most 64 bytes), "all" for vellum-upgrade only, or "" for vellum-state.
     /// Anything else is Refused before a connection is made. The dispatcher's output comes back as it is; its last
     /// line says Vellum's exit code (`code=`) and whether the interface runs (`ui=`).
-    // the package manager (src/mods/) calls it; until it lands, only the tests do
-    #[allow(dead_code)]
     pub async fn vellum(&self, device: &str, action: &str, arg: &str) -> Result<Output, LinkError> {
-        let named = !arg.is_empty()
-            && arg.len() <= 64
-            && arg.as_bytes()[0].is_ascii_alphanumeric()
-            && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        self.vellum_planned(device, action, arg, "").await
+    }
+
+    /// [`Links::vellum`] with the version the server planned for vellum-add or vellum-upgrade of one package (from
+    /// dispatcher 61): another version installed is taken back on the tablet (`code=7`). vellum-log reads the last
+    /// run's output and whether it still goes.
+    pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
+        let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.as_bytes()[0].is_ascii_alphanumeric() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+        // vellum-del takes one name, or several joined by commas (none empty, none all)
+        let names: Vec<&str> = arg.split(',').collect();
+        let many = names.len() > 1;
+        let named = if action == "vellum-del" { names.len() <= VELLUM_MANY_NAMES && arg.len() <= 256 && names.iter().all(|n| word(n) && *n != "all") } else { word(arg) };
+        let planned = version.is_empty() || (word(version) && matches!(action, "vellum-add" | "vellum-upgrade") && arg != "all");
         let writes = match action {
-            "vellum-state" if arg.is_empty() => false,
-            "vellum-add" | "vellum-del" if named && arg != "all" => true,
-            "vellum-upgrade" if named => true,
+            "vellum-state" | "vellum-log" if arg.is_empty() && version.is_empty() => false,
+            "vellum-add" | "vellum-del" if named && arg != "all" && planned => true,
+            "vellum-upgrade" if named && planned => true,
             _ => return Err(LinkError::Refused("not a Vellum action of the link".into())),
         };
-        let _held = self.hold(device)?;
+        let _held = (if writes { self.hold_after_reads(device, "a change of the mods").await } else { self.hold_as(device, "a read of the mods") })?;
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
         let mut conn = Self::reach(&info).await?;
         conn.key(&key).await?;
         let result = async {
-            let (version, dispatcher, _) = status(&mut conn).await?;
+            let (software, dispatcher, _) = status(&mut conn).await?;
             if dispatcher < VELLUM_DISPATCHER {
                 return Err(LinkError::Outdated);
             }
-            if !tested(&version) {
-                return Err(LinkError::Untested(version));
+            if !tested(&software) {
+                return Err(LinkError::Untested(software));
+            }
+            if (!version.is_empty() || action == "vellum-log") && dispatcher < VELLUM_TRIAL_DISPATCHER {
+                return Err(LinkError::Outdated);
             }
             if !writes {
-                return conn.run_for("vellum-state", b"", VELLUM_READ).await;
+                return conn.run_for(action, b"", VELLUM_READ).await;
+            }
+            if dispatcher < VELLUM_UNIT_DISPATCHER || (many && dispatcher < VELLUM_MANY_DISPATCHER) {
+                return Err(LinkError::Outdated);
             }
             // a recipe's hooks may stop and start the interface: not while it fails by itself
             steady(&mut conn).await?;
-            let out = conn.run_for(&format!("{action} {arg}"), b"", VELLUM_WRITE).await?;
+            let command = if version.is_empty() { format!("{action} {arg}") } else { format!("{action} {arg} {version}") };
+            let out = match conn.run_for(&command, b"", VELLUM_WRITE).await {
+                Ok(out) => out,
+                Err(e) => {
+                    // the tablet's unit goes on without the link: what it says now, read over a new connection
+                    let later = async {
+                        let mut again = Self::reach(&info).await?;
+                        again.key(&key).await?;
+                        again.run_for("vellum-log", b"", VELLUM_READ).await
+                    }
+                    .await;
+                    let line = later.ok().and_then(|o| o.stdout.lines().rev().find_map(|l| l.strip_prefix("homecloud-link vellum-log ").map(str::to_string))).unwrap_or_default();
+                    tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: the link ended first ({e}); the tablet says {}", if line.is_empty() { "nothing" } else { &line });
+                    let runs = if line.contains("running=yes") { " It still runs there." } else { "" };
+                    return Err(LinkError::Failed(format!("the link ended before the tablet's Vellum action did ({e}); the tablet finishes it and keeps its log.{runs}")));
+                }
+            };
             let last = out.stdout.lines().rev().find(|l| l.starts_with("homecloud-link vellum ")).unwrap_or("");
-            let ok = out.code == Some(0) && last.split_whitespace().any(|w| w == "code=0");
-            tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {}", if ok { "ok" } else { "failed" });
+            let words: Vec<&str> = last.split_whitespace().collect();
+            let said = if out.code != Some(0) || !words.contains(&"code=0") || words.contains(&"back=failed") {
+                if words.contains(&"back=failed") {
+                    "failed, and taking it back failed"
+                } else if words.contains(&"back=taken") {
+                    "failed, taken back"
+                } else {
+                    "failed"
+                }
+            } else {
+                "ok"
+            };
+            tracing::info!(target: "audit", "tablet link: {action} {arg} of device {device}: {said}");
             if out.code == Some(3) {
                 return Err(LinkError::Failing);
             }
@@ -1960,6 +2638,9 @@ impl Links {
             }
         }
         conn.close().await;
+        if let Some(e) = timeline::of_mods(action, arg, &result) {
+            self.note(device, e);
+        }
         result
     }
 
@@ -1967,7 +2648,7 @@ impl Links {
     /// was checked on, and the dispatcher is this server's.
     /// Fetched templates go into `templates`.
     pub async fn run(&self, device: &str, action: Action, input: &Input) -> Result<serde_json::Value, LinkError> {
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, &format!("another action ({})", action.name())).await?;
         let mut info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         action.plan_for(&input.upstream).check().map_err(LinkError::Refused)?;
         if matches!(action, Action::Pair | Action::Reapply) && (input.upstream.is_empty() || crate::tablet::redirected(&input.upstream)) {
@@ -2017,11 +2698,16 @@ impl Links {
                     return Err(LinkError::Refused("it was changed on the tablet: Reinstall replaces it".into()));
                 }
             }
-            // the Go proxy's installer and the shell triple-tap never go over the Rust tool that took their place
-            if let (Some(piece), true) = (action.over_rust(), (PIECES_DISPATCHER..RS_DISPATCHER).contains(&dispatcher)) {
+            // the Go proxy's installer and the shell triple-tap never go over the Rust tool that took their place: the
+            // Rust proxy is kept and only pointed at this server, by its own install
+            let mut rust_proxy = false;
+            if let (Some(piece), true) = (action.over_rust(), dispatcher >= PIECES_DISPATCHER) {
                 let had = pieces(&mut conn).await?;
-                if let Some(tool) = pieces::rust_tool(&had, piece) {
-                    return Err(LinkError::Refused(format!("the tablet runs {tool}, which this server does not replace with the original")));
+                match pieces::rust_tool(&had, piece) {
+                    Some(pieces::RUST_PROXY) if dispatcher < RS_PROXY_DISPATCHER => return Err(LinkError::Outdated),
+                    Some(pieces::RUST_PROXY) => rust_proxy = true,
+                    Some(tool) => return Err(LinkError::Refused(format!("the tablet runs {tool}, which this server does not replace with the original"))),
+                    None => {}
                 }
             }
             match action {
@@ -2085,15 +2771,8 @@ impl Links {
                 Action::Pair => {
                     // refused while the interface fails by itself: checked first, so nothing is written for nothing
                     steady(&mut conn).await?;
-                    // the proxy's program first: without it the tablet cannot reach this server, so nothing else is
-                    // written. The Rust tool from dispatcher 59 on, else the Go installer.
-                    let rust = dispatcher >= RS_DISPATCHER;
-                    let delivered = if rust {
-                        let had = pieces(&mut conn).await?;
-                        deliver_rs(&mut conn, &rstools::PROXY, &info.board, &had).await?.is_some()
-                    } else {
-                        deliver_installer(&mut conn, &info.board).await?
-                    };
+                    // the installer first: without it the tablet cannot reach this server, so nothing else is written
+                    let delivered = if rust_proxy { false } else { deliver_installer(&mut conn, &info.board).await? };
                     if trying.is_some() {
                         trial_begin(&mut conn).await?;
                     }
@@ -2111,9 +2790,8 @@ impl Links {
                     write_code(&mut conn, &input.code).await?;
                     // a tablet that still holds a device token thinks it is paired: it is disconnected on the tablet first
                     let token = has_token(&mut conn).await;
-                    // the patches load at a start: the interface starts again even when the proxy needed none
-                    let mods = if rust { rs_proxy(&mut conn, &format!("install {}", input.upstream), true).await? } else { proxy(&mut conn, &input.upstream).await? };
-                    // tried: the proxy's install started the interface; it must run with the patches
+                    let mods = if rust_proxy { rs_proxy(&mut conn, &input.upstream, true).await? } else { proxy(&mut conn, &input.upstream).await? };
+                    // tried: the proxy's installer started the interface; it must run with the patches
                     if trying.is_some() {
                         let end = trial_end(&mut conn, "verify").await?;
                         tried(&mut info, matches!(end, Trial::Worked(_)));
@@ -2132,27 +2810,6 @@ impl Links {
                         "written": written, "code": input.code, "typed": typed, "installer": delivered,
                         "upstream": input.upstream, "mods": mods, "token": token,
                     }))
-                }
-                Action::InstallTripletap if dispatcher >= RS_DISPATCHER => {
-                    // xovi-tripletap-rs never stops the interface, so it needs no steady one
-                    let t = &rstools::TRIPLETAP;
-                    let had = pieces(&mut conn).await?;
-                    let delivered = deliver_rs(&mut conn, t, &info.board, &had).await?;
-                    // the one in place, when it only wants its repair, else the install
-                    let verb = if delivered.is_none() && wants_repair(&had, "tripletaprs") { "repair" } else { "install" };
-                    rs_tool(&mut conn, "rs-tripletap", verb, t).await?;
-                    let now = pieces(&mut conn).await?;
-                    let version = rs_version(&now, "tripletaprs").unwrap_or_else(|| t.version.to_string());
-                    info.installed = now;
-                    info.tripletap = version.clone();
-                    self.save(device, &info)?;
-                    Ok(serde_json::json!({ "tripletap": version, "mods": true }))
-                }
-                Action::RemoveTripletap => {
-                    rs_tool(&mut conn, "rs-tripletap", "uninstall", &rstools::TRIPLETAP).await?;
-                    info.tripletap.clear();
-                    self.save(device, &info)?;
-                    Ok(serde_json::json!({ "removed": true }))
                 }
                 Action::InstallTripletap => {
                     steady(&mut conn).await?;
@@ -2207,11 +2864,12 @@ impl Links {
                                 return Err(did_not_work(&version, runs));
                             }
                         },
+                        None if input.later => true,
                         None => restart(&mut conn, "the menu entry is installed").await?,
                     };
                     info.obsidian = clients::RMOBSIDIAN_REF[..8].to_string();
                     self.save(device, &info)?;
-                    Ok(serde_json::json!({ "obsidian": info.obsidian, "mods": mods }))
+                    Ok(serde_json::json!({ "obsidian": info.obsidian, "mods": mods, "restarted": !(input.later && trying.is_none()) }))
                 }
                 Action::InstallPaprika => {
                     steady(&mut conn).await?;
@@ -2259,28 +2917,19 @@ impl Links {
                                 return Err(did_not_work(&version, runs));
                             }
                         },
-                        None => restart(&mut conn, "rMPaprika is installed").await?,
+                        None if input.later => true,
+                        None => restart(&mut conn, "rmPaprika is installed").await?,
                     };
                     if set_aside && trying.is_some() {
                         appload_aside(&mut conn).await?;
                     }
                     info.paprika = crate::tablet::RMPAPRIKA_VERSION.to_string();
                     self.save(device, &info)?;
-                    Ok(serde_json::json!({ "paprika": info.paprika, "appload": appload, "sidebar": sidebar.is_some(), "mods": mods }))
-                }
-                Action::Reapply if dispatcher >= RS_DISPATCHER => {
-                    steady(&mut conn).await?;
-                    let had = pieces(&mut conn).await?;
-                    let delivered = deliver_rs(&mut conn, &rstools::PROXY, &info.board, &had).await?;
-                    // after a software update the one in place puts its system files back; else it is installed
-                    // again, at this server's address
-                    let command = if delivered.is_none() && wants_repair(&had, "proxyrs") { "repair".to_string() } else { format!("install {}", input.upstream) };
-                    let mods = rs_proxy(&mut conn, &command, false).await?;
-                    Ok(serde_json::json!({ "proxy": true, "mods": mods }))
+                    Ok(serde_json::json!({ "paprika": info.paprika, "appload": appload, "sidebar": sidebar.is_some(), "mods": mods, "restarted": !(input.later && trying.is_none()) }))
                 }
                 Action::Reapply => {
                     steady(&mut conn).await?;
-                    let mods = proxy(&mut conn, &input.upstream).await?;
+                    let mods = if rust_proxy { rs_proxy(&mut conn, &input.upstream, false).await? } else { proxy(&mut conn, &input.upstream).await? };
                     Ok(serde_json::json!({ "proxy": true, "mods": mods }))
                 }
                 Action::UpdatesOff | Action::UpdatesOn => {
@@ -2317,8 +2966,8 @@ impl Links {
                     client_file(&mut conn, "rm-convert/rm-convert", &program).await?;
                     client_file(&mut conn, "rm-convert/rm-convert.sh", converter::HOOK.as_bytes()).await?;
                     client_file(&mut conn, "rm-convert/rm-convert-3.29.qmd", converter::PATCH.as_bytes()).await?;
-                    let mods = restart(&mut conn, "rm-convert is installed").await?;
-                    Ok(serde_json::json!({ "converter": converter::sum().map(|s| s[..8].to_string()), "mods": mods }))
+                    let mods = if input.later { true } else { restart(&mut conn, "rm-convert is installed").await? };
+                    Ok(serde_json::json!({ "converter": converter::sum().map(|s| s[..8].to_string()), "mods": mods, "restarted": !input.later }))
                 }
                 Action::RemoveConverter => {
                     steady(&mut conn).await?;
@@ -2351,6 +3000,101 @@ impl Links {
                         self.save(device, &latest)?;
                     }
                     Ok(serde_json::json!({ "client": client, "restarted": true, "mods": mods, "sum": held.sum, "url": held.url }))
+                }
+                Action::StockStart => {
+                    steady(&mut conn).await?;
+                    let out = conn.run("stock", b"").await?;
+                    match (out.code, out.stdout.trim().strip_prefix("homecloud-link stock ")) {
+                        (Some(0), Some(ui)) => Ok(serde_json::json!({ "running": ui.starts_with("running") })),
+                        (Some(3), _) => Err(LinkError::Failing),
+                        _ => Err(LinkError::Failed(format!("the tablet did not start its interface without the mods: {}", said_err(&out)))),
+                    }
+                }
+                Action::RebuildHashtable | Action::XoviDebug => {
+                    steady(&mut conn).await?;
+                    let (command, limit) = if action == Action::RebuildHashtable { ("hashtab-rebuild", HASHTAB_LIMIT) } else { ("xovi-debug", ACTION) };
+                    let out = conn.run_for(command, b"", limit).await?;
+                    match out.code {
+                        Some(0) => {
+                            let (output, last) = split_last(&out.stdout);
+                            let said = last.strip_prefix(&format!("homecloud-link {command} ")).ok_or_else(|| LinkError::Failed(format!("the tablet did not say how {command} went")))?;
+                            let code = said.split_whitespace().find_map(|w| w.strip_prefix("code=")).and_then(|c| c.parse::<i64>().ok()).unwrap_or(-1);
+                            let mods = said.split_whitespace().nth(1).unwrap_or("");
+                            Ok(serde_json::json!({ "code": code, "output": output, "mods": mods == "yes" }))
+                        }
+                        Some(3) => Err(LinkError::Failing),
+                        Some(6) => Err(LinkError::Refused(said_err(&out))),
+                        _ => Err(LinkError::Failed(format!("the tablet did not run {command}: {}", said_err(&out)))),
+                    }
+                }
+                Action::InstallKeepawake => {
+                    if !keepawake::for_board(&info.board) {
+                        return Err(LinkError::Refused("Keep awake is built for the Paper Pro family only".into()));
+                    }
+                    let program = keepawake::fetch().await.map_err(LinkError::Refused)?;
+                    let sum = proxy::sha256(&program);
+                    let out = conn.run(&format!("keepawake-file {sum}"), &program).await?;
+                    if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
+                        return Err(LinkError::Failed(format!("the tablet did not keep Keep awake's program: {}", said_err(&out))));
+                    }
+                    keepawake_setup(&mut conn, "install").await
+                }
+                Action::RepairKeepawake => keepawake_setup(&mut conn, "repair").await,
+                Action::RemoveKeepawake => keepawake_setup(&mut conn, "uninstall").await,
+                Action::Unpair => {
+                    let out = conn.run("unpair", b"").await?;
+                    match (out.code, out.stdout.trim().lines().last().and_then(|l| l.strip_prefix("homecloud-link unpaired"))) {
+                        (Some(0), Some(said)) => Ok(serde_json::json!({ "restarted": said.trim() != "already" })),
+                        (Some(3), _) => Err(LinkError::Failing),
+                        _ => Err(LinkError::Failed(format!("the tablet did not take its tokens away: {}", said_err(&out)))),
+                    }
+                }
+                Action::SleepScreen | Action::SleepScreenReset => {
+                    let word = if action == Action::SleepScreen {
+                        if input.picture.len() > SLEEP_SCREEN_LARGEST || !input.picture.starts_with(b"\x89PNG\r\n\x1a\n") {
+                            return Err(LinkError::Refused("the sleep screen is a PNG of at most 8 MiB".into()));
+                        }
+                        proxy::sha256(&input.picture)
+                    } else {
+                        "reset".to_string()
+                    };
+                    steady(&mut conn).await?;
+                    let out = conn.run(&format!("sleep-screen {word}"), &input.picture).await?;
+                    match (out.code, out.stdout.trim().lines().last().and_then(|l| l.strip_prefix("homecloud-link sleep-screen "))) {
+                        (Some(0), Some(said)) => Ok(serde_json::json!({ "set": action == Action::SleepScreen, "mods": said.split_whitespace().nth(1) == Some("yes") })),
+                        (Some(3), _) => Err(LinkError::Failing),
+                        _ => Err(LinkError::Failed(format!("the tablet did not change its sleep screen: {}", said_err(&out)))),
+                    }
+                }
+                Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => {
+                    steady(&mut conn).await?;
+                    let command = match action {
+                        Action::VellumReenable => "vellum-reenable",
+                        Action::VellumUninstall => "vellum-uninstall keep",
+                        _ => "vellum-uninstall all",
+                    };
+                    let out = conn.run_for(command, b"", VELLUM_WRITE).await?;
+                    match out.code {
+                        Some(0) => {
+                            let (output, last) = split_last(&out.stdout);
+                            let code = last.split_whitespace().find_map(|w| w.strip_prefix("code=")).and_then(|c| c.parse::<i64>().ok()).unwrap_or(-1);
+                            let status = output.lines().rev().find_map(|l| l.strip_prefix("homecloud-link reenable ")).unwrap_or("").to_string();
+                            let ui = last.split_whitespace().find_map(|w| w.strip_prefix("ui=")).unwrap_or("");
+                            let back = last.split_whitespace().find_map(|w| w.strip_prefix("back=")).unwrap_or("");
+                            // an interface left stopped, or an earlier action that could not be taken back, is not a success
+                            if back == "failed" {
+                                return Err(LinkError::Failed(format!("an earlier Vellum action could not be taken back, so {command} did not run (code {code})")));
+                            }
+                            if ui == "held" || ui == "down" {
+                                return Err(LinkError::Failed(format!("{command} ended with code {code}, and the tablet's interface is not running: start it from this page in a few minutes")));
+                            }
+                            Ok(serde_json::json!({ "code": code, "output": output, "reenable": status, "earlier": back == "earlier" }))
+                        }
+                        Some(3) => Err(LinkError::Failing),
+                        Some(5) => Err(LinkError::Busy),
+                        Some(6) => Err(LinkError::Refused("Vellum is not installed".into())),
+                        _ => Err(LinkError::Failed(format!("the tablet did not run {command}: {}", said_err(&out)))),
+                    }
                 }
                 Action::Restart => {
                     // checked here first, and again by the dispatcher just before it restarts
@@ -2386,15 +3130,39 @@ impl Links {
                 }
             }
         }
+        // set up again after the software changed: once all of it is, the page stops offering it
+        let redid: &[&str] = match action {
+            Action::Pair => &["patches", "proxy"],
+            Action::InstallPatches => &["patches"],
+            Action::Reapply => &["proxy"],
+            _ => &[],
+        };
+        if result.is_ok() && !redid.is_empty() {
+            if let Some(mut now) = self.info(device).filter(|i| !i.software_from.is_empty() || !i.slot_from.is_empty()) {
+                now.redone.extend(redid.iter().map(|p| p.to_string()));
+                if redo_left(&now).is_empty() {
+                    now.software_from.clear();
+                    now.slot_from.clear();
+                    now.redone.clear();
+                }
+                if let Err(e) = self.save(device, &now) {
+                    tracing::warn!("tablet link: device {device}: what was set up again was not kept: {e}");
+                }
+            }
+        }
         // the interface crashed on its way out and was started again: said, not an error
         let crashed = conn.crashed;
         conn.close().await;
-        result.map(|mut v| {
+        let result = result.map(|mut v| {
             if crashed {
                 v["crashedOnExit"] = true.into();
             }
             v
-        })
+        });
+        if let Some(e) = timeline::of_action(action.name(), &result) {
+            self.note(device, e);
+        }
+        result
     }
 
     /// The cloud patches' config.qml onto the tablet with a new token, which works from then on; the one before stops
@@ -2439,7 +3207,7 @@ impl Links {
     /// Takes the key off the tablet, then forgets the link. When the tablet cannot be reached the link is forgotten
     /// all the same, and the answer says the key stays on the tablet.
     pub async fn unlink(&self, device: &str) -> Result<bool, LinkError> {
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, "Unlink").await?;
         let info = self.info(device).ok_or(LinkError::NotLinked)?;
         let mut removed = false;
         if info.linked {
@@ -2454,8 +3222,41 @@ impl Links {
         } else {
             removed = true;
         }
+        self.note(device, timeline::Event::new("unlink", "Unlinked", if removed { "You unlinked it; its key was taken off the tablet." } else { "You unlinked it; the tablet was not reached, so its key may still be on it." }, if removed { "ok" } else { "warn" }));
         self.clear_link(device).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
         Ok(removed)
+    }
+}
+
+impl Links {
+    /// Whether a linked tablet answers now, with its pinned host key, at its address or its Tailscale address, tried
+    /// for at most [`FORGET_TRIES`]. The connection ends after the key exchange: nothing is signed in to and nothing
+    /// is sent. Another host key at its address is another device, not the tablet.
+    async fn answers(info: &LinkInfo) -> bool {
+        match tokio::time::timeout(FORGET_TRIES, Self::reach(info)).await {
+            Ok(Ok(conn)) => {
+                conn.close().await;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Forgets here a tablet that does not answer, without sending it anything. It holds the tablet, so no action
+    /// starts meanwhile, and is refused while the tablet answers ([`LinkError::Answers`]): Unlink and Unpair reach it
+    /// then. `first` runs once the tablet is known not to answer and before the link goes, for the account's part
+    /// (Unpair, when asked). The link's key and its info go; the backups and the timeline stay,
+    /// with the forget in it. The tablet keeps its own side: this server's key, the patches and its device token.
+    pub async fn forget_away<T>(&self, device: &str, first: impl FnOnce() -> Result<T, String>) -> Result<T, LinkError> {
+        let _held = self.hold_after_reads(device, "Forget").await?;
+        let info = self.info(device).ok_or(LinkError::NotLinked)?;
+        if info.linked && Self::answers(&info).await {
+            return Err(LinkError::Answers);
+        }
+        let out = first().map_err(LinkError::Failed)?;
+        self.note(device, timeline::Event::new("forget", "Forgotten here", "You forgot it here while it did not answer: this server's key and its patches stay on the tablet until it is reset or linked again.", "warn"));
+        self.clear_link(device).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
+        Ok(out)
     }
 }
 
@@ -2500,12 +3301,25 @@ pub(crate) async fn pieces(conn: &mut Conn) -> Result<std::collections::BTreeMap
 
 /// What the dispatcher's `system` says, by name; values the tablet could not read are left out.
 /// The hash table's head is read here into `hashtabos`, the software it was built for.
+/// The words of `system` the server keeps, each at most 64 characters (the hash table's head is read and dropped):
+/// what a tablet says beyond them is not kept in its link.
+const SYSTEM_KEYS: &[&str] = &[
+    "os", "active", "next", "pending", "autoupdate", "engine", "engineboot", "mods", "xovi", "xoviversion", "qrr", "qrrversion", "appload", "apploadversion", "hashtab", "vellum", "vellumversion", "vellumos", "hashtabhead", "converter", "webui",
+];
+
+/// The other link keys the tablet names (`link-keys`), by their tags' ids; None when it did not say.
+async fn link_keys(conn: &mut Conn) -> Option<Vec<String>> {
+    let o = conn.run("link-keys", b"").await.ok().filter(|o| o.code == Some(0))?;
+    let rest = o.stdout.trim().strip_prefix("homecloud-link link-keys")?;
+    Some(rest.split_whitespace().filter(|t| valid_device(t)).map(str::to_string).take(16).collect())
+}
+
 pub(crate) fn system_of(said: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let said = said.trim().strip_prefix("homecloud-link system")?;
     let mut sys: std::collections::BTreeMap<String, String> = said
         .split_whitespace()
         .filter_map(|kv| kv.split_once('='))
-        .filter(|(_, v)| !v.is_empty() && *v != "none")
+        .filter(|(k, v)| SYSTEM_KEYS.contains(k) && !v.is_empty() && *v != "none" && (*k == "hashtabhead" || v.len() <= 64))
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     if let Some(os) = sys.remove("hashtabhead").and_then(|h| hashtab_software(&h)) {
@@ -2585,62 +3399,6 @@ pub(crate) fn pairing_sum() -> String {
     patch_sum("pairing-3.29.qmd")
 }
 
-/// A Rust tool's pinned build onto the tablet, unless the tablet has that version or a newer one in place: the
-/// version written, or None when it was not needed. Never a build that would take a newer one back.
-async fn deliver_rs(conn: &mut Conn, tool: &rstools::Tool, board: &str, had: &std::collections::BTreeMap<String, String>) -> Result<Option<&'static str>, LinkError> {
-    let key = if tool.name == rstools::PROXY.name { "proxyrs" } else { "tripletaprs" };
-    if rs_version(had, key).is_some_and(|v| !rstools::older(&v, tool.version)) {
-        return Ok(None);
-    }
-    let (arch, sum) = tool.for_board(board).ok_or_else(|| LinkError::Failed(format!("{} has no build for this tablet ({board}): check the link, then try again", tool.repository)))?;
-    let body = tool.fetch(arch, sum).await.map_err(LinkError::Failed)?;
-    let out = conn.run(&format!("rs-file {} {sum}", tool.name), &body).await?;
-    if out.code != Some(0) || !out.stdout.starts_with("homecloud-link written") {
-        return Err(LinkError::Failed(format!("the tablet did not keep {}: {}", tool.repository, out.stderr.trim().trim_start_matches("homecloud-link: "))));
-    }
-    Ok(Some(tool.version))
-}
-
-/// A Rust tool's version as `pieces` says it (`proxyrs`, `tripletaprs`), without its repair mark; None without one.
-fn rs_version(had: &std::collections::BTreeMap<String, String>, key: &str) -> Option<String> {
-    let v = had.get(key).map(|v| v.trim_end_matches("+repair")).filter(|v| !matches!(*v, "" | "none" | "unknown"))?;
-    Some(v.to_string())
-}
-
-/// Whether the Rust tool in place says it wants its repair (an OS update took its system files).
-fn wants_repair(had: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
-    had.get(key).is_some_and(|v| v.ends_with("+repair"))
-}
-
-/// One command of a Rust tool through the dispatcher (`rs-proxy` or `rs-tripletap`), and its documented last line
-/// read: the dispatcher's whole answer after its first words.
-async fn rs_tool(conn: &mut Conn, action: &str, command: &str, tool: &rstools::Tool) -> Result<String, LinkError> {
-    let out = conn.run(&format!("{action} {command}"), b"").await?;
-    let said = match out.code {
-        Some(0) => out.stdout.trim().strip_prefix(&format!("homecloud-link {action} ")).map(str::to_string),
-        Some(3) => return Err(LinkError::Failing),
-        _ => None,
-    }
-    .ok_or_else(|| LinkError::Failed(format!("{} did not {}: {}", tool.repository, command.split(' ').next().unwrap_or(""), out.stderr.trim().trim_start_matches("homecloud-link: "))))?;
-    if rstools::result_line(tool.name, &said).is_none() {
-        return Err(LinkError::Failed(format!("{} did not say how it went", tool.repository)));
-    }
-    Ok(said)
-}
-
-/// The cloud proxy by rmfakecloud-proxy-rs (`install ADDRESS` or `repair`). It restarts the interface only when the
-/// names it resolves or the authorities it trusts changed; `restart_anyway` starts it again otherwise (Pair, whose
-/// patches load at a start). Whether the mods loaded.
-async fn rs_proxy(conn: &mut Conn, command: &str, restart_anyway: bool) -> Result<bool, LinkError> {
-    let said = rs_tool(conn, "rs-proxy", command, &rstools::PROXY).await?;
-    let (_, restarted) = rstools::result_line(rstools::PROXY.name, &said).unwrap_or(("", "no"));
-    if restarted == "no" && restart_anyway {
-        return restart(conn, "the cloud proxy is set up").await;
-    }
-    let mods = said.split_once(" mods=").map_or("", |(_, m)| m);
-    mods_loaded(mods).map_err(|_| LinkError::Failed("the cloud proxy is set up, but the tablet's mods did not load: restart the interface from this page".into()))
-}
-
 /// The pinned proxy installer onto the tablet, unless it has it already: true when it was written.
 async fn deliver_installer(conn: &mut Conn, board: &str) -> Result<bool, LinkError> {
     let (asset, sum) = proxy::for_board(board).ok_or_else(|| LinkError::Failed(format!("no cloud proxy installer is pinned for this tablet ({board}): check the link, then try again")))?;
@@ -2669,6 +3427,42 @@ async fn proxy(conn: &mut Conn, upstream: &str) -> Result<bool, LinkError> {
         _ => Err(LinkError::Failed(format!("the cloud proxy was not installed: {}", out.stderr.trim().trim_start_matches("homecloud-link: ")))),
     }
 }
+
+/// The cloud proxy by rmfakecloud-proxy-rs where it is installed: kept, and pointed at `upstream` by its own install.
+/// It restarts the interface only when the names it resolves or the authorities it trusts changed; `restart_anyway`
+/// starts it again otherwise (Pair, whose patches load at a start). Whether the mods loaded. A build this server does
+/// not pin is refused untouched.
+async fn rs_proxy(conn: &mut Conn, upstream: &str, restart_anyway: bool) -> Result<bool, LinkError> {
+    let out = conn.run(&format!("rs-proxy install {upstream}"), b"").await?;
+    let said = match out.code {
+        Some(0) => out.stdout.trim().strip_prefix("homecloud-link rs-proxy ").map(str::to_string),
+        Some(3) => return Err(LinkError::Failing),
+        Some(5) => return Err(LinkError::Refused(UNKNOWN_RUST_PROXY.into())),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        let err = said_err(&out);
+        LinkError::Failed(if err.contains("settings before were put back") {
+            "The cloud proxy could not point at this server, so its settings before were put back: try again.".into()
+        } else {
+            format!("{} did not point at this server: {err}", rstools::PROXY.repository)
+        })
+    })?;
+    let Some((_, restarted)) = rstools::result_line(rstools::PROXY.name, said.split(" mods=").next().unwrap_or("")) else {
+        return Err(LinkError::Failed(format!("{} did not say how it went", rstools::PROXY.repository)));
+    };
+    if restarted == "no" && restart_anyway {
+        return restart(conn, "the cloud proxy is set up").await;
+    }
+    let mods = said.split_once(" mods=").map_or("", |(_, m)| m);
+    mods_loaded(mods).map_err(|_| LinkError::Failed("the cloud proxy is set up, but the tablet's mods did not load: restart the interface from this page".into()))
+}
+
+/// The one sentence for a Rust proxy on the tablet that is not a build this server knows.
+pub const UNKNOWN_RUST_PROXY: &str = "the tablet has an rmfakecloud-proxy this server does not know: run `/home/root/rmfakecloud/rmfakecloud-proxy uninstall` on the tablet, then Pair again";
+
+/// The dispatcher that keeps the Rust proxy and points it at this server (`rs-proxy install`).
+pub const RS_PROXY_DISPATCHER: u32 = 65;
 
 /// Whether the tablet's interface still holds a device token; None from a dispatcher older than 5. The token itself
 /// never leaves the tablet.
@@ -2700,6 +3494,44 @@ async fn restart(conn: &mut Conn, done: &str) -> Result<bool, LinkError> {
         },
         Some(3) => Err(LinkError::Failing),
         _ => Err(LinkError::Failed(format!("the tablet did not restart its interface: {}", out.stderr.trim()))),
+    }
+}
+
+/// rmKeepAwake's own install, repair or uninstall, and its status line after it: what the tablet says, never what
+/// was asked. Not installed (3) is refused, as there is nothing to repair or remove.
+async fn keepawake_setup(conn: &mut Conn, verb: &str) -> Result<serde_json::Value, LinkError> {
+    let out = conn.run(&format!("keepawake-setup {verb}"), b"").await?;
+    match out.code {
+        Some(0) if out.stdout.trim_end().ends_with(&format!("homecloud-link keepawake {verb} done")) => {}
+        Some(3) => return Err(LinkError::Refused("Keep awake is not installed".into())),
+        _ => return Err(LinkError::Failed(format!("Keep awake's {verb} did not finish: {}", said_err(&out)))),
+    }
+    let now = keepawake_status(conn, "status").await?;
+    Ok(serde_json::json!({ "keepAwake": now }))
+}
+
+/// rmKeepAwake's `on`, `off` or `status` on the tablet, read from its one status line; a tablet without it says so
+/// in the same line, with exit code 3, which is an answer and not a failure.
+async fn keepawake_status(conn: &mut Conn, verb: &str) -> Result<keepawake::Status, LinkError> {
+    let out = conn.run_for(&format!("keepawake {verb}"), b"", READ_LIMIT).await?;
+    let line = out.stdout.lines().rev().find(|l| l.starts_with("rmkeepawake status "));
+    match (out.code, line.and_then(keepawake::Status::parse)) {
+        (Some(0 | 3), Some(s)) => Ok(s),
+        _ => Err(LinkError::Failed(format!("Keep awake did not say its state: {}", said_err(&out)))),
+    }
+}
+
+/// What the dispatcher said on its standard error, without its own prefix.
+fn said_err(out: &Output) -> String {
+    out.stderr.trim().trim_start_matches("homecloud-link: ").to_string()
+}
+
+/// A tool's output and the dispatcher's own last line after it.
+fn split_last(stdout: &str) -> (String, &str) {
+    let trimmed = stdout.trim_end();
+    match trimmed.rsplit_once('\n') {
+        Some((output, last)) => (output.to_string(), last),
+        None => (String::new(), trimmed),
     }
 }
 
@@ -2767,14 +3599,15 @@ pub fn keep_templates(dir: &Path, tar: &[u8]) -> serde_json::Value {
 /// The fonts in a program's Qt resources, each checked as an upload in the Fonts tab is and kept in `dir` when it is
 /// one typed text uses. Only names and counts are returned; the program is never written or logged.
 pub fn keep_fonts(dir: &Path, program: &[u8]) -> Result<serde_json::Value, String> {
-    let fonts = qrc::files(program, |path| crate::pages::font_file_name(path.rsplit('/').next().unwrap_or("")))?;
-    let (mut saved, mut other) = (Vec::new(), 0usize);
+    // each font name once, before anything is unpacked
     let mut seen = std::collections::HashSet::new();
+    let fonts = qrc::files(program, |path| {
+        let file = path.rsplit('/').next().unwrap_or("");
+        crate::pages::font_file_name(file) && seen.insert(file.to_string())
+    })?;
+    let (mut saved, mut other) = (Vec::new(), 0usize);
     for (path, data) in fonts {
         let file = path.rsplit('/').next().unwrap_or("").to_string();
-        if !seen.insert(file.clone()) {
-            continue;
-        }
         match crate::pages::add_font_in(dir, &file, &data) {
             Ok(faces) => saved.push(serde_json::json!({"file": file, "faces": faces.into_iter().map(crate::pages::face_name).collect::<Vec<_>>()})),
             Err(_) => other += 1,
@@ -2810,17 +3643,6 @@ fn install_commands(device: &str, line: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// Without the password: one command to paste in a root shell on the tablet, which writes what linking writes.
-pub fn paste_command(device: &str, line: &str, proof: &str) -> String {
-    let tag = tag(device);
-    // the proof is hex digits only, so it needs no quoting beyond this
-    let proof: String = proof.chars().filter(char::is_ascii_hexdigit).collect();
-    format!(
-        "umask 077; mkdir -p /home/root/.homecloud /home/root/.ssh && cat > {DISPATCHER_PATH} <<'HOMECLOUD_LINK'\n{}HOMECLOUD_LINK\nchmod 700 {DISPATCHER_PATH} && echo '{proof}' > /home/root/.homecloud/link-proof && touch {KEYS_PATH} && {{ grep -v ' {tag}$' {KEYS_PATH}; [ $? -le 1 ] && echo '{line}'; }} > {KEYS_PATH}.homecloud && chmod 600 {KEYS_PATH}.homecloud && mv {KEYS_PATH}.homecloud {KEYS_PATH}\n",
-        DISPATCHER
-    )
-}
-
 /// The tablet's address over USB, where the root password may be used.
 pub const USB_ADDRESS: &str = "10.11.99.1";
 
@@ -2844,17 +3666,100 @@ pub fn usb_network() -> bool {
     socket.connect((USB_ADDRESS, 22)).is_ok() && socket.local_addr().is_ok_and(|l| usb_local(l.ip()) && !l.ip().is_loopback())
 }
 
+/// The one answer of a Check before the tablet proved itself, whatever went wrong.
+pub const NOT_PROVEN: &str = "the tablet did not prove itself, so nothing was linked: link it again";
+
 /// Why the root password is not sent, and what to do instead.
-pub const PASSWORD_NOT_HERE: &str = "this server is not on the tablet's home network or cabled to it, so the root password is not sent: link over Tailscale, cable the tablet to this server's machine, or run the command";
+pub const PASSWORD_NOT_HERE: &str = "this address is not on your home network: link over Tailscale or USB";
 /// How Tailscale SSH says who it is.
 const TAILSCALE_SSH: &str = "SSH-2.0-Tailscale";
+/// What a Tailscale node is asked before the link writes anything there: its model, and that xochitl and root's home
+/// are there. Read only.
+pub(crate) const NODE_CHECK: &str = "tr -d '\\000' < /proc/device-tree/model 2>/dev/null; echo; test -x /usr/bin/xochitl && test -d /home/root && echo homecloud-xochitl";
+
+/// Why a Tailscale name was not linked when it does not resolve on this server.
+pub fn not_resolved(host: &str) -> String {
+    format!("{host} does not resolve here: type the full name from the Tailscale admin console")
+}
+
+/// Whether a node's answer to [`NODE_CHECK`] is a reMarkable's: a reMarkable model, xochitl and root's home.
+pub fn remarkable_node(said: &str) -> bool {
+    let mut lines = said.lines().map(str::trim);
+    lines.next().is_some_and(|model| model.starts_with("reMarkable")) && lines.any(|l| l == "homecloud-xochitl")
+}
+
+/// Whether `ip`, found for `typed`, is a tailnet node: a Tailscale address, and this server sends to it from a tailnet
+/// address of its own on a machine with a Tailscale interface, or the name is a MagicDNS one (`.ts.net`).
+pub fn tailnet_node(typed: &str, ip: IpAddr, from: Option<IpAddr>, tailnet_interface: bool) -> bool {
+    let magic = magic_name(typed) && typed.parse::<IpAddr>().is_err();
+    tailscale(ip) && (magic || tailnet_interface && from.is_some_and(tailscale))
+}
+
+/// Whether the 100.x address a typed name or address came to is a tailnet node's: this server is on the tailnet
+/// itself, the name typed is a full MagicDNS name, or the tailnet's own resolver (`resolver`, Tailscale's
+/// 100.100.100.100) names the address with one, which a carrier's network does not.
+pub async fn address_taken(typed: &str, ip: IpAddr, resolver: SocketAddr) -> bool {
+    tailnet_node(typed, ip, tailnet::route_from(ip), tailnet::has_tailnet_address())
+        || tailscale(ip) && tailnet::reverse_name(ip, resolver).await.as_deref().is_some_and(magic_name)
+}
+
+/// A full MagicDNS name: it ends in `.ts.net`, which only a tailnet answers.
+pub fn magic_name(name: &str) -> bool {
+    let n = name.trim_end_matches('.').to_ascii_lowercase();
+    n.ends_with(".ts.net") && n.len() > ".ts.net".len()
+}
+
+/// Whether an address is in Tailscale's own IPv6 network (fd7a:115c:a1e0::/48).
+pub fn tailscale_v6(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0])
+}
+
+/// A typed 100.x address the tailnet's resolver does not name.
+pub const TYPE_THE_NAME: &str = "Type the tablet's Tailscale name instead.";
+/// An address, or a name, outside Tailscale's.
+pub const NOT_TAILSCALE: &str = "That is not a Tailscale address: type the tablet's Tailscale name.";
 /// Why Tailscale SSH did not let this server in.
-pub const TAILSCALE_NOT_ALLOWED: &str = "Tailscale SSH did not let this server in as root: allow this server's node in the tailnet's SSH rules, or link over the home network, USB or the command";
+pub const TAILSCALE_NOT_ALLOWED: &str = "Tailscale SSH did not let this server in: allow its node as root in the tailnet's SSH rules";
 /// How long a login over Tailscale SSH may wait, as one waiting for an approval does.
 const TAILSCALE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+/// How long a login Tailscale holds for the owner's approval waits for it, once Tailscale has given its link.
+const TAILSCALE_APPROVAL: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 600 });
 
 /// Tailscale's approval link in what its SSH server said before the login: only an https link to Tailscale's own
 /// login host.
+/// Waits for a login with no credentials, `asked` (whether it was let in), that Tailscale may hold for the owner's
+/// approval: `banner` is what Tailscale has said so far. Its approval link goes to `seen` once, as soon as it comes;
+/// then the login waits up to [`TAILSCALE_APPROVAL`], else up to [`TAILSCALE_WAIT`].
+async fn approved(asked: impl std::future::Future<Output = bool>, banner: &Mutex<String>, seen: &(dyn Fn(String) + Send + Sync)) -> Result<(), LinkError> {
+    tokio::pin!(asked);
+    let began = tokio::time::Instant::now();
+    let mut approval: Option<String> = None;
+    loop {
+        let limit = if approval.is_some() { TAILSCALE_APPROVAL } else { TAILSCALE_WAIT };
+        if began.elapsed() >= limit {
+            break;
+        }
+        tokio::select! {
+            let_in = &mut asked => {
+                if let_in {
+                    return Ok(());
+                }
+                break;
+            }
+            () = tokio::time::sleep(Duration::from_millis(200)) => {
+                if approval.is_none() {
+                    approval = tailscale_approval(&banner.lock().unwrap_or_else(|p| p.into_inner()));
+                    if let Some(url) = &approval {
+                        seen(url.clone());
+                    }
+                }
+            }
+        }
+    }
+    let approval = approval.or_else(|| tailscale_approval(&banner.lock().unwrap_or_else(|p| p.into_inner())));
+    Err(approval.map_or(LinkError::Refused(TAILSCALE_NOT_ALLOWED.into()), LinkError::TailscaleApproval))
+}
+
 pub fn tailscale_approval(banner: &str) -> Option<String> {
     banner
         .split_whitespace()
@@ -2864,29 +3769,48 @@ pub fn tailscale_approval(banner: &str) -> Option<String> {
 
 /// Whether the root password may go to `peer` on the home network from `local`, this server's own end of the
 /// connection: `home::home_address` on the address the connection reached, with what this server sees of its own
-/// networks (its route table; in a container, which cannot see the home network, the address as private only).
+/// networks (`RM_HOME_NETWORKS`, else its route table; in a container without the setting, which cannot see the home
+/// network, the address as private only, and the page says so).
 pub fn home_network(local: SocketAddr, peer: SocketAddr) -> bool {
     // the tests' stand-in tablets listen on the loopback address
     if cfg!(test) && local.ip().is_loopback() && peer.ip().is_loopback() {
         return true;
     }
-    home::home_address(peer.ip(), &home::net_view(), home::own_address).is_ok()
+    home::home_check(peer.ip()).is_ok()
 }
 
-/// A few tries a minute: per account and per tablet address, so the link's forms cannot scan a network or guess a
-/// password. Each try counts, whatever came of it.
-pub fn tries_left(account: &str, target: &str) -> Result<(), LinkError> {
-    const PER_MINUTE: usize = 5;
-    static TRIES: Mutex<Vec<(std::time::Instant, String, String)>> = Mutex::new(Vec::new());
+/// The tries of the last minute: when, by which account ("" for one counted by address alone), at which tablet.
+static TRIES: Mutex<Vec<(std::time::Instant, String, String)>> = Mutex::new(Vec::new());
+const TRIES_PER_MINUTE: usize = 5;
+
+/// Counts a try, or refuses it when the account or the target had their tries this minute.
+fn tried(account: &str, target: String) -> Result<(), LinkError> {
     let now = std::time::Instant::now();
     let mut tries = TRIES.lock().unwrap();
     tries.retain(|(at, _, _)| now.duration_since(*at) < Duration::from_secs(60));
-    let target = parse_address(target).map(|(h, _)| h.to_ascii_lowercase()).unwrap_or_else(|_| target.trim().to_ascii_lowercase());
-    if tries.iter().filter(|(_, a, _)| a == account).count() >= PER_MINUTE || tries.iter().filter(|(_, _, t)| *t == target).count() >= PER_MINUTE {
+    let by_account = !account.is_empty() && tries.iter().filter(|(_, a, _)| a == account).count() >= TRIES_PER_MINUTE;
+    if by_account || tries.iter().filter(|(_, _, t)| *t == target).count() >= TRIES_PER_MINUTE {
         return Err(LinkError::Refused("too many tries in a minute: wait a minute, then try again".into()));
     }
     tries.push((now, account.to_string(), target));
     Ok(())
+}
+
+/// A few tries a minute: per account and per tablet as typed, so the link's forms cannot scan a network or guess a
+/// password. Each try counts, whatever came of it.
+pub fn tries_left(account: &str, target: &str) -> Result<(), LinkError> {
+    let target = parse_address(target).map(|(h, _)| h.to_ascii_lowercase()).unwrap_or_else(|_| target.trim().to_ascii_lowercase());
+    tried(account, target)
+}
+
+/// The same per address a name was looked up to, so other spellings of one tablet (its name, its address, the
+/// address in another form) share their tries.
+pub fn address_tries_left(ip: IpAddr) -> Result<(), LinkError> {
+    // the tests' stand-in tablets all listen on the loopback address
+    if cfg!(test) && ip.is_loopback() {
+        return Ok(());
+    }
+    tried("", format!("address {}", ip.to_canonical()))
 }
 
 /// Whether an address is the tablet's over USB (with or without the SSH port).
@@ -2894,6 +3818,12 @@ pub fn over_usb(address: &str) -> bool {
     let a = address.trim();
     // the tests' stand-in tablets listen on the loopback address
     a == USB_ADDRESS || a == format!("{USB_ADDRESS}:22") || (cfg!(test) && a.starts_with("127.0.0.1:"))
+}
+
+/// Whether the page sent the host key the password would go to: the fingerprint it read is this record's candidate
+/// key's.
+pub fn key_confirmed(info: &LinkInfo, read: &str) -> bool {
+    !info.host_key.is_empty() && !read.is_empty() && fingerprint(&info.host_key) == read
 }
 
 /// The host key as people compare it: `SHA256:...`.

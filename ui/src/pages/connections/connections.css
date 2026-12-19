@@ -1,0 +1,26 @@
+/* Connections: what the ui kit does not have (docs/design/screens-more.js). Tokens only. */
+
+.cn-h2 { font-size: var(--fs-lg); margin: var(--s-8) 0 var(--s-3); }
+
+.cn-foot { margin-top: var(--s-3); font-size: var(--fs-sm); color: var(--c-faint); }
+.cn-reason { color: var(--c-bad); }
+
+.cn-sub { margin: 0 0 var(--s-3); padding-left: var(--s-5); }
+.cn-sub li { margin: var(--s-1) 0; }
+
+.cn-check { display: flex; align-items: center; gap: var(--s-2); min-height: 44px; cursor: pointer; }
+
+/* a line to copy: the text, then its button */
+.cn-copy { display: flex; gap: var(--s-2); align-items: flex-start; margin-bottom: var(--s-3); }
+.cn-copy code, .cn-copy pre { flex: 1; min-width: 0; margin: 0; padding: var(--s-2) var(--s-3); background: var(--c-raised); border: 1px solid var(--c-line); border-radius: var(--r-sm);
+  font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.cn-guide > .k-notice { margin-top: var(--s-2); }
+
+/* a connection's own page: its form in one box, then Remove */
+.cn-form { background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-md); padding: var(--s-5) var(--s-4) var(--s-4); margin: var(--s-3) 0; }
+.cn-buttons { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: flex-start; }
+.cn-buttons > .k-progress, .cn-buttons > .k-result { flex: 1 1 100%; }
+
+.cn-h3 { font-size: var(--fs-md); margin: var(--s-6) 0 var(--s-2); }
+.cn-dialog-list { max-height: 320px; overflow: auto; margin-top: var(--s-3); }

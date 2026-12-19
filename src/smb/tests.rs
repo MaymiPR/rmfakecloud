@@ -294,7 +294,7 @@ fn the_password_never_reaches_the_browser_or_the_log() {
     assert!(!format!("{:?}", Source::from_config(&cfg).unwrap()).contains(PASSWORD));
     // the other kinds answer as the Go server does
     let webdav = IntegrationConfig { provider: crate::integrations::WEBDAV.into(), password: "p".into(), ..Default::default() };
-    assert_eq!(webdav.to_ui_json()["Password"], "p");
+    assert_eq!((webdav.to_ui_json()["Password"].as_str(), webdav.to_ui_json()["PasswordSet"].as_bool()), (Some(""), Some(true)));
 }
 
 #[test]

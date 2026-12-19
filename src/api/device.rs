@@ -1,7 +1,7 @@
 //! The api the tablet and the desktop/mobile apps talk to: pairing, sync 1.0 and 1.5, storage,
 //! notifications, integrations, screenshare, email and handwriting recognition.
 
-use super::{bad_req, big, body_to_file, bytes_response, err500, file_response, parse_json, status, Device, S};
+use super::{bad_req, big, bytes_response, err500, file_response, parse_json, status, Device, S};
 use crate::auth::{self, Audience, Auth0Profile, DeviceClaims, StorageClaims, UserClaims};
 use crate::config::DEFAULT_HOST;
 use crate::hub::{DocumentNotification, DOC_ADDED, DOC_DELETED};
@@ -12,7 +12,7 @@ use crate::storage::{RawMetadata, EPUB_EXT, PDF_EXT};
 use crate::util::{b64, crc32c_b64, crc_to_b64, rfc3339nano, sanitize};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -29,6 +29,14 @@ const GCP_HASH_HEADER: &str = "x-goog-hash";
 const GENERATION_HEADER: &str = "x-goog-generation";
 const GENERATION_MATCH_HEADER: &str = "x-goog-if-generation-match";
 const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
+
+/// The bodies below are held in memory, so each has a cap of its own rather than the uploads' one.
+/// An email from the tablet, with its attachments: mail servers take far less.
+const MAIL_BODY: usize = 128 << 20;
+/// A file the tablet exports to a storage integration.
+const INTEGRATION_BODY: usize = 512 << 20;
+/// A page the tablet shares to a messaging integration (one image).
+const MESSAGE_BODY: usize = 32 << 20;
 
 pub fn routes() -> Router<S> {
     Router::new()
@@ -47,7 +55,7 @@ pub fn routes() -> Router<S> {
         // the tablet's own handwriting search (ddvk/rmfakecloud issue 518)
         .route("/search/v1/settings", get(search_settings))
         .route("/search/v1/delta", get(search_delta))
-        .route("/search/v1/error", post(search_error))
+        .route("/search/v1/error", post(search_error).layer(axum::extract::DefaultBodyLimit::max(SEARCH_ERROR_BODY)))
         .route("/search/v1/{entry}/{page}", get(search_page))
         // telemetry is accepted and dropped; at debug level its events are logged, to see what the tablet does
         .route("/analytics/v2/events", post(analytics))
@@ -72,8 +80,8 @@ pub fn routes() -> Router<S> {
         .route("/document-storage/json/2/upload/update-status", put(update_status))
         .route("/document-storage/json/2/delete", put(delete_document))
         .route("/document-storage/json/2/docs", get(list_documents))
-        .route("/api/v2/document", big(post(send_email)))
-        .route("/share/v1/email", big(post(send_email)))
+        .route("/api/v2/document", post(send_email).layer(DefaultBodyLimit::max(MAIL_BODY)))
+        .route("/share/v1/email", post(send_email).layer(DefaultBodyLimit::max(MAIL_BODY)))
         .route("/api/v1/page", post(handle_hwr))
         .route("/convert/v1/handwriting", post(handle_hwr))
         .route("/doc/v1/files", big(post(upload_doc).options(upload_preflight)))
@@ -81,12 +89,12 @@ pub fn routes() -> Router<S> {
         .route("/integrations/v1/", get(integrations_list))
         .route("/integrations/v1/{integration}/folders/{folder}", get(integration_folder))
         .route("/integrations/v1/{integration}/files/{file}/metadata", get(integration_metadata))
-        .route("/integrations/v1/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
+        .route("/integrations/v1/{integration}/files/{file}", get(integration_file).post(integration_upload).layer(DefaultBodyLimit::max(INTEGRATION_BODY)))
         .route("/integrations/v2/instances", get(integrations_list))
         .route("/integrations/v2/storage/{integration}/folders/{folder}", get(integration_folder))
         .route("/integrations/v2/storage/{integration}/files/{file}/metadata", get(integration_metadata))
-        .route("/integrations/v2/storage/{integration}/files/{file}", big(get(integration_file).post(integration_upload)))
-        .route("/integrations/v2/messaging/{integration}/message", big(post(integration_message)))
+        .route("/integrations/v2/storage/{integration}/files/{file}", get(integration_file).post(integration_upload).layer(DefaultBodyLimit::max(INTEGRATION_BODY)))
+        .route("/integrations/v2/messaging/{integration}/message", post(integration_message).layer(DefaultBodyLimit::max(MESSAGE_BODY)))
         .route("/integrations/v2/calendars/{integration}/events", get(integration_calendar))
         .route("/api/v1/signed-urls/downloads", post(blob_url_download))
         .route("/api/v1/signed-urls/uploads", post(blob_url_upload))
@@ -135,6 +143,11 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
         Ok(r) => r,
         Err(r) => return r,
     };
+    // a device token with no device could never be unpaired
+    if req.device_id.is_empty() || req.device_id.len() > 128 {
+        tracing::warn!("pairing: no device id, or one too long");
+        return status(StatusCode::BAD_REQUEST);
+    }
     let Some(uid) = app.codes.consume_code(&req.code.to_lowercase()) else {
         tracing::warn!("pairing: code not found");
         return status(StatusCode::BAD_REQUEST);
@@ -145,7 +158,7 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
     if let Some(other) = device_of_another(&app, &uid, &req.device_id) {
         tracing::warn!("pairing: the device id {} is a device of the account {other}: its tablet link is left as it is", req.device_id);
     } else {
-        app.links.paired(&req.code.to_lowercase(), &req.device_id);
+        app.links.paired(&req.code.to_lowercase(), &req.device_id, &uid);
     }
     let iat = app.st.get_user(&uid).map(|u| u.device_token_iat(&req.device_id)).unwrap_or_else(|_| Utc::now().timestamp());
     if let Err(e) = app.db.device_paired(&uid, &req.device_id, &req.device_desc) {
@@ -161,8 +174,16 @@ async fn new_device(State(app): State<S>, body: Bytes) -> Response {
 
 /// The account other than `uid` that the device `device` belongs to: the account its tablet link's cloud token is for,
 /// or one that has paired it.
+/// A sync of `uid`'s root noted in the timeline of the tablet's link, off the request's thread, and only when the link
+/// is that account's: another account's device of the same id notes nothing.
+fn note_root_sync(app: &S, uid: &str, device: &str, before: String, hash: String) -> Option<tokio::task::JoinHandle<()>> {
+    app.links.link_of(device, uid)?;
+    let (app, device, uid) = (app.clone(), device.to_string(), uid.to_string());
+    Some(tokio::task::spawn_blocking(move || app.links.note_sync(&device, || crate::link::timeline::changed(&app.st, &uid, &before, &hash))))
+}
+
 fn device_of_another(app: &S, uid: &str, device: &str) -> Option<String> {
-    if let Some(owner) = app.links.info(device).map(|i| i.cloud_uid).filter(|o| !o.is_empty() && o != uid) {
+    if let Some(owner) = app.links.info(device).and_then(|i| crate::link::account_of(&i).map(str::to_string)).filter(|o| o != uid) {
         return Some(owner);
     }
     app.st.get_users().ok()?.into_iter().map(|u| u.id).filter(|o| o != uid).find(|o| app.db.devices(o).is_ok_and(|ds| ds.iter().any(|d| d["id"] == device)))
@@ -185,14 +206,20 @@ fn device_claims(app: &S, headers: &HeaderMap) -> Option<DeviceClaims> {
 async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
     let Some(c) = device_claims(&app, &headers) else { return StatusCode::UNAUTHORIZED };
     let uid = c.user_id.trim_start_matches("auth0|");
-    let Ok(mut user) = app.st.get_user(uid) else { return StatusCode::INTERNAL_SERVER_ERROR };
-    if user.is_device_token_revoked(&c.device_id, c.iat) {
-        return StatusCode::UNAUTHORIZED;
-    }
-    user.revoke_device(&c.device_id);
-    if let Err(e) = app.st.update_user(&user) {
-        tracing::error!("device delete: cannot save user {uid}: {e}");
-        return StatusCode::INTERNAL_SERVER_ERROR;
+    let revoked = app.st.modify_user(uid, |user| {
+        if user.is_device_token_revoked(&c.device_id, c.iat) {
+            return Ok(false);
+        }
+        user.revoke_device(&c.device_id);
+        Ok(true)
+    });
+    match revoked {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::UNAUTHORIZED,
+        Err(e) => {
+            tracing::error!("device delete: cannot save user {uid}: {e}");
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
     }
     // the tablet's Home cloud token goes only with a device of this account
     if app.db.remove_device(uid, &c.device_id).unwrap_or(false) || app.links.info(&c.device_id).is_some_and(|i| i.cloud_uid == uid) {
@@ -205,7 +232,7 @@ async fn delete_device(State(app): State<S>, headers: HeaderMap) -> StatusCode {
 
 /// The device token is exchanged for a 3 hour user token carrying the profile and the scopes.
 async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
-    let Some(device) = device_claims(&app, &headers) else { return status(StatusCode::UNAUTHORIZED) };
+    let Some(device) = device_claims(&app, &headers).filter(|d| !d.device_id.is_empty()) else { return status(StatusCode::UNAUTHORIZED) };
     let uid = device.user_id.trim_start_matches("auth0|");
     let user = match app.st.get_user(uid) {
         Ok(u) => u,
@@ -238,6 +265,8 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
     jti.extend(rand::random::<[u8; 3]>());
     jti.extend(b"/E");
     let now = Utc::now();
+    // after the latest unpair, so a token of a tablet paired again in the same second is not taken for an old one
+    let iat = user.device_token_iat(&device.device_id);
     let claims = UserClaims {
         profile: Auth0Profile {
             user_id: device.user_id.clone(),
@@ -259,7 +288,7 @@ async fn new_user_token(State(app): State<S>, headers: HeaderMap) -> Response {
         tectonic: "eu".into(),
         exp: (now + chrono::Duration::hours(3)).timestamp(),
         jti: b64(&jti),
-        iat: now.timestamp(),
+        iat,
         iss: "rM WebApp".into(),
         nbf: now.timestamp(),
         sub: device.user_id,
@@ -469,11 +498,11 @@ fn storage_claims(app: &S, token: &str) -> Option<StorageClaims> {
 async fn storage_upload(State(app): State<S>, Path(token): Path<String>, body: Body) -> Response {
     let Some(c) = storage_claims(&app, &token) else { return status(StatusCode::BAD_REQUEST) };
     let tmp = match app.st.temp_path(&c.user_id) {
-        Ok(p) => p,
+        Ok(p) => super::TempFile::new(p),
         Err(e) => return err500(e),
     };
-    if let Err(e) = body_to_file(body, &tmp).await {
-        return err500(e);
+    if let Err(r) = receive(&app, body.into_data_stream(), &tmp).await {
+        return r;
     }
     match app.st.store_document_file(&c.user_id, &c.document_id, &tmp) {
         Ok(()) => Json(json!({})).into_response(),
@@ -491,6 +520,18 @@ async fn storage_download(State(app): State<S>, Path(token): Path<String>) -> Re
         Ok(_) => err500("document not found"),
         Err(e) => err500(e),
     }
+}
+
+/// Streams an upload into `path` within the size cap and the disk floor (507 below the floor, 413 over the cap);
+/// returns its size and crc32c. The partial file is removed when it is refused.
+async fn receive<St, E>(app: &S, stream: St, path: &std::path::Path) -> Result<(u64, u32), Response>
+where
+    St: futures::Stream<Item = Result<Bytes, E>>,
+    E: std::fmt::Display,
+{
+    let refused = |e: crate::storage::NoRoom| (super::no_room_status(&e), e.to_string()).into_response();
+    let mut upload = app.st.upload().map_err(refused)?;
+    super::receive_counted(&mut upload, stream, path, refused).await
 }
 
 // ---- sync 1.5
@@ -518,7 +559,7 @@ fn blob_url_response(app: &S, d: &Device, body: &[u8], write: bool) -> Response 
     };
     let mut resp = json!({"expires": rfc3339nano(exp), "method": if write { "PUT" } else { "GET" }, "relative_path": req.relative_path, "url": url});
     if write {
-        resp["maxuploadsize_bytes"] = json!(super::MAX_REQUEST_SIZE);
+        resp["maxuploadsize_bytes"] = json!(crate::storage::max_upload().min(super::MAX_REQUEST_SIZE as u64));
     }
     Json(resp).into_response()
 }
@@ -575,6 +616,7 @@ fn check_device_root(app: &S, uid: &str, hash: &str) -> Result<(), Response> {
 
 async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<SyncRootRequest>(&body) else { return status(StatusCode::BAD_REQUEST) };
+    let before = app.st.read_root(&d.uid).map(|r| r.0).unwrap_or_default();
     let stored = {
         let _w = app.hub.writing(&d.uid);
         if let Err(r) = check_device_root(&app, &d.uid, &req.hash) {
@@ -585,6 +627,7 @@ async fn sync_update_root_v3(State(app): State<S>, d: Device, body: Bytes) -> Re
     match stored {
         Ok(generation) => {
             app.events.publish(&d.uid, crate::events::SYNC, json!({ "device": d.device_id }));
+            note_root_sync(&app, &d.uid, &d.device_id, before, req.hash.clone());
             if req.broadcast {
                 app.hub.notify_sync(&d.uid, &d.device_id);
             }
@@ -693,8 +736,10 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
     let _w = app.hub.writing(uid);
     if blob_id == ROOT_BLOB {
         let bytes = axum::body::to_bytes(body, 4096).await.map_err(|_| status(StatusCode::BAD_REQUEST))?;
-        check_device_root(app, uid, String::from_utf8_lossy(&bytes).trim())?;
-        return app.st.store_root(uid, String::from_utf8_lossy(&bytes).trim().as_bytes(), generation).map_err(|e| {
+        let text = String::from_utf8_lossy(&bytes);
+        let root = text.trim();
+        check_device_root(app, uid, root)?;
+        return app.st.store_root(uid, root.as_bytes(), generation).map_err(|e| {
             if is_blob_err(&e, |b| matches!(b, BlobError::WrongGeneration(_))) {
                 status(StatusCode::PRECONDITION_FAILED)
             } else {
@@ -702,8 +747,8 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
             }
         });
     }
-    let tmp = app.st.temp_path(uid).map_err(err500)?;
-    let (_, crc) = super::body_to_file_crc(body, &tmp).await.map_err(err500)?;
+    let tmp = super::TempFile::new(app.st.temp_path(uid).map_err(err500)?);
+    let (_, crc) = receive(app, body.into_data_stream(), &tmp).await?;
     // the tablet says the crc of what it sends; a blob that arrived different is refused, as the cloud's storage does
     if let Some(expected) = sent_crc(headers) {
         if expected != crc {
@@ -726,6 +771,16 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
             let _ = std::fs::remove_file(&tmp);
             return Err(err500(e));
         }
+    }
+    // another document's index under the same name (a schema 3 index is named by its files' hashes only) is refused,
+    // not answered as stored: the tablet's document would read the other one's files
+    if let Err(e) = app.st.check_name_free(uid, blob_id, crate::storage::blob::NewBlob::File(&tmp)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(if is_blob_err(&e, |b| matches!(b, BlobError::Taken)) {
+            (StatusCode::CONFLICT, "another blob is stored under this name").into_response()
+        } else {
+            err500(e)
+        });
     }
     if app.st.blob_verifies(uid, blob_id) {
         let _ = std::fs::remove_file(&tmp);
@@ -892,38 +947,27 @@ struct MetaPayload {
 
 async fn upload_doc(State(app): State<S>, d: Device, mut form: Multipart) -> Response {
     let mut meta: Option<MetaPayload> = None;
-    let mut file: Option<(std::path::PathBuf, &'static str)> = None;
-    let cleanup = |f: &Option<(std::path::PathBuf, &'static str)>| {
-        if let Some((p, _)) = f {
-            let _ = std::fs::remove_file(p);
-        }
-    };
+    let mut file: Option<(super::TempFile, &'static str)> = None;
     loop {
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(_) => {
-                cleanup(&file);
-                return bad_req("not multiform");
-            }
+            Err(_) => return bad_req("not multiform"),
         };
         match field.name().unwrap_or("") {
             "meta" => meta = field.text().await.ok().and_then(|t| serde_json::from_str(&t).ok()),
             "file" if file.is_none() => {
                 let Some(ext) = ext_from_content_type(field.content_type().unwrap_or("")) else { return bad_req("unsupported content type") };
-                let Ok(tmp) = app.st.temp_path(&d.uid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
-                if super::stream_to_file(field, &tmp).await.is_err() {
-                    return bad_req("cant open attachment");
+                let Ok(tmp) = app.st.temp_path(&d.uid).map(super::TempFile::new) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
+                if let Err(r) = receive(&app, field, &tmp).await {
+                    return r;
                 }
                 file = Some((tmp, ext));
             }
             _ => {}
         }
     }
-    let (Some(meta), Some((tmp, ext))) = (meta, &file) else {
-        cleanup(&file);
-        return status(StatusCode::BAD_REQUEST);
-    };
+    let (Some(meta), Some((tmp, ext))) = (meta, &file) else { return status(StatusCode::BAD_REQUEST) };
     finish_upload(&app, &d, &format!("{}{ext}", meta.file_name), tmp)
 }
 
@@ -935,9 +979,9 @@ async fn upload_doc_v2(State(app): State<S>, d: Device, headers: HeaderMap, body
     let Some(meta) = meta else { return status(StatusCode::BAD_REQUEST) };
     let Some(ct) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else { return status(StatusCode::BAD_REQUEST) };
     let Some(ext) = ext_from_content_type(ct) else { return bad_req("unsupported content type") };
-    let Ok(tmp) = app.st.temp_path(&d.uid) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
-    if let Err(e) = body_to_file(body, &tmp).await {
-        return err500(e);
+    let Ok(tmp) = app.st.temp_path(&d.uid).map(super::TempFile::new) else { return status(StatusCode::INTERNAL_SERVER_ERROR) };
+    if let Err(r) = receive(&app, body.into_data_stream(), &tmp).await {
+        return r;
     }
     finish_upload(&app, &d, &format!("{}{ext}", meta.file_name), &tmp)
 }
@@ -993,9 +1037,12 @@ async fn search_page(State(app): State<S>, d: Device, Path((entry, page)): Path<
     }
 }
 
+/// The largest report of a page the tablet could not take; a real one is a short JSON object.
+const SEARCH_ERROR_BODY: usize = 64 << 10;
+
 /// The tablet reports a page it could not take: logged, to fix the server.
-async fn search_error(body: Bytes) -> StatusCode {
-    tracing::warn!("the reMarkable could not take a page of the search index: {}", analytics_summary(&body));
+async fn search_error(d: Device, body: Bytes) -> StatusCode {
+    tracing::warn!("a reMarkable of {} could not take a page of the search index: {}", d.uid, analytics_summary(&body));
     StatusCode::OK
 }
 
@@ -1008,10 +1055,11 @@ async fn analytics(body: Bytes) -> Response {
     (StatusCode::CREATED, Json(json!({"message": "Success"}))).into_response()
 }
 
-/// The events of an analytics upload on one line, cut at 4000 characters.
+/// The events of an analytics upload on one line, cut at 4000 characters, with no control or direction character
+/// (a `?` stands in for each), so what a client sends can not change how the log reads.
 fn analytics_summary(body: &[u8]) -> String {
     let text = match serde_json::from_slice::<Value>(body) {
-        Ok(v) => v.to_string(),
+        Ok(v) => v.to_string().chars().map(|c| if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}') { '?' } else { c }).collect::<String>(),
         Err(_) => format!("{} bytes that are not json", body.len()),
     };
     match text.char_indices().nth(4000) {
@@ -1025,7 +1073,7 @@ fn analytics_summary(body: &[u8]) -> String {
 const NO_EMAIL: &str = "email is not set up on this server";
 
 /// The name an attachment sent to the vault gets: its own file name, else the email's subject, else a dated name;
-/// with the extension its content type or its first bytes say when the name has none. rMObsidian's "Send to vault"
+/// with the extension its content type or its first bytes say when the name has none. rmObsidian's "Send to vault"
 /// sends an empty file name and no subject.
 fn inbox_name(filename: &str, subject: &str, content_type: &str, data: &[u8]) -> String {
     let own = filename.trim();
@@ -1075,7 +1123,7 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
-            Err(_) => return status(StatusCode::BAD_REQUEST),
+            Err(e) => return status(e.status()),
         };
         let name = field.name().unwrap_or("").to_string();
         if name == "attachment" {
@@ -1084,6 +1132,7 @@ async fn send_email(State(app): State<S>, d: Device, mut form: Multipart) -> Res
             seen.push(format!("attachment ({})", if content_type.is_empty() { "no type" } else { content_type.as_str() }));
             match field.bytes().await {
                 Ok(data) => attachments.push(crate::email::Attachment { filename, content_type, data: data.to_vec() }),
+                Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return status(e.status()),
                 Err(_) => return bad_req("cant open attachment"),
             }
         } else {
@@ -1322,6 +1371,7 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
         let field = match form.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => break,
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return status(e.status()),
             Err(_) => return bad_req("not multiform"),
         };
         let name = field.name().unwrap_or("").to_string();
@@ -1330,7 +1380,11 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
             None => name.clone(),
         });
         match name.as_str() {
-            "attachment" if attachment.is_none() => attachment = field.bytes().await.ok(),
+            "attachment" if attachment.is_none() => match field.bytes().await {
+                Ok(b) => attachment = Some(b),
+                Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return status(e.status()),
+                Err(_) => {}
+            },
             "data" if data.is_none() => data = field.text().await.ok(),
             _ => {}
         }
@@ -1340,7 +1394,7 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
     tracing::info!("the reMarkable shared a page to the {} integration with the fields: {}; data keys: {}", cfg.provider, seen.join(", "), if keys.is_empty() { "none".to_string() } else { keys.join(", ") });
     let Some(attachment) = attachment else { return bad_req("no attachment") };
     // the screenshot is forwarded as png, whatever (decodable) image the tablet sent
-    let png = match decode_page(&attachment) {
+    let png = match crate::pages::decode_image(&attachment) {
         Ok(img) => {
             let mut out = std::io::Cursor::new(Vec::new());
             if img.write_to(&mut out, image::ImageFormat::Png).is_err() {
@@ -1360,21 +1414,6 @@ async fn integration_message(State(app): State<S>, d: Device, Path(integration):
             bad_req("unable to send the message")
         }
     }
-}
-
-/// The largest side of a page image the tablet shares; its screens are under 2200 pixels.
-const PAGE_SIDE: u32 = 8192;
-
-/// A page image the tablet shared, decoded within limits: a file that says it is larger, or needs more memory, is
-/// refused before anything is allocated for it.
-fn decode_page(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(PAGE_SIDE);
-    limits.max_image_height = Some(PAGE_SIDE);
-    limits.max_alloc = Some(PAGE_SIDE as u64 * PAGE_SIDE as u64 * 4);
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
-    reader.limits(limits);
-    reader.decode()
 }
 
 async fn integration_calendar(State(app): State<S>, d: Device, Path(integration): Path<String>) -> Response {
@@ -1500,6 +1539,64 @@ mod tests {
         assert!(missing_blobs(&st, "u", &none.files).is_empty());
     }
 
+    /// A sync is noted on a tablet's timeline only for the account its link belongs to: another account syncing under
+    /// the same device id, which a tablet says of itself at pairing, notes nothing there.
+    #[tokio::test]
+    async fn only_the_link_s_own_account_notes_a_sync_on_its_timeline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = crate::api::App::new(std::sync::Arc::new(cfg)).unwrap();
+        std::fs::create_dir_all(dir.path().join("tablets/tablet1")).unwrap();
+        app.links.save("tablet1", &crate::link::LinkInfo { linked: true, account: "alice".into(), ..Default::default() }).unwrap();
+        assert!(note_root_sync(&app, "bob", "tablet1", String::new(), String::new()).is_none(), "another account's sync is not noted");
+        assert!(app.links.timeline("tablet1").is_empty());
+        note_root_sync(&app, "alice", "tablet1", String::new(), String::new()).expect("the link's own account").await.unwrap();
+        assert_eq!(app.links.timeline("tablet1").iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["sync"]);
+        assert!(app.links.link_of("tablet1", "bob").is_none() && app.links.link_of("tablet1", "").is_none());
+    }
+
+    /// The bodies a route holds in memory stop at that route's cap, not at the uploads' one.
+    #[tokio::test]
+    async fn bodies_held_in_memory_have_their_own_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        let claims = crate::auth::UserClaims {
+            profile: crate::auth::Auth0Profile { user_id: "auth0|u".into(), ..Default::default() },
+            device_id: "d".into(),
+            version: crate::auth::TOKEN_VERSION,
+            scopes: "sync:tortoise".into(),
+            ..Default::default()
+        };
+        let token = crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap();
+        // an account with a messaging integration, so the page is read rather than refused for a missing one
+        let mut user = crate::user::User::new("u", "CHANGE_ME").unwrap();
+        user.integrations.push(crate::user::IntegrationConfig { id: "i".into(), provider: crate::integrations::WEBHOOK.into(), endpoint: "http://192.0.2.1/hook".into(), ..Default::default() });
+        app.st.update_user(&user).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        // one attachment field, `len` bytes in all
+        let post = |path: &str, len: usize| {
+            let (head, tail) = (b"--x\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"a.pdf\"\r\n\r\n".to_vec(), b"\r\n--x--\r\n".to_vec());
+            let mut body = head.clone();
+            body.resize(len - tail.len(), b'x');
+            body.extend_from_slice(&tail);
+            http.post(format!("{base}{path}")).bearer_auth(&token).header("content-type", "multipart/form-data; boundary=x").body(body).send()
+        };
+        // a body over the cap is refused by its stated length, often before it is all sent
+        let refused = |r: reqwest::Result<reqwest::Response>| r.map_or(true, |r| r.status() == 413);
+        let over = MESSAGE_BODY + 1;
+        assert!(refused(post("/integrations/v2/messaging/i/message", over).await));
+        assert!(!refused(post("/integrations/v2/storage/i/files/f", over).await));
+        assert!(refused(post("/share/v1/email", MAIL_BODY + 1).await));
+        assert!(!refused(post("/share/v1/email", over).await));
+    }
+
     /// A pairing that names a device of another account pairs, but leaves that device's tablet link as it is.
     #[tokio::test]
     async fn a_pairing_leaves_another_account_s_link_alone() {
@@ -1543,7 +1640,7 @@ mod tests {
         }
         let mut png = Vec::new();
         image::DynamicImage::new_luma8(1404, 1872).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        assert!(decode_page(&png).is_ok());
+        assert!(crate::pages::decode_image(&png).is_ok());
         // the same file with its header saying a larger size, its checksum made right again: refused by the limits,
         // also where the decoder's own default (512 MB) would have allocated for it
         for side in [9_000u32, 100_000] {
@@ -1552,9 +1649,9 @@ mod tests {
             huge[20..24].copy_from_slice(&side.to_be_bytes());
             let crc = crc32(&huge[12..29]);
             huge[29..33].copy_from_slice(&crc.to_be_bytes());
-            assert!(matches!(decode_page(&huge), Err(image::ImageError::Limits(_))), "{side}");
+            assert!(matches!(crate::pages::decode_image(&huge), Err(image::ImageError::Limits(_))), "{side}");
         }
-        assert!(decode_page(b"not an image").is_err());
+        assert!(crate::pages::decode_image(b"not an image").is_err());
     }
 
     /// The web ui's pages under /integrations/ are pages, not the reMarkable's API: only what is under
@@ -1602,6 +1699,39 @@ mod tests {
         drop(dir);
     }
 
+    /// A report of a page the tablet could not take needs the tablet's token, has a cap, and is logged without
+    /// control or direction characters.
+    #[tokio::test]
+    async fn a_search_error_report_is_the_tablet_s_and_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = super::super::App::new(std::sync::Arc::new(cfg)).unwrap();
+        app.st.update_user(&crate::user::User::new("u", "CHANGE_ME").unwrap()).unwrap();
+        let claims = crate::auth::UserClaims {
+            profile: crate::auth::Auth0Profile { user_id: "auth0|u".into(), ..Default::default() },
+            device_id: "d".into(),
+            version: crate::auth::TOKEN_VERSION,
+            scopes: "sync:tortoise".into(),
+            ..Default::default()
+        };
+        let token = crate::auth::sign(&claims, &app.cfg.jwt_secret_key).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/search/v1/error", listener.local_addr().unwrap());
+        let router = super::super::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let report = br#"{"error":"test"}"#.to_vec();
+        assert_eq!(http.post(&url).body(report.clone()).send().await.unwrap().status(), 401);
+        assert_eq!(http.post(&url).bearer_auth(&token).body(report).send().await.unwrap().status(), 200);
+        let big = format!(r#"{{"error":"{}"}}"#, "x".repeat(SEARCH_ERROR_BODY));
+        assert!(http.post(&url).bearer_auth(&token).body(big).send().await.map_or(true, |r| r.status() == 413));
+        // escapes in the JSON: a terminal sequence, a direction override, a next-line character
+        let line = analytics_summary(br#"{"error":"a\u001b[2Jb\u202ec\u0085d"}"#);
+        assert!(!line.chars().any(|c| c.is_control() || c == '\u{202e}'), "{line:?}");
+        assert!(line.contains(r"a\u001b[2Jb?c?d"), "{line:?}");
+    }
+
     /// A blob is what its name says: its SHA-256, or a schema 3 index's hash of hashes. Other content is refused,
     /// and a blob that is what its name says is never replaced.
     #[tokio::test]
@@ -1615,13 +1745,16 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert!(!app.st.blob_exists("u", &id));
         store_upload(&app, "u", &id, &none, Body::from("page"), 0).await.unwrap();
-        // a schema 3 index is named by its rows' hashes; another index with the same hashes keeps the first
+        // a schema 3 index is named by its rows' hashes; another document's index with the same hashes is refused,
+        // and the same rows with a corrected size keep the first
         let index = format!("3\n{id}:0:doc.content:0:4\n");
         let mut rows = rmapi::sync::Index::parse(index.as_bytes()).unwrap().entries;
         let named = hash_of_hashes(&mut rows).unwrap();
         store_upload(&app, "u", &named, &none, Body::from(index.clone()), 0).await.unwrap();
-        let same_hashes = format!("3\n{id}:0:doc.pdf:0:4\n");
-        store_upload(&app, "u", &named, &none, Body::from(same_hashes), 0).await.unwrap();
+        let other_doc = format!("3\n{id}:0:copy.content:0:4\n");
+        let resp = store_upload(&app, "u", &named, &none, Body::from(other_doc), 0).await.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        store_upload(&app, "u", &named, &none, Body::from(format!("3\n{id}:0:doc.content:0:5\n")), 0).await.unwrap();
         assert_eq!(app.st.read_blob("u", &named).unwrap(), index.as_bytes());
         // a blob stored before this check, damaged, gives way to the right content
         app.st.store_blob("u", &sha256_hex(b"fix"), b"broken").unwrap();
@@ -1808,5 +1941,39 @@ mod tests {
         let body = serde_json::to_vec(&json!({"relative_path": "root"})).unwrap();
         assert_eq!(blob_url_response(&app, &d, &body, true).status(), StatusCode::OK);
         assert!(app.st.blob_url("a/b", "root", false).is_err() && app.st.blob_url("a", "/root", false).is_err());
+    }
+
+    /// An upload stops at the size cap and when the disk is down to its floor, and leaves no partial file.
+    #[tokio::test]
+    async fn an_upload_stops_at_the_cap_and_the_floor() {
+        let (_dir, st) = crate::storage::testutil::storage();
+        let app = super::super::App::new(st.cfg.clone()).unwrap();
+        let chunks = |n: usize| futures::stream::iter((0..n).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![7u8; 1 << 20]))));
+        let tmp = app.st.temp_path("u").unwrap();
+        // plenty of room
+        assert_eq!(receive(&app, chunks(3), &tmp).await.unwrap().0, 3 << 20);
+        // over the cap: 413, and the file is gone
+        *app.st.fake_cap.lock().unwrap() = Some(2 << 20);
+        let r = receive(&app, chunks(3), &tmp).await.unwrap_err();
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(!tmp.exists());
+        *app.st.fake_cap.lock().unwrap() = None;
+        // below the floor before it starts, and when the disk fills while it arrives: 507
+        *app.st.fake_free.lock().unwrap() = Some(10 << 20);
+        assert_eq!(receive(&app, chunks(1), &tmp).await.unwrap_err().status(), StatusCode::INSUFFICIENT_STORAGE);
+        let mut upload = {
+            *app.st.fake_free.lock().unwrap() = Some(u64::MAX);
+            app.st.upload().unwrap()
+        };
+        assert!(upload.take(1 << 20).is_ok());
+        *app.st.fake_free.lock().unwrap() = Some(0);
+        let full = upload.take(64 << 20).unwrap_err();
+        assert_eq!(full, crate::storage::NoRoom::DiskFull(crate::storage::disk_floor()));
+        assert_eq!(full.to_string(), "the server's disk has less than 1024 MB free");
+        // a blob upload through the server is refused the same way, and nothing is stored
+        let id = "cd".repeat(32);
+        let r = store_upload(&app, "u", &id, &HeaderMap::new(), Body::from("data"), 0).await.unwrap_err();
+        assert_eq!(r.status(), StatusCode::INSUFFICIENT_STORAGE);
+        assert!(!app.st.blob_exists("u", &id));
     }
 }

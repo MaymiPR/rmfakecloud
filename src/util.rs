@@ -99,6 +99,13 @@ pub fn lowercase_keys(v: Value) -> Value {
     }
 }
 
+
+/// The sha256 of `data` as 64 lowercase hex digits.
+pub fn sha256_hex(data: &(impl AsRef<[u8]> + ?Sized)) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(data.as_ref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

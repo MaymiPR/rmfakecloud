@@ -1,10 +1,10 @@
 //! What a reMarkable is set up with from the web ui's "Add a tablet": `tablet/setup.sh`, served with the patches of
 //! `tablet/` appended after its end, so one download holds everything and the reMarkable fetches nothing itself.
-//! When the rMPaprika release this server is made for has a sidebar package, the server fetches it once and appends its
-//! two text files too: rMPaprika's sidebar entry, which opens the app without AppLoad.
+//! When the rmPaprika release this server is made for has a sidebar package, the server fetches it once and appends its
+//! two text files too: rmPaprika's sidebar entry, which opens the app without AppLoad.
 
 use crate::api::S;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap};
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -16,13 +16,21 @@ const SCRIPT: &str = include_str!("../tablet/setup.sh");
 /// The patches the script writes, by the name it writes them under.
 pub(crate) const PATCHES: &[(&str, &str)] = &[("homecloud-3.29.qmd", include_str!("../tablet/homecloud-3.29.qmd")), ("pairing-3.29.qmd", include_str!("../tablet/pairing-3.29.qmd"))];
 
-/// The rMPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
+/// The rmPaprika release whose sidebar entry the script offers: `RMPAPRIKA.version` of ui/src/ui/clientFiles.js
 /// (scripts/check_client_pins.sh checks that they agree).
 pub const RMPAPRIKA_VERSION: &str = "1.0.0-rc.1";
+/// That release's tag: `RMPAPRIKA.tag` of ui/src/ui/clientFiles.js. rmPaprika's tags have a leading `v` after
+/// 1.0.0-rc.1, whose tag is the bare version; the files of a release are named by the version either way.
+pub const RMPAPRIKA_TAG: &str = "1.0.0-rc.1";
+
+/// Where a release of rmPaprika holds one of its packages (`remarkable` or `sidebar`).
+pub(crate) fn rmpaprika_asset(tag: &str, version: &str, package: &str) -> String {
+    format!("https://github.com/MaymiPR/rmPaprika/releases/download/{tag}/rmpaprika-{version}-{package}.zip")
+}
 /// Whether that release has a sidebar package (`rmpaprika-<version>-sidebar.zip`): 1.0.0-rc.1 has none, so the entry
 /// is not fetched, and the app needs AppLoad on the tablet. scripts/check_client_pins.sh checks it against the release.
 pub const RMPAPRIKA_SIDEBAR: bool = false;
-/// The files of rMPaprika's sidebar package: their path in the package and the name the script writes them under.
+/// The files of rmPaprika's sidebar package: their path in the package and the name the script writes them under.
 const SIDEBAR_FILES: [(&str, &str); 2] = [("rmpaprika-sidebar-3.29.qmd", "rmpaprika-sidebar-3.29.qmd"), ("rmpaprika/rmpaprika.qml", "rmpaprika.qml")];
 /// How long after a failed fetch of the package the server tries again.
 const SIDEBAR_RETRY: Duration = Duration::from_secs(600);
@@ -37,7 +45,7 @@ struct Sidebar {
 
 static SIDEBAR: Mutex<Sidebar> = Mutex::new(Sidebar { tried: None, parts: None, busy: false });
 
-/// rMPaprika's sidebar package, once fetched. With `wait`, a fetch that is due is waited for; without, it is started
+/// rmPaprika's sidebar package, once fetched. With `wait`, a fetch that is due is waited for; without, it is started
 /// and the answer is for now none.
 pub async fn rmpaprika_sidebar(wait: bool) -> Option<Arc<Parts>> {
     {
@@ -53,7 +61,7 @@ pub async fn rmpaprika_sidebar(wait: bool) -> Option<Arc<Parts>> {
     let job = async {
         let got = fetch_sidebar(RMPAPRIKA_VERSION).await;
         if let Err(e) = &got {
-            tracing::warn!(version = RMPAPRIKA_VERSION, "rMPaprika's sidebar package: {e:#}");
+            tracing::warn!(version = RMPAPRIKA_VERSION, "rmPaprika's sidebar package: {e:#}");
         }
         let mut s = SIDEBAR.lock().unwrap();
         s.tried = Some(Instant::now());
@@ -78,7 +86,7 @@ pub fn preload_sidebar(parts: Parts) {
 }
 
 async fn fetch_sidebar(version: &str) -> anyhow::Result<Parts> {
-    let url = format!("https://github.com/MaymiPR/rMPaprika/releases/download/{version}/rmpaprika-{version}-sidebar.zip");
+    let url = rmpaprika_asset(RMPAPRIKA_TAG, version, "sidebar");
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build()?;
     let body = http.get(&url).send().await?.error_for_status()?.bytes().await?;
     anyhow::ensure!(body.len() <= 4 << 20, "{url} is larger than a sidebar package");
@@ -109,26 +117,48 @@ fn sidebar_parts(zip: &[u8]) -> anyhow::Result<Parts> {
 }
 
 pub fn routes() -> Router<S> {
-    Router::new().route("/tablet/setup.sh", get(setup_script))
+    Router::new().route("/tablet/setup.sh", get(setup_script)).route("/ui/api/tablet/setup.sha256", get(setup_sum))
+}
+
+/// GET /ui/api/tablet/setup.sha256, signed in: the sha256 of the script /tablet/setup.sh serves to this same page, which
+/// the commands the page copies check on the reMarkable before the script runs there as root, so a script changed on
+/// its way from the server does not run.
+async fn setup_sum(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, _web: crate::api::Web, headers: HeaderMap) -> impl IntoResponse {
+    use sha2::{Digest, Sha256};
+    let sidebar = rmpaprika_sidebar(true).await;
+    let script = setup(&upstream(&app, &headers, addr.ip()), sidebar.as_deref());
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(serde_json::json!({"sha256": hex::encode(Sha256::digest(script.as_bytes()))})))
 }
 
 /// GET /tablet/setup.sh: public, as it holds nothing of an account; the pairing code is given to it on the reMarkable.
 /// The address it offers for the cloud proxy is the one the web ui was opened at, which the computer that downloads it
 /// reaches the server by.
-async fn setup_script(State(app): State<S>, headers: HeaderMap) -> impl IntoResponse {
+async fn setup_script(State(app): State<S>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> impl IntoResponse {
     let sidebar = rmpaprika_sidebar(true).await;
-    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream(&app, &headers), sidebar.as_deref()))
+    ([(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], setup(&upstream(&app, &headers, addr.ip()), sidebar.as_deref()))
 }
 
 /// The address the cloud proxy on a tablet passes everything on to: the one the web ui was opened at, else
-/// STORAGE_URL, when it is not one the proxy answers for itself; else none.
-pub fn upstream(app: &S, headers: &HeaderMap) -> String {
-    let tls = app.cfg.tls_cert.is_some();
+/// STORAGE_URL, when it is not one the proxy answers for itself; else none. `X-Forwarded-Proto` counts only from a
+/// trusted proxy (`peer`), as everywhere else.
+pub fn upstream(app: &S, headers: &HeaderMap, peer: std::net::IpAddr) -> String {
+    upstream_of(&app.cfg, headers, peer)
+}
+
+fn upstream_of(cfg: &crate::config::Config, headers: &HeaderMap, peer: std::net::IpAddr) -> String {
+    let tls = cfg.tls_cert.is_some();
+    let from_proxy = cfg.is_trusted_proxy(peer);
     let viewed = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(|host| {
-        let proto = headers.get("x-forwarded-proto").and_then(|p| p.to_str().ok()).and_then(|p| p.split(',').next()).map(str::trim).filter(|p| *p == "http" || *p == "https");
+        let proto = headers
+            .get("x-forwarded-proto")
+            .filter(|_| from_proxy)
+            .and_then(|p| p.to_str().ok())
+            .and_then(|p| p.split(',').next())
+            .map(str::trim)
+            .filter(|p| *p == "http" || *p == "https");
         format!("{}://{host}", proto.unwrap_or(if tls { "https" } else { "http" }))
     });
-    upstream_default(viewed.as_deref(), &app.cfg.storage_url)
+    upstream_default(viewed.as_deref(), &cfg.storage_url)
 }
 
 /// Whether the proxy on the reMarkable answers for this address itself: a name of reMarkable's cloud, which the
@@ -166,6 +196,16 @@ fn setup(server: &str, sidebar: Option<&Parts>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release's packages are under its tag and named by its version: the tag is the bare version for 1.0.0-rc.1
+    /// and has a leading v after it.
+    #[test]
+    fn a_package_is_under_the_tag_and_named_by_the_version() {
+        assert_eq!(rmpaprika_asset("1.0.0-rc.1", "1.0.0-rc.1", "remarkable"), "https://github.com/MaymiPR/rmPaprika/releases/download/1.0.0-rc.1/rmpaprika-1.0.0-rc.1-remarkable.zip");
+        assert_eq!(rmpaprika_asset("v1.0.0", "1.0.0", "sidebar"), "https://github.com/MaymiPR/rmPaprika/releases/download/v1.0.0/rmpaprika-1.0.0-sidebar.zip");
+        // the pinned tag is its version, with or without the v
+        assert_eq!(RMPAPRIKA_TAG.trim_start_matches('v'), RMPAPRIKA_VERSION);
+    }
 
     /// The braces of a patch, outside its strings and comments: each opened one is closed, and none closes before it
     /// opens. One brace too many ends a directive early, and qmldiff then drops the whole file when it loads.
@@ -249,6 +289,15 @@ mod tests {
         assert_eq!(upstream_default(Some("https://local.appspot.com"), "https://cloud.example.com/"), "https://cloud.example.com");
         assert_eq!(upstream_default(Some("https://local.appspot.com"), "https://local.appspot.com"), "");
         assert_eq!(upstream_default(None, "https://local.appspot.com"), "");
+        // the scheme a proxy forwards counts only from a trusted proxy
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![("127.0.0.1".parse().unwrap(), 32)];
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "cloud.example.com".parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(upstream_of(&cfg, &headers, "127.0.0.1".parse().unwrap()), "https://cloud.example.com");
+        assert_eq!(upstream_of(&cfg, &headers, "192.0.2.10".parse().unwrap()), "http://cloud.example.com", "not from another peer");
     }
 
     /// The served script run by `sh` in a folder made to look like a reMarkable, with answers from a file. Skipped
@@ -436,7 +485,7 @@ mod tests {
         let said = run(None, "n\nn\n");
         assert!(!said.contains("sidebar entry") && !app.exists(), "{said}");
         let said = run(Some(&parts), "n\nn\nn\n");
-        assert!(said.contains("rMPaprika's sidebar entry") && !app.exists() && !entry.exists(), "{said}");
+        assert!(said.contains("rmPaprika's sidebar entry") && !app.exists() && !entry.exists(), "{said}");
         // --yes sets up the cloud only: never the sidebar entry
         let script = at("homecloud-setup.sh");
         let out = Command::new("sh").arg(unix(&script)).arg("--yes").env("HOMECLOUD_ROOT", unix(root)).output().unwrap();

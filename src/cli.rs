@@ -9,6 +9,7 @@ pub const USAGE: &str = "Commands:
 	setuser		create users / reset passwords
 			-u username  -p password  -a (admin)  -s[=false] (sync15, default for new users)
 	listusers	list available users
+	backups		list the tablet backups no account owns; backups assign DEVICE USER gives a device's to an account
 	s3push		copy everything the S3 mirror is missing to the bucket
 	s3pull		restore the data directory from the S3 mirror (existing files are kept)
 	health		exit 0 when the server on this machine answers (the image's health check)
@@ -185,6 +186,89 @@ fn root(st: &Storage, args: &[String], out: &mut dyn std::io::Write) -> i32 {
     }
 }
 
+/// `blobs report USER [KEEP]`: how many blobs none of the last KEEP roots (10 by default) reaches. A report only:
+/// nothing is removed.
+fn blobs(st: &Storage, args: &[String], out: &mut dyn std::io::Write) -> i32 {
+    let (Some("report"), Some(uid)) = (args.first().map(String::as_str), args.get(1)) else {
+        tracing::error!("usage: blobs report USER [KEEP]");
+        return 2;
+    };
+    let keep = args.get(2).and_then(|k| k.parse().ok()).unwrap_or(10);
+    if st.get_user(uid).is_err() {
+        tracing::error!("no user {uid}");
+        return 1;
+    }
+    match st.unreachable_blobs(uid, keep) {
+        Ok(r) => {
+            let mb = |b: u64| b as f64 / 1048576.0;
+            let _ = writeln!(out, "{uid}: {} blobs, {:.1} MB; looked at {} roots", r.blobs, mb(r.bytes), r.roots);
+            if r.unreadable > 0 {
+                let _ = writeln!(out, "{} roots or document indexes can not be read: every blob counts as used", r.unreadable);
+            } else {
+                let _ = writeln!(out, "not reached from the last {keep} roots: {} blobs, {:.1} MB (nothing was removed)", r.unreachable, mb(r.unreachable_bytes));
+            }
+            0
+        }
+        Err(e) => {
+            tracing::error!("{e}");
+            1
+        }
+    }
+}
+
+/// `backups`: the tablet backups no account owns, which no page shows (kept before backups had owners, on a server
+/// with more than one account). `backups assign DEVICE USER`: gives each of the device's to that account, saying which.
+fn backups(st: &Storage, args: &[String], out: &mut dyn std::io::Write) -> i32 {
+    let links = crate::link::Links::new(&st.cfg.data_dir);
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [] | ["list"] => {
+            let unowned = links.unowned_backups();
+            if unowned.is_empty() {
+                let _ = writeln!(out, "every tablet backup has an owner");
+            }
+            for (device, name, was) in unowned {
+                let was = if was.is_empty() { String::new() } else { format!("\tonce recorded for {was}") };
+                let _ = writeln!(out, "{device}\t{name}{was}");
+            }
+            0
+        }
+        ["assign", device, user] => {
+            let uid = st.current_uid(user);
+            if st.get_user(&uid).is_err() {
+                tracing::error!("no user {user}");
+                return 1;
+            }
+            let key = match crate::db::Db::open(&st.cfg.data_dir.join("rmfakecloud.db")).and_then(|db| db.account_key(&uid)) {
+                Ok(k) => k,
+                Err(e) => {
+                    tracing::error!("{e:#}");
+                    return 1;
+                }
+            };
+            match links.assign_backups(device, &key) {
+                Ok(given) if given.is_empty() => {
+                    tracing::error!("device {device} has no backup without an owner");
+                    1
+                }
+                Ok(given) => {
+                    for name in given {
+                        let _ = writeln!(out, "{device}\t{name}\tnow {uid}'s");
+                    }
+                    0
+                }
+                Err(e) => {
+                    tracing::error!("{e}");
+                    1
+                }
+            }
+        }
+        _ => {
+            tracing::error!("usage: backups [list] | backups assign DEVICE USER");
+            2
+        }
+    }
+}
+
 /// Runs a cli command; returns the process exit code.
 pub fn handle(cfg: &Arc<Config>, args: &[String]) -> i32 {
     let st = match Storage::new(cfg.clone()) {
@@ -236,6 +320,8 @@ pub fn handle(cfg: &Arc<Config>, args: &[String]) -> i32 {
             }
         }
         "root" => root(&st, &args[1..], &mut std::io::stdout()),
+        "blobs" => blobs(&st, &args[1..], &mut std::io::stdout()),
+        "backups" => backups(&st, &args[1..], &mut std::io::stdout()),
         other => {
             tracing::warn!("unknown command: {other}");
             2
@@ -292,5 +378,59 @@ mod tests {
         assert_eq!(root(&st, &args("rollback dora 9"), &mut Vec::new()), 1);
         assert_eq!(root(&st, &args("history nobody"), &mut Vec::new()), 1);
         assert_eq!(root(&st, &args("history"), &mut Vec::new()), 2);
+    }
+
+    #[test]
+    fn the_blob_report_removes_nothing() {
+        let (_d, st) = crate::storage::testutil::storage();
+        assert_eq!(set_user(&st, &args("-u erin -p one")), 0);
+        st.create_empty_root("erin").unwrap();
+        let tmp = st.temp_path("erin").unwrap();
+        std::fs::write(&tmp, b"%PDF one").unwrap();
+        let doc = st.create_blob_document("erin", "a.pdf", "", &tmp).unwrap();
+        let r0 = st.unreachable_blobs("erin", 10).unwrap();
+        st.store_blob("erin", &"9".repeat(64), b"stray").unwrap();
+        let before = std::fs::read_dir(st.blob_dir("erin").unwrap()).unwrap().count();
+        let r = st.unreachable_blobs("erin", 10).unwrap();
+        assert_eq!((r.unreachable - r0.unreachable, r.unreachable_bytes - r0.unreachable_bytes, r.unreadable), (1, 5, 0), "{r:?}");
+        // once the document is gone, its blobs are still reached from the roots kept
+        st.delete_blob_document("erin", &doc.id).unwrap();
+        assert_eq!(st.unreachable_blobs("erin", 10).unwrap().unreachable, r.unreachable);
+        assert!(st.unreachable_blobs("erin", 0).unwrap().unreachable > r.unreachable);
+        let mut out = Vec::new();
+        assert_eq!(blobs(&st, &args("blobs report erin 10").split_off(1), &mut out), 0);
+        assert!(String::from_utf8(out).unwrap().contains("(nothing was removed)"));
+        assert_eq!(std::fs::read_dir(st.blob_dir("erin").unwrap()).unwrap().count(), before);
+        // a root that can not be read: nothing counts as unreachable
+        let (root, _) = st.read_root("erin").unwrap();
+        std::fs::write(st.blob_path("erin", &root).unwrap(), b"not an index").unwrap();
+        let broken = st.unreachable_blobs("erin", 10).unwrap();
+        assert!(broken.unreadable > 0 && broken.unreachable == 0, "{broken:?}");
+    }
+
+    /// `backups` lists the tablet backups no account owns; `backups assign` gives a device's to an account by its key
+    /// and says which.
+    #[test]
+    fn backups_no_account_owns_are_listed_and_assigned() {
+        let (_d, st) = crate::storage::testutil::storage();
+        assert_eq!(set_user(&st, &args("-u dora -p one -a")), 0);
+        let device = "00000000-0000-4000-8000-000000000001";
+        let dir = st.cfg.data_dir.join("tablets").join(device).join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("20261201T000000Z.tar"), b"x").unwrap();
+        let run = |line: &str| {
+            let mut out = Vec::new();
+            let code = backups(&st, &args(line), &mut out);
+            (code, String::from_utf8(out).unwrap())
+        };
+        assert_eq!(run(""), (0, format!("{device}\t20261201T000000Z.tar\n")));
+        assert_eq!(run(&format!("assign {device} nobody")).0, 1, "no such account");
+        assert_eq!(run("assign ../x dora").0, 1, "no such device");
+        assert_eq!(run(&format!("assign {device} dora")), (0, format!("{device}\t20261201T000000Z.tar\tnow dora's\n")));
+        let key = crate::db::Db::open(&st.cfg.data_dir.join("rmfakecloud.db")).unwrap().account_key("dora").unwrap();
+        assert!(crate::link::Links::new(&st.cfg.data_dir).backup_owned(device, "20261201T000000Z.tar", &key));
+        assert_eq!(run("list"), (0, "every tablet backup has an owner\n".to_string()));
+        assert_eq!(run(&format!("assign {device} dora")).0, 1, "nothing left to assign");
+        assert_eq!(run("assign").0, 2);
     }
 }

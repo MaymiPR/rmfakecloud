@@ -54,8 +54,22 @@ pub fn is_internal(ip: IpAddr) -> bool {
                 || a.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
-                || a.to_ipv4_mapped().is_some_and(|v4| is_internal(IpAddr::V4(v4)))
+                // the local-use NAT64 prefix translates into a network of its operator's choosing
+                || (s[0], s[1], s[2]) == (0x64, 0xff9b, 1)
+                || embedded_v4(&s).is_some_and(|v4| is_internal(IpAddr::V4(v4)))
         }
+    }
+}
+
+/// The IPv4 address an IPv6 address carries and reaches: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`),
+/// NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`).
+fn embedded_v4(s: &[u16; 8]) -> Option<std::net::Ipv4Addr> {
+    let v4 = |hi: u16, lo: u16| Some(std::net::Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)));
+    match s {
+        [0, 0, 0, 0, 0, 0xffff | 0, hi, lo] => v4(*hi, *lo),
+        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => v4(*hi, *lo),
+        [0x2002, hi, lo, ..] => v4(*hi, *lo),
+        _ => None,
     }
 }
 
@@ -146,16 +160,71 @@ pub fn client(insecure: bool, reach: Reach, total: Duration) -> Result<reqwest::
         .build()?)
 }
 
+/// Most bytes of a reply held as text or JSON (a listing, an error, a webhook's answer).
+pub const SMALL_REPLY: u64 = 16 << 20;
+/// Most bytes of a file fetched from a storage integration into memory.
+pub const FILE_REPLY: u64 = 1 << 30;
+
+/// A reply larger than its cap.
+#[derive(Debug)]
+pub struct TooLarge(pub u64);
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the reply is larger than {} MB", self.0 >> 20)
+    }
+}
+impl std::error::Error for TooLarge {}
+
+/// The body of `resp`, read as it arrives and given up as soon as it passes `cap` bytes.
+pub async fn read_capped(resp: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
+    use futures::StreamExt;
+    if resp.content_length().is_some_and(|n| n > cap) {
+        return Err(TooLarge(cap).into());
+    }
+    let mut out = Vec::new();
+    let mut body = resp.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        if out.len() as u64 + chunk.len() as u64 > cap {
+            return Err(TooLarge(cap).into());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// The body of `resp` as text (invalid UTF-8 replaced), at most `cap` bytes.
+pub async fn text_capped(resp: reqwest::Response, cap: u64) -> Result<String> {
+    Ok(String::from_utf8_lossy(&read_capped(resp, cap).await?).into_owned())
+}
+
+/// An http client for one fixed public host the server itself names (not a user): its addresses are checked as public,
+/// and no redirect is followed, so it reaches that host only.
+pub fn fixed_client(total: Duration) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(total)
+        .dns_resolver(Arc::new(Guard(Reach::PUBLIC)))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_server_s_own_network_is_told_apart() {
-        for a in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "100.127.1.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:192.168.1.1"] {
+        for a in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "100.127.255.254", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:192.168.1.1",
+            // an IPv4 address carried in IPv6: compatible, NAT64, 6to4; and the local-use NAT64 prefix
+            "::10.0.0.1", "::127.0.0.1", "64:ff9b::7f00:1", "64:ff9b::192.168.1.1", "64:ff9b::a9fe:a9fe", "2002:a00:1::1",
+            "2002:7f00:1::", "2002:c0a8:101:5::9", "64:ff9b:1::c000:20a"] {
             assert!(is_internal(a.parse().unwrap()), "{a}");
         }
-        for a in ["192.0.2.10", "198.51.100.7", "100.128.0.1", "2001:db8::1", "::ffff:203.0.113.5"] {
+        for a in ["192.0.2.10", "198.51.100.7", "100.128.0.1", "2001:db8::1", "::ffff:203.0.113.5", "::203.0.113.5", "64:ff9b::198.51.100.7", "2002:c000:20a::1"] {
             assert!(!is_internal(a.parse().unwrap()), "{a}");
         }
     }
@@ -167,6 +236,8 @@ mod tests {
         assert!(resolve("localhost", 80, Reach::ANY).await.is_ok());
         assert!(check_url("http://127.0.0.1:8080/x", Reach::PUBLIC).is_err());
         assert!(check_url("http://[::1]/x", Reach::PUBLIC).is_err());
+        assert!(check_url("http://[64:ff9b::7f00:1]/x", Reach::PUBLIC).is_err());
+        assert!(check_url("http://[2002:c0a8:101::1]/x", Reach::PUBLIC).is_err());
         assert!(check_url("http://192.0.2.10/x", Reach::PUBLIC).is_ok());
         assert!(check_url("file:///etc/passwd", Reach::ANY).is_err());
     }
@@ -210,5 +281,25 @@ mod tests {
         assert_eq!(nas.read_dir("/").await.unwrap_err(), crate::smb::Failure::Internal("127.0.0.1".into()));
         user.is_admin = true;
         assert!(super::super::WebDav::new(&dav, Reach::of(&user)).is_ok());
+    }
+
+    /// A reply that never ends stops at its cap.
+    #[tokio::test]
+    async fn an_endless_reply_stops_at_its_cap() {
+        use axum::routing::get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endless = || async {
+            let s = futures::stream::repeat_with(|| Ok::<_, std::io::Error>(bytes::Bytes::from(vec![b'x'; 64 << 10])));
+            axum::body::Body::from_stream(s)
+        };
+        let app = axum::Router::new().route("/endless", get(endless)).route("/big", get(|| async { vec![b'x'; 3 << 20] }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = client(false, Reach::ANY, Duration::from_secs(20)).unwrap();
+        let get = |p: &str| http.get(format!("http://127.0.0.1:{port}{p}")).send();
+        let e = read_capped(get("/endless").await.unwrap(), 1 << 20).await.unwrap_err();
+        assert!(e.downcast_ref::<TooLarge>().is_some(), "{e}");
+        assert!(read_capped(get("/big").await.unwrap(), 1 << 20).await.unwrap_err().downcast_ref::<TooLarge>().is_some());
+        assert_eq!(read_capped(get("/big").await.unwrap(), 4 << 20).await.unwrap().len(), 3 << 20);
     }
 }

@@ -1,8 +1,7 @@
 /*
-  The look: the tablet's own world. Cool e-ink greys, ink-black text, one pen colour (ballpoint blue)
-  for the things you can press. Lists are ruled like paper, not boxed into cards; the only thing with
-  a shadow is a sheet of paper (a document page, a dialog).
-  Type: IBM Plex Sans for the interface, Source Serif 4 for titles and document names.
+  The look is docs/design/spec.html: quiet greys, one accent colour for what can be pressed, state colours only for
+  state. Every colour, size and corner is a token from tokens.css, imported before this file.
+  Type: IBM Plex Sans, one family.
 */
 @import "@fontsource/ibm-plex-sans/latin-400.css";
 @import "@fontsource/ibm-plex-sans/latin-ext-400.css";
@@ -10,65 +9,26 @@
 @import "@fontsource/ibm-plex-sans/latin-ext-500.css";
 @import "@fontsource/ibm-plex-sans/latin-600.css";
 @import "@fontsource/ibm-plex-sans/latin-ext-600.css";
-@import "@fontsource-variable/source-serif-4/wght.css";
 
 :root {
-  --panel: #eef0ed; /* e-ink grey: sidebar, desk behind a page */
-  --paper: #ffffff;
-  --ink: #15181c;
-  --ink-soft: #5d646c;
-  --rule: #dcdfda;
-  --hover: #f1f3f0;
-  --pen: #2447b8; /* ballpoint blue */
-  --pen-soft: #e6ebfa;
-  --on-pen: #ffffff;
-  --danger: #b3261e;
-  --danger-soft: #fbe9e7;
-  --ok: #1f7a4d;
-  --warn: #9a6200;
-  --sheet-shadow: 0 1px 2px rgba(21, 24, 28, 0.08), 0 12px 32px rgba(21, 24, 28, 0.12);
-  --sans: "IBM Plex Sans", system-ui, sans-serif;
-  --serif: "Source Serif 4 Variable", "Source Serif 4", Georgia, serif;
-  --radius: 6px;
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  --panel: #111315;
-  --paper: #181b1e;
-  --ink: #e9ebe7;
-  --ink-soft: #9aa1a8;
-  --rule: #2a2e32;
-  --hover: #1f2327;
-  --pen: #9db4ff;
-  --pen-soft: #1f2a4a;
-  --on-pen: #0d1220;
-  --danger: #ff8a80;
-  --danger-soft: #3a1c1a;
-  --ok: #6fcf97;
-  --warn: #e6b450;
-  --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --panel: #111315;
-    --paper: #181b1e;
-    --ink: #e9ebe7;
-    --ink-soft: #9aa1a8;
-    --rule: #2a2e32;
-    --hover: #1f2327;
-    --pen: #9db4ff;
-    --pen-soft: #1f2a4a;
-    --on-pen: #0d1220;
-    --danger: #ff8a80;
-    --danger-soft: #3a1c1a;
-    --ok: #6fcf97;
-    --warn: #e6b450;
-    --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
-    color-scheme: dark;
-  }
+  /* the older names of this file, now each a token from tokens.css; pages move to the token names as they are redone */
+  --panel: var(--c-bg); /* behind the pages: sidebar, desk behind a page */
+  --paper: var(--c-surface);
+  --ink: var(--c-text);
+  --ink-soft: var(--c-muted);
+  --rule: var(--c-line);
+  --hover: var(--c-hover);
+  --pen: var(--c-accent);
+  --pen-soft: var(--c-accent-soft);
+  --on-pen: var(--c-accent-ink);
+  --danger: var(--c-bad);
+  --danger-soft: var(--c-bad-soft);
+  --ok: var(--c-ok);
+  --warn: var(--c-warn);
+  --sheet-shadow: var(--shadow-2);
+  --sans: var(--font);
+  --serif: var(--font);
+  --radius: var(--r-sm);
 }
 
 * {
@@ -85,7 +45,7 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 400 0.875rem/1.5 var(--sans);
+  font: var(--fw-regular) var(--fs-md)/var(--lh) var(--font);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -97,7 +57,7 @@ p {
 }
 
 h1 {
-  font: 600 1.75rem/1.2 var(--serif);
+  font: var(--fw-strong) var(--fs-2xl)/var(--lh-tight) var(--font);
   letter-spacing: -0.01em;
 }
 
@@ -111,7 +71,7 @@ a {
 
 code,
 pre {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.8125rem;
 }
 
@@ -195,6 +155,17 @@ button {
   padding: 0;
 }
 
+/* the look while it follows the device: the word, not an icon */
+.btn.icon:has(.theme-word) {
+  width: auto;
+  padding: 0 var(--s-2);
+}
+
+.theme-word {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
 .btn.small {
   height: 1.75rem;
   padding: 0 0.6rem;
@@ -271,6 +242,27 @@ input[type="radio"] {
   color: var(--ink-soft);
 }
 
+/* the tablet's key, in one line, and its optional check folded under it */
+.link-key code {
+  overflow-wrap: anywhere;
+}
+
+/* the tablet's key after the link, pinned, to read while Pair goes on */
+.pinned-key {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.pinned-key code {
+  overflow-wrap: anywhere;
+}
+
+.link-key details {
+  margin-top: 0.3rem;
+  font-size: 0.85rem;
+}
+
 .check {
   display: flex;
   align-items: center;
@@ -326,27 +318,6 @@ input[type="radio"] {
   margin-bottom: 0.9rem;
 }
 
-/* the link's command to paste: its Back and Copy above it, the command below */
-.paste-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 0.6rem;
-}
-
-pre.paste-command {
-  max-height: 12rem;
-  margin: 0 0 0.9rem;
-  padding: 0.45rem 0.6rem;
-  overflow: auto;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  background: var(--paper);
-  font: 0.8rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .copy-line code,
 .copy-line pre {
   flex: 1;
@@ -358,6 +329,18 @@ pre.paste-command {
   font: 0.85rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.tool-output {
+  max-height: 22rem;
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 0.8rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .notice.error {
@@ -386,26 +369,28 @@ pre.paste-command {
 /* ------------------------------------------------------------ shell */
 
 .shell {
-  display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   height: 100%;
 }
 
-.side {
+/* the top bar: the name, the four places, the server's version, theme and account */
+.top {
+  flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-  padding: 1.25rem 0.75rem 0.75rem;
-  background: var(--panel);
-  overflow-y: auto;
+  align-items: center;
+  gap: var(--s-4);
+  height: 56px;
+  padding: 0 var(--s-4);
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-line);
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0 0.6rem;
-  font: 600 1.125rem/1.2 var(--serif);
+  font: var(--fw-strong) var(--fs-lg)/1.2 var(--font);
   color: var(--ink);
   text-decoration: none;
 }
@@ -422,45 +407,186 @@ pre.paste-command {
   gap: 0.6rem;
 }
 
-.side nav {
-  display: grid;
-  gap: 2px;
+.places {
+  display: flex;
+  align-self: stretch;
 }
 
-.side nav a {
+.places a {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  height: 2.125rem;
-  padding: 0 0.6rem;
-  border-radius: var(--radius);
-  color: var(--ink-soft);
-  text-decoration: none;
+  padding: 0 var(--s-3);
+  color: var(--c-muted);
   font-weight: 500;
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
 }
 
-.side nav a:hover {
-  color: var(--ink);
+.places a:hover {
+  color: var(--c-text);
 }
 
-.side nav a.active {
+.places a.on {
+  color: var(--c-text);
+  border-bottom-color: var(--c-accent);
+}
+
+.top-space {
+  flex: 1;
+}
+
+.bottom-places {
+  display: none;
+}
+
+/* the tabs of the documents and of a tablet, under the top bar, as wide as the page */
+.doc-tabs,
+.tablet-frame {
+  width: 100%;
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: var(--s-6) 2rem 0;
+}
+
+/* the documents bar stays at the top of the page while a long list scrolls under it. It scrolls sideways, so in main's
+   column a long list squeezed it to a sliver: it keeps its height. */
+.doc-tabs {
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 5;
   background: var(--paper);
-  color: var(--ink);
 }
 
-.side-end {
-  margin-top: auto;
-  display: grid;
-  gap: 0.5rem;
+/* Activity and Archive (Documents B): a short lead line, the lists as kit groups, a row's time */
+.docs-lead {
+  margin: 0 0 var(--s-4);
+  color: var(--c-muted);
 }
 
-/* the version line, with a dot before it for the tablet's last sync */
-.server-line {
-  display: grid;
-  gap: 0.2rem;
-  padding-left: 0.6rem;
+.docs-b .k-chips {
+  margin-bottom: var(--s-4);
 }
 
+.docs-when {
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+/* on a phone an archived document's buttons go under its name, so the name keeps the row's width */
+@media (max-width: 560px) {
+  .docs-b .k-row .x {
+    grid-column: 3 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+    margin-top: var(--s-2);
+  }
+}
+
+.doc-tabs,
+.tablet-tabs {
+  display: flex;
+  gap: var(--s-1);
+  box-shadow: inset 0 -1px var(--c-line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.doc-tabs a,
+.tablet-tabs a {
+  padding: var(--s-2) var(--s-3);
+  color: var(--c-muted);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+
+.doc-tabs a:hover,
+.tablet-tabs a:hover {
+  color: var(--c-text);
+}
+
+.doc-tabs a.on,
+.tablet-tabs a.on {
+  color: var(--c-text);
+  border-bottom-color: var(--c-accent);
+}
+
+/* five tabs fit a phone, as in the prototype, instead of the last one hiding past the edge */
+@media (max-width: 420px) {
+  .tablet-tabs {
+    gap: 0;
+  }
+
+  .tablet-tabs a {
+    padding: var(--s-2) 9px;
+    font-size: var(--fs-sm);
+  }
+}
+
+/* the smallest phones: the five tabs still fit */
+@media (max-width: 350px) {
+  .tablet-tabs a {
+    padding: var(--s-2) 6px;
+  }
+}
+
+/* as wide as the page under them */
+.doc-tabs:has(+ .ob),
+.tablet-frame:has(+ .ob) {
+  max-width: 52rem;
+}
+
+.doc-tabs:has(+ .narrow),
+.tablet-frame:has(+ .narrow) {
+  max-width: 40rem;
+}
+
+.doc-tabs + .page,
+.tablet-frame + .page {
+  padding-top: var(--s-6);
+}
+
+.tablet-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-3);
+}
+
+.tablet-name {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-strong);
+}
+
+.tablet-head .tablet-switch {
+  height: auto;
+  padding: 2px 6px;
+  margin-left: -6px;
+}
+
+.tablet-head > :last-child {
+  margin-left: auto;
+}
+
+/* whether now is a good time for changes: a dot, then a grey line */
+.tablet-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--s-2);
+  margin: calc(-1 * var(--s-2)) 0 var(--s-3);
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+}
+
+.tablet-hint > span:nth-child(2) {
+  color: var(--c-text);
+}
+
+/* the server's version, with a dot before it while the server answers */
 .server-top {
   display: flex;
   align-items: center;
@@ -485,20 +611,16 @@ pre.paste-command {
 .who {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--rule);
+  gap: var(--s-1);
 }
 
-.who .btn:first-child {
-  flex: 1;
-  justify-content: flex-start;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.server-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
 }
 
-.main {
+main.main {
   min-width: 0;
   height: 100%;
   overflow-y: auto;
@@ -513,8 +635,29 @@ pre.paste-command {
   padding: 2rem 2rem 4rem;
 }
 
+/* text from the server (a name, an error, an address, a path, a log line) never makes a page wider than the window:
+   it breaks where it must, and code and tables scroll inside their own box */
+.page,
+.tablet-frame,
+.doc-tabs,
+main.gl,
+dialog {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.page pre,
+dialog pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.page table {
+  max-width: 100%;
+}
+
 .page.narrow {
-  max-width: 34rem;
+  max-width: 40rem;
 }
 
 .page-head {
@@ -540,10 +683,6 @@ pre.paste-command {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-}
-
-.topbar {
-  display: none;
 }
 
 /* ------------------------------------------------------------ ruled lists */
@@ -644,10 +783,10 @@ button.name-cell {
   max-width: 100%;
 }
 
+/* a name from the server: it wraps, a long one anywhere, rather than widen its table */
 .name-cell span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .name-cell .icon-svg {
@@ -709,7 +848,7 @@ a.name-cell:hover span {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0.15rem 0.5rem;
-  font: 600 1.75rem/1.2 var(--serif);
+  font: var(--fw-strong) var(--fs-2xl)/var(--lh-tight) var(--font);
   letter-spacing: -0.01em;
 }
 
@@ -844,6 +983,15 @@ html.moving-rows * {
   color: var(--ink-soft);
 }
 
+.choices button:disabled span {
+  color: var(--ink-soft);
+}
+
+.choices button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 /* the link's three ways side by side, one under another on a narrow screen */
 .link-ways {
   grid-template-columns: repeat(3, 1fr);
@@ -853,10 +1001,6 @@ html.moving-rows * {
   .link-ways {
     grid-template-columns: 1fr;
   }
-}
-
-.link-other {
-  margin-top: 0.75rem;
 }
 
 /* lifting: it grows out of the row; dropping: it shrinks into the folder; let go elsewhere: it goes back */
@@ -927,28 +1071,51 @@ html.moving-rows * {
   flex-direction: column;
 }
 
+.reader-head {
+  padding: var(--s-4) var(--s-5) var(--s-3);
+  border-bottom: 1px solid var(--c-line);
+}
+
+.reader-head .k-back {
+  margin-bottom: var(--s-2);
+}
+
 .reader-bar {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.6rem 1rem;
-  border-bottom: 1px solid var(--rule);
+  gap: var(--s-2);
 }
 
 .reader-bar h1 {
-  font-size: 1.125rem;
   flex: 1;
   min-width: 0;
+  margin: 0;
+  font-size: var(--fs-xl);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.reader-bar .pages {
-  color: var(--ink-soft);
-  min-width: 4.5rem;
+.reader-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.reader-pages .pages {
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+  min-width: 4rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+.reader-keys {
+  margin: 0;
+  padding: var(--s-2);
+  color: var(--c-faint);
+  font-size: var(--fs-sm);
+  text-align: center;
 }
 
 .desk {
@@ -984,7 +1151,7 @@ dialog.sheet {
 }
 
 dialog.sheet::backdrop {
-  background: rgba(21, 24, 28, 0.35);
+  background: var(--c-scrim);
 }
 
 dialog.sheet form,
@@ -1192,8 +1359,20 @@ dialog.sheet .sheet-text {
 }
 
 .toast.error {
-  background: var(--danger);
-  color: var(--paper);
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  background: var(--c-bad-solid);
+  color: #fff;
+}
+.toast-close {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: var(--fw-strong);
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
 }
 
 /* ------------------------------------------------------------ pages */
@@ -1253,51 +1432,47 @@ dialog.sheet .sheet-text {
   word-break: break-word;
 }
 
-.login {
-  min-height: 100%;
+/* sign-in: one card in the middle of the page */
+.si {
+  min-height: 100vh;
   display: grid;
   place-items: center;
-  background: var(--panel);
-  padding: 1rem;
+  padding: var(--s-6) var(--s-4);
+  background: var(--c-bg);
 }
 
-.login form {
-  width: min(22rem, 100%);
-  padding: 2rem;
-  border-radius: 10px;
-  background: var(--paper);
-  box-shadow: var(--sheet-shadow);
-}
-
-.login h1 {
-  margin-bottom: 0.25rem;
-}
-
-.login p {
-  color: var(--ink-soft);
-  margin-bottom: 1.5rem;
-}
-
-.login .btn {
+.si-card {
   width: 100%;
-  margin-top: 0.5rem;
+  max-width: 380px;
 }
 
-.login h2 {
-  font-size: 1.15rem;
-  margin: 1rem 0 0.25rem;
+.si-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: var(--s-6);
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-strong);
 }
 
-.login .field-hint {
-  display: block;
-  margin-top: 0.25rem;
-  color: var(--ink-soft);
+.si h1 {
+  margin: 0 0 var(--s-1);
+  font-size: var(--fs-xl);
 }
 
-.login .field-error {
-  display: block;
-  margin-top: 0.25rem;
-  color: var(--danger);
+.si .k-lead {
+  margin: 0 0 var(--s-5);
+}
+
+.si .btn.wide {
+  width: 100%;
+  margin-top: var(--s-2);
+}
+
+.si-alt {
+  margin-top: var(--s-6);
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
 }
 
 .banner {
@@ -1325,39 +1500,112 @@ dialog.sheet .sheet-text {
 
 /* ------------------------------------------------------------ small screens */
 
+/* the top bar's steps when it does not fit (Shell, useBarFit): the same as on a phone, one part at a time */
+.shell:not([data-fit="0"]) .who-name,
+.shell:not([data-fit="0"]) .server-update .update-text {
+  display: none;
+}
+
+.shell:not([data-fit="0"]) .server-update {
+  padding-left: 0;
+}
+
+.shell[data-fit="3"] .server-line {
+  display: none;
+}
+
+.shell[data-fit="2"] .places,
+.shell[data-fit="3"] .places {
+  display: none;
+}
+
+.shell[data-fit="2"] main.main,
+.shell[data-fit="3"] main.main {
+  padding-bottom: 72px;
+}
+
+.shell[data-fit="2"] .bottom-places,
+.shell[data-fit="3"] .bottom-places {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: var(--c-surface);
+  border-top: 1px solid var(--c-line);
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+}
+
+.shell[data-fit="2"] .bottom-places a,
+.shell[data-fit="3"] .bottom-places a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 0;
+  color: var(--c-muted);
+  font-size: 11.5px;
+  text-decoration: none;
+}
+
+.shell[data-fit="2"] .bottom-places a.on,
+.shell[data-fit="3"] .bottom-places a.on {
+  color: var(--c-accent);
+}
+
+body:has(.shell[data-fit="2"]) .toasts,
+body:has(.shell[data-fit="3"]) .toasts {
+  bottom: 80px;
+}
+
 @media (max-width: 760px) {
-  .shell {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+  .places,
+  .server-line,
+  .who-name {
+    display: none;
   }
 
-  .topbar {
+  main.main {
+    padding-bottom: 72px;
+  }
+
+  .bottom-places {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    background: var(--c-surface);
+    border-top: 1px solid var(--c-line);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .bottom-places a {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.5rem 0.75rem;
-    background: var(--panel);
+    gap: 3px;
+    padding: 4px 0;
+    color: var(--c-muted);
+    font-size: 11.5px;
+    text-decoration: none;
   }
 
-  .side {
-    position: fixed;
-    z-index: 50;
-    inset: 0 auto 0 0;
-    width: 16rem;
-    transform: translateX(-100%);
-    box-shadow: var(--sheet-shadow);
+  .bottom-places a.on {
+    color: var(--c-accent);
   }
 
-  .side.open {
-    transform: none;
+  .toasts {
+    bottom: 80px;
   }
 
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 45;
-    background: rgba(21, 24, 28, 0.35);
-    border: 0;
+  .doc-tabs,
+  .tablet-frame {
+    padding: var(--s-4) 1rem 0;
   }
 
   .page {
@@ -2386,7 +2634,7 @@ h1 .ig-dot {
   vertical-align: 0.15em;
 }
 
-/* a newer server version, under the version in the sidebar: one quiet line that opens Users and server */
+/* a newer server version, under the version in the sidebar: one quiet line that opens Settings, Server */
 .server-update {
   display: block;
   overflow: hidden;
@@ -2439,79 +2687,73 @@ h1 .ig-dot {
   border: 1.5px solid var(--ink-soft);
 }
 
-/* the package manager: its search box, Upgrade all, and an action's plan */
+/* an opened folder of the fonts and templates tab: the way back and the folder's name */
+.folder-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 8px;
+}
+.folder-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 1rem;
+}
+
+/* the search box of the drawing pages, a link-like name, and a mod's README (the Mods tab's own rules are in
+   pages/tablet/mods.css) */
 .mods-search {
   width: 100%;
   max-width: 360px;
   margin: 0 0 12px;
 }
-.mods-all {
-  margin: 0 0 12px;
+/* a wide dialog, and the controls before a state row's name */
+dialog.sheet.wide {
+  width: min(40rem, calc(100vw - 2rem));
 }
-.mods-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0 0 12px;
-}
-.mods-filters .chip {
-  font: inherit;
-  font-size: 0.875rem;
-  padding: 4px 10px;
-  border: 1px solid var(--rule);
-  border-radius: 999px;
-  background: var(--paper);
-  color: var(--ink);
-  cursor: pointer;
-}
-.mods-filters .chip:hover {
-  background: var(--hover);
-}
-.mods-filters .chip.on {
-  background: var(--pen);
-  border-color: var(--pen);
-  color: var(--on-pen);
-}
-.mods-filters .chip.on .muted {
-  color: inherit;
-  opacity: 0.8;
-}
-.mods-pick {
-  width: 20px;
-  height: 20px;
-  accent-color: var(--pen);
-}
-.mods-apply {
-  position: sticky;
-  bottom: 0;
+.state-lead {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding: 10px 12px;
-  background: var(--paper);
-  border: 1px solid var(--rule);
+  gap: 0.25rem;
+  flex: none;
+  min-width: 3.5rem;
+}
+.mods-open {
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mods-open:hover,
+.mods-open:focus-visible {
+  text-decoration: underline;
+}
+.mods-readme {
+  max-height: 55vh;
+  overflow: auto;
+  margin-bottom: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.mods-readme img {
+  max-width: 100%;
+  height: auto;
+}
+.mods-readme pre {
+  overflow: auto;
+  padding: 0.5rem;
+  background: var(--rule);
   border-radius: var(--radius);
-  box-shadow: var(--sheet-shadow);
 }
-.mods-apply span {
-  flex: 1;
-}
-.mods-offer {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  margin: 12px 0;
-}
-.mods-offer .muted {
-  display: block;
-}
-.mods-plan {
-  margin: 0 0 12px;
-  padding-left: 18px;
-}
-.mods-plan li {
-  margin: 4px 0;
+.mods-readme h3,
+.mods-readme h4,
+.mods-readme h5 {
+  margin: 1rem 0 0.4rem;
 }
 
 /* The NAS dialog's last test: a dot, a word, and the reason. */
@@ -2522,11 +2764,18 @@ h1 .ig-dot {
   margin: 0;
 }
 
-/* a row of states (StateRow): name, action, then the state in a fixed column, so every state lines up */
-.state-row .ob-row-text {
-  flex: 1;
-  min-width: 0;
+/* a row of states (StateRow): the same grid as the kit's row. Name, action, then the state in one column at the right
+   edge, so every state and every action of a list line up, all centred on the row's height */
+.state-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(7.5rem, max-content);
+  align-items: center;
+  column-gap: 0;
 }
+.state-row > .state-lead { grid-column: 1; margin-right: var(--s-3); }
+.state-row > .ob-row-text { grid-column: 2; min-width: 0; }
+.state-row > .state-act { grid-column: 3; margin-left: var(--s-3); }
+.state-row > .state-st { grid-column: 4; margin-left: var(--s-3); width: auto; justify-content: flex-end; }
 
 .state-act {
   display: flex;
@@ -2541,32 +2790,21 @@ h1 .ig-dot {
   width: 9.5rem;
   display: flex;
   align-items: center;
-}
-
-/* the tablet's page as folders (Folder): each closed folder is one row with its state */
-.folder-row strong {
-  font-weight: 600;
-}
-
-.folder-rows {
-  padding-left: 1.6rem;
-}
-
-.folder-rows > .ob-row {
-  border-top-style: dashed;
+  justify-content: flex-end;
 }
 
 @media (max-width: 40rem) {
-  .state-row,
-  .folder-row {
+  button.ob-nav.nav-state {
     flex-direction: row;
     align-items: center;
     flex-wrap: wrap;
   }
-  .state-row .ob-row-text {
-    flex-basis: 100%;
-  }
-  .folder-row .ob-row-text {
+  /* on a phone the state stays on the first line at the right edge, the action goes under the words */
+  .state-row { row-gap: var(--s-2); grid-template-columns: auto minmax(0, 1fr) auto; }
+  .state-row > .state-st { grid-column: 3; grid-row: 1; }
+  .state-row > .state-act { grid-column: 2 / 4; grid-row: 2; margin-left: 0; justify-content: flex-start; }
+  .state-row > .state-act:empty { display: none; }
+  button.ob-nav.nav-state .ob-row-text {
     flex-basis: auto;
   }
   .state-act {
@@ -2576,8 +2814,12 @@ h1 .ig-dot {
   .state-st {
     width: 8rem;
   }
-  .folder-rows {
-    padding-left: 0.6rem;
+  button.ob-nav.nav-state {
+    flex-wrap: nowrap;
+  }
+  button.ob-nav.nav-state .state-st {
+    width: auto;
+    max-width: 45%;
   }
 }
 
@@ -2607,7 +2849,33 @@ h1 .ig-dot {
   color: var(--ink-soft);
 }
 
-/* a backup's or a put back's progress: what is done, never an animation */
+.file-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+  padding: 0.25rem;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+
+/* a running backup job: its status and bar on full-width lines under the name, its buttons on the row below */
+.backup-status {
+  margin: 0.4rem 0 0;
+}
+
+.backup-job .job-bar {
+  max-width: none;
+}
+
+.backup-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+/* a backup's or a put back's progress: what is done, or, before that is known, the bar moving without a figure */
 .job-bar {
   display: block;
   width: 100%;
@@ -2619,9 +2887,82 @@ h1 .ig-dot {
 
 .file-path {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
   gap: 0.1rem;
+  min-width: 0;
+}
+
+.file-crumb {
+  display: inline-flex;
+  align-items: center;
+}
+
+.file-crumb i {
+  font-style: normal;
+  color: var(--ink-soft);
+}
+
+.file-path button[aria-current] {
+  font-weight: 600;
+}
+
+.file-list li > .icon-svg {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  color: var(--ink-soft);
+}
+
+/* the tablet's settings: a search, then each section's settings with their values */
+.conf-find {
+  width: 100%;
   margin-bottom: 0.5rem;
+}
+
+.conf-list {
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.conf-list h3 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.conf-list .backup-list {
+  max-height: none;
+  overflow: visible;
+}
+
+.conf-list small {
+  overflow-wrap: anywhere;
+}
+
+.conf-edit {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.conf-edit input {
+  flex: 1;
+  min-width: 0;
+}
+
+.conf-copies {
+  margin-top: 0.75rem;
+}
+
+/* a nav row that says its state, in a column of its own, wide enough for a folder's worst row */
+button.ob-nav.nav-state .ob-row-text {
+  min-width: 0;
+}
+
+button.ob-nav.nav-state .state-st {
+  width: 15rem;
 }
 
 .file-tools {
@@ -2643,4 +2984,193 @@ h1 .ig-dot {
   text-align: left;
   cursor: pointer;
   padding: 0;
+}
+
+/* Find anything: the box in the top bar, and the dialog it opens */
+.find-open {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 32px;
+  min-width: 220px;
+  padding: 0 10px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
+  background: var(--c-bg);
+  color: var(--c-faint);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.find-open kbd {
+  margin-left: auto;
+  padding: 0 5px;
+  border: 1px solid var(--c-line);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+dialog.find-box {
+  width: min(560px, calc(100vw - 2 * var(--s-4)));
+  margin: 10vh auto auto;
+  padding: 0;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-surface);
+  color: var(--c-text);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+
+dialog.find-box::backdrop {
+  background: var(--c-scrim);
+}
+
+dialog.find-box input {
+  width: 100%;
+  height: 52px;
+  padding: 0 var(--s-4);
+  border: 0;
+  border-bottom: 1px solid var(--c-line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-lg);
+  outline: none;
+}
+
+dialog.find-box ul {
+  max-height: 50vh;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+dialog.find-box li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 48px;
+  padding: 6px var(--s-4);
+  cursor: pointer;
+}
+
+dialog.find-box li.on {
+  background: var(--c-hover);
+}
+
+dialog.find-box li .main {
+  min-width: 0;
+}
+
+dialog.find-box li .s,
+.find-none {
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+}
+
+.find-none {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+}
+
+@media (max-width: 900px) {
+  .find-open {
+    min-width: 0;
+  }
+
+  .find-open span,
+  .find-open kbd {
+    display: none;
+  }
+}
+
+/* Your account: the password form, in a group */
+.account-password {
+  display: grid;
+  gap: var(--s-3);
+  justify-items: start;
+  padding: var(--s-4) var(--s-5);
+  margin-bottom: var(--s-3);
+}
+
+/* its fields are one form, not rows: no line between them */
+.account-password.k-group > * + * {
+  border-top: 0;
+}
+
+.account-password .k-field {
+  width: 100%;
+  max-width: 360px;
+}
+
+/* Glance: the phone view saved to the home screen; one screen, no scrolling when all is well */
+.gl {
+  max-width: 420px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: var(--s-4) var(--s-4) var(--s-10);
+}
+
+.gl-top {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+
+.gl-top h1 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--fs-xl);
+}
+
+.gl .k-chips {
+  margin-bottom: var(--s-4);
+}
+
+.gl-state {
+  margin-bottom: var(--s-4);
+  padding: var(--s-5);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-surface);
+}
+
+.gl-state .big {
+  margin: 4px 0;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-strong);
+  line-height: 1.15;
+}
+
+.gl-state.ok .big {
+  color: var(--c-ok);
+}
+
+.gl-state.need .big {
+  color: var(--c-warn);
+}
+
+.gl .k-group,
+.gl .k-facts {
+  margin-bottom: var(--s-4);
+}
+
+.gl-acts {
+  margin-bottom: var(--s-5);
+}
+
+.gl-foot {
+  margin-top: var(--s-4);
+  font-size: var(--fs-xs);
+}
+
+/* Devices and apps: the list under its head; the way to pair with a code under it */
+.devices-other {
+  margin-top: var(--s-4);
+  font-size: var(--fs-sm);
 }

@@ -1,15 +1,15 @@
 # Integrations
 
 Integrations are other storage the reMarkable can browse, open files from and save to (reMarkable software 2.10 and
-later), and, from software 3.17, messaging services that receive a page. Add, edit and remove them in the web ui
-under **Integrations**; they appear on every reMarkable of the account.
+later), and, from software 3.17, messaging services that receive a page. Add them in the web ui under **Connections**,
+**Add a connection**, which shows every kind; each kind opens a page of numbered steps that ends in **Save** or
+**Connect**. They appear on every reMarkable of the account.
 
-![Integrations, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
+![Connections, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
 
-Every integration has a dot before its name that says how it is doing: a filled circle while it is on, a ring while
-it is paused, a square when it needs a look, a dashed ring while it starts or is not connected. Its words are in the
-dot's tooltip. An integration with a page of its own ([Obsidian](obsidian.md), [Paprika](paprika.md)) opens its page
-from its row.
+Every integration's row says how it is doing, a coloured dot and a word: **On**, **Works**, **Can not connect** (with
+why), **Sign in again**. A row opens the integration's own page: its settings, **Save**, and **Remove**, which asks
+first. [Obsidian](obsidian.md) and [Paprika](paprika.md) have pages of their own.
 
 The settings have no dropdowns: every choice is shown at once and the one in use is marked. A few short choices
 sit beside the setting's name; longer ones are listed below it.
@@ -25,8 +25,8 @@ sit beside the setting's name; longer ones are listed below it.
 | Dropbox, Google Drive, OneDrive | Your account there, connected by signing in (see below) |
 | Slack | Posts a page to a channel of your workspace (see below) |
 | Obsidian vault | Keeps the reMarkable and an Obsidian vault in step ([obsidian.md](obsidian.md)) |
-| Paprika | Shows the pantry, grocery lists and recipes of a Paprika account in the rMPaprika app on the reMarkable ([paprika.md](paprika.md)) |
-| Package manager (tablet mods) | Vellum's mods for a linked tablet, for administrators (see below) |
+| Paprika | Shows the pantry, grocery lists and recipes of a Paprika account in the rmPaprika app on the reMarkable ([paprika.md](paprika.md)) |
+| Mods (for the tablet) | Vellum's mods for a linked tablet, for administrators (see below) |
 
 WebDAV is tested against Nextcloud, FTP against vsftpd with and without TLS, on every change. For a server with a
 self-signed certificate (a NAS, often), tick **Accept an invalid TLS certificate**.
@@ -52,7 +52,7 @@ the container, so mount it into the container first). The integration cannot rea
 
 The server reads the share itself over SMB 2 or 3, so nothing is mounted on its machine. Enter the NAS's address
 (`nas.example.com`, `192.0.2.10`, or with a port, `192.0.2.10:4450`), the share's name, the folder in the share (empty
-for all of it), and a user of the NAS with its password; `DOMAIN\user` signs in to a domain. **Test connection** signs
+for all of it), and a user of the NAS with its password; `DOMAIN\user` signs in to a domain. **Test** signs
 in and lists the folder, and says in a line what it found or why it cannot connect:
 
 | It says | What to do |
@@ -75,21 +75,58 @@ on SMB2 or SMB3 in its settings. The password is kept in the account's `.userpro
 passwords; the web ui only shows that one is saved, and leaving the box empty when editing keeps it. The dot before the
 NAS's name says how its last test or use went.
 
-## Package manager
+## Mods
 
-**Package manager (tablet mods)**, for administrators, installs, upgrades and removes the mods of
-[Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, on a tablet linked under **Devices**.
-Its page has three folders, **Discover**, **Installed** and **Upgrades**, with **Search** and **Upgrade all**; each
-package says **Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**,
-**Upgrade** and **Remove** first show what they bring or take with them: dependencies, the newest version for the
-tablet's software and model, and packages that exclude each other.
+**Mods**, for administrators, installs, upgrades and removes the mods of
+[Vellum](https://github.com/vellum-dev/vellum), the tablet's mod installer, on a linked tablet. It is turned on here,
+under **Connections**, and lives on the tablet's own **Mods** tab, which lists the tablet's mods in one list; each
+says **Installed**, **Update** or nothing when it is not installed. **Install**, **Update**,
+**Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
+tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
+or are removed, after one confirmation that names them all. Its **Home cloud** view lists the pieces this server
+installs itself (Triple-tap, Send to vault, the rmPaprika app, Convert, Keep awake): they install in the same plan as
+Vellum's packages and are removed on the tablet's page ([tablet-link.md](../remarkable/tablet-link.md#extras)). Keep
+awake is never chosen by default: the tablet stays unlocked and uses battery while it is on, and installing it restarts
+nothing.
+
+At the top of the list are the search, the order (popular, recently updated, new, name), **Settings**, the views
+(**All**, **Home cloud**, **Installed**, **Updates**, **Starred**), and what narrows the list: a kind, a developer, only
+what fits the tablet, and hiding what is no longer kept up. **Settings** opens the settings for mods on a page of their
+own: the daily look for updates, reading the mod list and the tablet again, and turning mods off on this server. The
+categories, developers, release dates and maintenance come from Vellum's package metadata and the downloads from its
+statistics; both are unsigned, so they only sort and filter the list.
+
+A package's name opens its page, beside the list on a wide window and over it on a narrower one. Its top shows the
+README's pictures. **About** shows:
+
+- whether it works on the tablet, and the models and software its newest version is for;
+- its kind, author, licence, size, release dates and downloads;
+- what it needs and what it excludes;
+- links to its project and to support its developer.
+
+**Versions** lists every version with the models and software it needs and whether it fits the tablet. **Readme**
+and **Changelog** show the files Vellum's metadata links for it.
+
+What fits comes from Vellum's signed index. The server reads a README, a changelog and the README's pictures from
+`raw.githubusercontent.com` only, when a preview opens them; the browser asks this server alone. A picture must be
+PNG, JPEG, GIF or WebP, at most 4 MB; a text at most 512 KB. Copies are kept in `mods/previews` in the data folder, at
+most 64 MB, the oldest dropped first. The README's own HTML is left out, except its pictures. A README kept on
+another host is shown as a link.
+
+A tablet whose interface was started several times in the last 10 minutes holds Vellum back, as Vellum may start it
+again. The page then says when the tablet lets it through. Where the tablet's link waits for that guard,
+**Run it then** keeps the action on the server and runs it at the time the page shows, when the tablet's interface
+stops while Vellum works. Before it runs, the server checks again that the administrator who asked still is one and
+that the tablet is still theirs. **Cancel** drops it; pressed while it runs, that run finishes and nothing runs after
+it. A newer request replaces the waiting one, and a restart of the server drops it. Other actions of a tablet can wait on the
+server too: [tablet-queue.md](tablet-queue.md).
 
 The server reads Vellum's package list itself and uses it only when its signature checks out against Vellum's key,
 which is pinned in the server, and when it is not older than the list read before. Each plan reads the list again,
 as the tablet does next. The package itself is installed by Vellum on the tablet, which checks it against the keys
 the tablet holds. **Check for updates daily** reads it once a day and **Check now** at once; nothing
 about the tablets is sent. The changes run on the tablet through the link
-([tablet-link.md](../remarkable/tablet-link.md#vellum)). Removing the package manager leaves the tablets' packages
+([tablet-link.md](../remarkable/tablet-link.md#vellum)). Removing mods from this server leaves the tablets' mods
 as they are.
 
 ## Dropbox, Google Drive and OneDrive
@@ -98,7 +135,7 @@ These and Slack are not yet confirmed with a real account. They should work once
 an [issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the provider, what you did, and the
 server log around it, with tokens and addresses removed.
 
-Each person connects their own account: **Add integration**, choose the kind in the dropdown, give it a name, then **Connect**. The
+Each person connects their own account: **Add a connection**, the provider, a name, then **Connect**. The
 provider asks you to sign in and allow access, and sends you back to the web app. The reMarkable then browses that
 account's PDF and EPUB files and saves to it. Google Docs, Sheets and Slides are offered as PDF.
 
@@ -106,7 +143,7 @@ The server needs an app of its own at each provider, registered once by its admi
 redirect address, the web app's address followed by `/ui/api/integrations/oauth/callback`, for example
 `https://rmfakecloud.example.com/ui/api/integrations/oauth/callback`. Providers accept a redirect address on HTTPS only.
 
-For an administrator, the **Add integration** dialog walks through the setup of a provider that is not set up yet: the
+For an administrator, a provider that is not set up yet opens a page that walks through its setup: the
 pages to open, the redirect address of your server to copy, and two boxes for the app's keys that fill in the lines to
 add to `.env`. The keys stay in the browser; the server reads them from `.env` after a restart.
 
@@ -128,7 +165,7 @@ Pages the reMarkable shares go to one channel, posted by a Slack app of your own
 2. Under **OAuth & Permissions**, add the bot token scope `files:write`, then **Install to Workspace**. Copy the **Bot
    User OAuth Token** (`xoxb-...`).
 3. In Slack, invite the app to the channel (`/invite @your-app`), and copy the channel's id from its details.
-4. In the web app, **Add integration**, **Slack**: the token and the channel id.
+4. In the web app, **Add a connection**, **Slack**: the token and the channel id.
 
 The page is uploaded with Slack's [file upload methods](https://docs.slack.dev/reference/methods/files.getUploadURLExternal)
 and posted with the comment "A page from the reMarkable". The handwriting is not transcribed; reMarkable's own Slack

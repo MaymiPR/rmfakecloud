@@ -2,7 +2,7 @@
 # then run: docker compose up -d. docs/INSTALL.md describes every step.
 services:
   rmfakecloud:
-    # a version (or a digest) you chose: latest changes under you with every change to the project
+    # a release's tag (v1.2.0) or a digest you chose: latest changes under you with every change to the project
     image: ghcr.io/maymipr/rmfakecloud-rs:CHANGE_ME
     container_name: rmfakecloud
     restart: unless-stopped
@@ -20,8 +20,9 @@ services:
       # the web ui, the sync api and the notifications, on this machine only: put an HTTPS reverse proxy on the same
       # machine in front of it. A proxy elsewhere needs the address it reaches this one at in place of 127.0.0.1.
       - "127.0.0.1:3000:3000"
-      # Screen sharing on reMarkable software before 3.27 needs MQTT on 8883, with TLS_CERT and TLS_KEY set
-      # (docs/CONFIGURATION.md, Screen sharing); software 3.27 and later does not use it
+      # Screen sharing on reMarkable software before 3.27 needs MQTT on 8883. Publish it only with TLS_CERT and
+      # TLS_KEY set, by adding - "8883:8883" here: without them MQTT is plain and listens inside the container only
+      # (docs/CONFIGURATION.md, Screen sharing). Software 3.27 and later does not use it
     volumes:
       # everything the server keeps: accounts, documents, history
       - ./data:/data

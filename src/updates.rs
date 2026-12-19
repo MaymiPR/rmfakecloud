@@ -81,7 +81,8 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The release tag the latest release redirects to; empty when the repository has none yet.
+/// The release tag the latest release redirects to; empty when the repository has none yet. A tag is a version with a
+/// leading v (`v1.2.0`); the releases up to 1.1.0 have none.
 fn tag_of(location: &str) -> Option<String> {
     let tag = location.split("/releases/tag/").nth(1)?.split(['?', '#', '/']).next()?;
     Some(tag.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')).collect()).filter(|t: &String| !t.is_empty())
@@ -105,7 +106,8 @@ fn main_of(refs: &str) -> Option<String> {
     })
 }
 
-/// The numbers of a version and whether it is a pre-release ("1.2.3-rc.1"): a pre-release comes before its release.
+/// The numbers of a version or of a release's tag, and whether it is a pre-release ("1.2.3-rc.1"): a pre-release
+/// comes before its release, and a leading v counts for nothing.
 fn version_key(v: &str) -> (Vec<u64>, bool) {
     let v = v.trim().trim_start_matches('v');
     let (main, pre) = v.split_once('-').map_or((v, false), |(m, _)| (m, true));
@@ -119,7 +121,8 @@ fn newer(published: &str, running: &str) -> bool {
 /// The update to show, if any: a newer release, or for an image of the `latest` channel a newer commit on main.
 fn available(s: &Saved, version: &str, channel: &str, revision: &str) -> Option<String> {
     if newer(&s.release, version) {
-        return Some(s.release.clone());
+        // shown as the running version is: the number without the tag's v
+        return Some(s.release.trim_start_matches('v').to_string());
     }
     if channel == "latest" && !revision.is_empty() && s.main.len() >= revision.len() && !s.main.starts_with(&revision.to_ascii_lowercase()) {
         return Some(format!("latest, {}", &s.main[..7]));
@@ -178,6 +181,11 @@ pub fn start(data_dir: PathBuf) {
     });
 }
 
+/// The version a check found that is newer than this one, from the last check kept on disk: nothing is asked here.
+pub fn available_now() -> Option<String> {
+    available(&load(), env!("CARGO_PKG_VERSION"), crate::api::CHANNEL.unwrap_or(""), crate::api::REVISION.unwrap_or(""))
+}
+
 fn view(s: &Saved) -> serde_json::Value {
     let revision = crate::api::REVISION.unwrap_or("");
     let channel = crate::api::CHANNEL.unwrap_or("");
@@ -222,6 +230,7 @@ mod tests {
     #[test]
     fn the_latest_release_is_read_from_where_it_redirects() {
         assert_eq!(tag_of("https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/1.4.0").as_deref(), Some("1.4.0"));
+        assert_eq!(tag_of("https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/v1.4.0").as_deref(), Some("v1.4.0"));
         assert_eq!(tag_of("https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/1.4.0-rc.1?x=1").as_deref(), Some("1.4.0-rc.1"));
         assert_eq!(tag_of("https://github.com/MaymiPR/rmfakecloud-rs/releases"), None, "no release yet");
         assert_eq!(tag_of("https://github.com/MaymiPR/rmfakecloud-rs/releases/tag/<b>").as_deref(), Some("b"), "only a tag's characters are kept");
@@ -247,6 +256,14 @@ mod tests {
         assert_eq!(available(&s("1.4.0", ""), "1.4.0-rc.1", "", ""), Some("1.4.0".into()), "a release after its candidate");
         assert_eq!(available(&s("1.4.0-rc.1", ""), "1.4.0", "", ""), None);
         assert_eq!(available(&s("", ""), "1.3.2", "", ""), None, "nothing known");
+        // a tag with a leading v and one without compare alike, and the update is named by its number
+        assert_eq!(available(&s("v1.2.0", ""), "1.1.0", "", ""), Some("1.2.0".into()));
+        assert_eq!(available(&s("v1.2.0", ""), "1.2.0", "", ""), None);
+        assert_eq!(available(&s("v1.10.0", ""), "1.9.3", "", ""), Some("1.10.0".into()));
+        assert_eq!(available(&s("v1.2.0-rc.1", ""), "1.2.0", "", ""), None);
+        assert_eq!(available(&s("v1.2.0", ""), "1.2.0-rc.1", "", ""), Some("1.2.0".into()));
+        assert_eq!(available(&s("1.1.0", ""), "1.2.0", "", ""), None, "an older tag without the v is still older");
+        assert_eq!(available(&s("1.1.0", ""), "1.0.0", "", ""), Some("1.1.0".into()));
         let head = "abcdef0123456789abcdef0123456789abcdef01";
         assert_eq!(available(&s("1.3.2", head), "1.3.2", "latest", "abcdef0"), None, "the latest image of main's head");
         assert_eq!(available(&s("1.3.2", head), "1.3.2", "latest", "1234567"), Some("latest, abcdef0".into()));

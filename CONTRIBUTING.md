@@ -1,8 +1,8 @@
 # Contributing to rmfakecloud-rs
 
 How to build, test, change and release. The repository follows the layout, naming and document rules of the
-maintainer's other repositories, described in rMObsidian's
-[STANDARDS.md](https://github.com/MaymiPR/rMObsidian/blob/main/STANDARDS.md); the differences are at the end.
+maintainer's other repositories, described in rmObsidian's
+[STANDARDS.md](https://github.com/MaymiPR/rmObsidian/blob/main/STANDARDS.md); the differences are at the end.
 [CLAUDE.md](CLAUDE.md) is the short form for a session.
 
 ## The one rule
@@ -23,12 +23,12 @@ scripts/check.sh --e2e /path/to/rmapi  # also the end-to-end run
 |---|---|
 | unit tests in `src/` | storage, hash tree, tokens, files the Go server wrote, PDF export and `.rm` reading, email, MQTT, calendar feeds, the command line, the Paprika integration against a Paprika inside the test |
 | `tests/parity/` | one scripted session against the Go server and the Rust server, every answer compared |
-| `tests/e2e/` | rmapi against the server, the added features as two users (`features.py`), the web ui in headless Chrome (`ui.py`), with a stand-in for Paprika (`fake_paprika.py`; `RM_PAPRIKA_API` points the server at it) |
+| `tests/e2e/` | rmapi against the server, the added features as two users (`features.py`), the web ui in headless Chrome (`ui.py`, its steps in `ui/` by area), with a stand-in for Paprika (`fake_paprika.py`; `RM_PAPRIKA_API` points the server at it) |
 | `src/real_services.rs` | the integrations, email, NATS and the S3 backup against real servers; run by CI's `services` job, skipped elsewhere (each reads its server's address from an `RM_IT_*` variable) |
 | `.github/workflows/ci.yml`, job `helm` | the helm chart linted, rendered and installed on a kind cluster |
 | `tests/fixtures/` | `.rm` sample pages from rmc's test suite, and files the Go server wrote |
 
-A change to what the server does comes with a test. A change to the web ui comes with a step in `tests/e2e/ui.py`.
+A change to what the server does comes with a test. A change to the web ui comes with a step in `tests/e2e/ui/`, in the file of its area.
 
 ## Changing the code
 
@@ -44,7 +44,7 @@ A change to what the server does comes with a test. A change to the web ui comes
 
 ## Security fixes
 
-The same flow serves all six repositories of the project (this one, rmapi-rs, rMObsidian, rMPaprika,
+The same flow serves all six repositories of the project (this one, rmapi-rs, rmObsidian, rmPaprika,
 rmfakecloud-proxy-rs and xovi-tripletap-rs):
 
 1. A report arrives through **Report a vulnerability**. Answer within 7 days and open a draft security advisory for
@@ -65,9 +65,13 @@ Never describe an unfixed weakness in a public issue, pull request, commit messa
 2. Open the checklist as an issue:
    `gh issue create --title "Release x.y.z checklist" --body-file .github/RELEASE_CHECKLIST.md`, and tick it.
 3. Set the version in `Cargo.toml` (and run `cargo build` so `Cargo.lock` follows), date the CHANGELOG section as
-   `## x.y.z (YYYY-MM-DD)`, commit and push `main`.
-4. On approval, tag the commit with the bare version (`0.2.0`, no `v`) and push the tag. Build and release publishes
-   `ghcr.io/maymipr/rmfakecloud-rs:x.y.z` for amd64 and arm64.
+   `## x.y.z (YYYY-MM-DD)`, set `appVersion` in `helm/Chart.yaml` to the tag, commit and push `main`.
+4. On approval, tag the commit with the version and a leading `v` (`v1.2.0`) and push the tag. Build and release
+   checks the tag against `Cargo.toml`, whose version has no `v`, and publishes `ghcr.io/maymipr/rmfakecloud-rs:vx.y.z`
+   for amd64 and arm64.
+
+The image's tags are `vx.y.z` for a release, `latest` and `sha-<commit>` for every change to `main` that passed CI.
+The releases `1.0.0` and `1.1.0` were tagged without the `v`; their tags and images stay as they are.
 
 ## Repository layout
 
@@ -108,7 +112,8 @@ and paired reMarkables depend on them.
 - The helm chart (`helm/`) is YAML templates, because Kubernetes reads them.
 - `tests/livesync/*.ts` is TypeScript, because it runs inside LiveSync's own library to check that the server writes
   what LiveSync reads.
-- `tests/e2e/mqtt.cjs` is JavaScript, because it checks the server with the MQTT library the web ui uses.
+- `tests/e2e/mqtt.cjs` is JavaScript, because it checks the server's broker with the MQTT library for Node.js
+  (`mqtt`), pinned in its own package in `tests/e2e`.
 - `tests/e2e/ui.py` and `scripts/make_screenshots.py` are Python, because they drive a browser with Playwright.
 - `tests/e2e/features.py` and `tests/e2e/fake_paprika.py` are Python for now; they become a Rust test after the first
   release.
@@ -129,5 +134,8 @@ and paired reMarkables depend on them.
   (gathered by `scripts/changelog.sh`, checked by `scripts/check.sh` and Lint, reverted as
   [its README](changelog.d/README.md) says), because many pull requests open at once all edited the same lines of
   `CHANGELOG.md` and each merge put the others in conflict.
+- Until release 1.2.0 is out, the ruleset on `main` does not require a branch to be up to date before it merges, for
+  the same reason: each merge put every other open pull request behind. A branch is updated by merge only on a real
+  conflict, and `main`'s CI is watched after each merge.
 - CI also runs once a week, for the two dependency jobs and the fuzz job alone, because an advisory can be published
   against a dependency without any change here, and to fuzz each target for ten minutes instead of one.

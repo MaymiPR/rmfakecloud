@@ -1,5 +1,5 @@
 //! The Paprika integration: the pantry and grocery lists of a Paprika 4 account on the reMarkable, the way the
-//! rMPaprika Server does it, inside this server. The rMPaprika app on the reMarkable (an AppLoad app) draws what
+//! rmPaprika Server does it, inside this server. The rmPaprika app on the reMarkable (an AppLoad app) draws what
 //! `GET /paprika/api/state` sends and posts every change back; the server keeps Paprika's cloud in step.
 //!
 //! It is set up in the web ui (Integrations, then Paprika) with the account's e-mail address and password. What is
@@ -113,10 +113,7 @@ fn pace(value: u64, least: u64) -> u64 {
     }
 }
 
-fn sha256(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(s.as_bytes()))
-}
+use crate::util::sha256_hex as sha256;
 
 pub struct Runner {
     uid: String,
@@ -472,15 +469,16 @@ impl Manager {
         serde_json::from_slice(&std::fs::read(self.dir(uid).ok()?.join("config.json")).ok()?).ok()
     }
 
+    /// Whether the user set up Paprika.
+    pub fn connected(&self, uid: &str) -> bool {
+        self.config(uid).is_some()
+    }
+
     fn save_config(&self, uid: &str, c: &Config) -> anyhow::Result<()> {
         let dir = self.dir(uid)?;
         std::fs::create_dir_all(&dir)?;
+        // write_atomic makes it 0600
         crate::storage::write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(c)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir.join("config.json"), std::fs::Permissions::from_mode(0o600));
-        }
         if let Some(r) = self.runner(uid) {
             *r.cfg.lock().unwrap() = c.clone();
         }
@@ -720,7 +718,7 @@ impl Runner {
                 Ok(self.act(&mut core, &[], &[(list, name)]))
             }
             // what the app up to 1.0.0-rc.1 still asks for
-            "write" | "review" => Err(refuse(StatusCode::GONE, "Adding with the pen was removed. Type the item, and install the current rMPaprika app")),
+            "write" | "review" => Err(refuse(StatusCode::GONE, "Adding with the pen was removed. Type the item, and install the current rmPaprika app")),
             "refresh" => self.refresh().await,
             _ => Err(refuse(StatusCode::NOT_FOUND, "no such address")),
         }
@@ -787,6 +785,11 @@ impl Runner {
     }
 }
 
+/// The timers as the app shows them.
+fn timers_answer(r: &Runner) -> Value {
+    r.timers.lock().unwrap().list(cook::now_ms())
+}
+
 fn runner_of(app: &S, headers: &HeaderMap) -> Result<Arc<Runner>, ApiError> {
     let token = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim();
     app.paprika.by_token(token).ok_or_else(|| {
@@ -816,7 +819,7 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         .collect();
     let param = |k: &str| params.get(k).map(String::as_str).unwrap_or("");
     match path.split_once('/') {
-        None if path == "timers" => return reply(StatusCode::OK, r.timers.lock().unwrap().list(cook::now_ms())),
+        None if path == "timers" => return reply(StatusCode::OK, timers_answer(&r)),
         None if path == "recipes" => return reply(StatusCode::OK, r.library.lock().unwrap().list(param("view"), param("sort"), param("q"), param("cookbook"))),
         // the "add to groceries" sheet: each line with its aisle, and whether the pantry or the list has it already
         Some(("recipe", rest)) if rest.ends_with("/groceries") => {
@@ -901,10 +904,9 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
     *r.seen.lock().unwrap() = now();
     // a timer: kept here and never sent to Paprika; the answer is every timer
     if let Some(what) = path.strip_prefix("timers/") {
-        let mut timers = r.timers.lock().unwrap();
-        let t = cook::now_ms();
-        return match timers.change(what, &body, t) {
-            Ok(()) => reply(StatusCode::OK, timers.list(t)),
+        let changed = r.timers.lock().unwrap().change(what, &body, cook::now_ms());
+        return match changed {
+            Ok(()) => reply(StatusCode::OK, timers_answer(&r)),
             Err(e) => refuse(if e == "no such timer" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, &e).into_response(),
         };
     }
@@ -932,9 +934,7 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
 
 // ---------------------------------------------------------------- the web ui
 
-fn err(code: StatusCode, msg: impl std::fmt::Display) -> Response {
-    (code, Json(json!({ "error": msg.to_string() }))).into_response()
-}
+use crate::api::ui::err_json as err;
 
 /// The address the app on the reMarkable is given: its `url`.
 fn app_url(app: &S) -> String {
@@ -946,7 +946,7 @@ async fn overview(State(app): State<S>, web: Web) -> Response {
     let mut out = json!({
         "connected": true, "email": cfg.email, "token": !cfg.token_sha256.is_empty(), "url": app_url(&app),
         "interval": pace(cfg.interval, 15), "idle": pace(cfg.idle, 60), "heartbeat": cfg.heartbeat,
-        // whether the tablet's setup script offers rMPaprika's sidebar entry (false until the package was fetched)
+        // whether the tablet's setup script offers rmPaprika's sidebar entry (false until the package was fetched)
         "sidebarEntry": crate::tablet::rmpaprika_sidebar(false).await.is_some(),
     });
     if let Some(r) = app.paprika.runner(&web.uid) {

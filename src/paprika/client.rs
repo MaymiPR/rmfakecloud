@@ -1,5 +1,5 @@
 //! A small client for Paprika's Cloud Sync API. The API is not published; the addresses and record shapes are the
-//! ones the community wrote down (aarons22/paprika-tools, smartflutist661/paprika) and rMPaprika's server used.
+//! ones the community wrote down (aarons22/paprika-tools, smartflutist661/paprika) and rmPaprika's server used.
 //! Groceries, grocery lists and aisles are under `/v2/sync/`; Paprika 4 keeps the pantry under `/v3/sync/`. A write
 //! is a gzip-compressed JSON array in the multipart field `data`.
 
@@ -166,12 +166,8 @@ impl Client {
         };
         *self.token.lock().unwrap() = Some(token.to_string());
         if let Some(f) = &self.token_file {
+            // write_atomic makes it 0600
             let _ = crate::storage::write_atomic(f, token.as_bytes());
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600));
-            }
         }
         Ok(())
     }

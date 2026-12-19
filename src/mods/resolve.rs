@@ -73,6 +73,13 @@ pub struct Plan {
     pub problems: Vec<String>,
     /// what the owner should know, but does not stop it
     pub notes: Vec<String>,
+    /// the packages Vellum takes away by itself as leftover dependencies, each also said in `notes`: a change of them
+    /// as much as a step's
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+    /// a package it adds or upgrades loads into the tablet's interface (it needs xovi), so the interface has to start
+    /// again to load it; a command-line tool such as jq does not
+    pub restart: bool,
 }
 
 impl<'a> World<'a> {
@@ -130,6 +137,28 @@ impl<'a> World<'a> {
         Some("not for this tablet".into())
     }
 
+    /// Whether a package loads into the tablet's interface: it is xovi, or needs xovi through what it depends on.
+    pub fn loads_in_ui(&self, name: &str) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![name.to_string()];
+        while let Some(n) = todo.pop() {
+            if n == "xovi" {
+                return true;
+            }
+            if !seen.insert(n.clone()) {
+                continue;
+            }
+            let Some(p) = self.best(&n, None).or_else(|| self.record(&n)).or_else(|| self.newest(&n)) else { continue };
+            todo.extend(p.depends.iter().filter(|d| !d.not && !system_name(&d.name)).map(|d| d.name.clone()));
+        }
+        false
+    }
+
+    /// Sets the plan's `restart`: whether a package it adds or upgrades loads into the interface.
+    pub fn mark_restart(&self, plan: &mut Plan) {
+        plan.restart = plan.steps.iter().any(|s| s.verb != "remove" && self.loads_in_ui(&s.name));
+    }
+
     /// Every version of a name, newest first.
     fn versions(&self, name: &str) -> Vec<&'a Package> {
         let mut v: Vec<&Package> = self.index.iter().filter(|p| p.name == name).collect();
@@ -172,7 +201,7 @@ impl<'a> World<'a> {
             return;
         }
         // held while its dependencies are added, so a loop ends
-        chosen.push((p, why.clone()));
+        chosen.push((p, why));
         let at = chosen.len() - 1;
         for d in p.depends.iter().filter(|d| !d.not && !system_name(&d.name)) {
             if chosen.iter().any(|(c, _)| Self::meets(c, d)) || self.installed_meeting(d).is_some() {
@@ -390,6 +419,7 @@ impl<'a> World<'a> {
         }
         for n in self.installed.keys().filter(|n| !going.contains(*n) && !kept.contains(*n) && !self.world.contains(*n)) {
             plan.notes.push(format!("Vellum also removes {n}, which nothing else needs"));
+            plan.also.push(n.clone());
         }
         plan
     }

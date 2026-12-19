@@ -2,7 +2,7 @@
 
 The pictures the README and the documents show, made by
 [`scripts/make_screenshots.py`](../../scripts/make_screenshots.py) from a server of this repository with sample
-content: rmc's sample pages as notebooks, PDFs written by the script, an example device. The integration pages are
+content: rmc's sample pages as notebooks, PDFs written by the script, an example device. The connection pages are
 shown with sample answers in place of a vault and a Paprika account. Nothing of a real installation is in them.
 
 | File | Shows |
@@ -12,11 +12,11 @@ shown with sample answers in place of a vault and a Paprika account. Nothing of 
 | `reader-text.png` | A notebook with typed text, a bullet and check boxes, on a lined template |
 | `upload-to-folder.png` | A file from the computer dragged onto a folder |
 | `download.png` | Two documents ticked, and the download dialog |
-| `devices.png` | The pairing code and a paired device |
+| `devices.png` | Devices and apps, with a paired tablet |
 | `activity.png` | An account's history |
 | `archive.png` | An archived document |
-| `users.png` | Users and server |
+| `users.png` | Users |
 | `phone.png` | My files on a phone-sized screen |
-| `obsidian.png`, `obsidian-guide.png` | The Obsidian settings, and the steps of its guide for the reMarkable's menu entries, opened from **Steps** |
-| `paprika.png`, `paprika-guide.png` | The Paprika page, and its guide for the app on the reMarkable |
-| `integrations.png` | Integrations, with an Obsidian vault and Paprika connected |
+| `obsidian.png` | The Obsidian settings, with a removal that waits for you |
+| `paprika.png` | The Paprika page: the status, the app on the tablet and how often |
+| `integrations.png` | Connections, with an Obsidian vault and Paprika connected |

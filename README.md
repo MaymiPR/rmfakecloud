@@ -53,20 +53,20 @@ original Go server stays in the repository as the reference: every change is che
 - **More than one person.** Accounts with administrators, a copy of a document shared with someone else's reMarkable,
   each person's history and sent emails.
 - **Live.** The page follows every sync as it happens.
-- **Your tablet from the browser.** **Devices**, **Add a tablet** links a reMarkable over SSH with a key that runs only
+- **Your tablet from the browser.** **Settings**, **Devices and apps**, **Add a tablet** links a reMarkable over SSH with a key that runs only
   fixed actions, writes the interface patches, the cloud proxy and a pairing code, and pairs it. The tablet's own page
   then shows its sync, link, software, mods and automatic updates as they are, in folders, and installs or updates
-  each piece it offers (the patches, the cloud proxy, triple-tap, Send to vault, the rMPaprika app, the converter)
+  each piece it offers (the patches, the cloud proxy, triple-tap, Send to vault, the rmPaprika app, the converter)
   with one button. It checks each client's token on the tablet and repairs a refused one with **Repair**, and says
   whether the tablet's software is **Tested** or **Not tested**. **Tools** has the tablet's own **Settings**,
   **Backups** kept on the server, and **Files**, which keeps keys, passwords and the link's own files back; a Paper
-  Pro's **OS** folder checks the other system slot, picks the slot the next restart boots and installs a reMarkable
-  OS image; **Over Tailscale** reaches the tablet away from home
+  Pro's **Software** tab checks the other system slot, picks the slot the next restart boots and installs a reMarkable
+  OS image; **Over Tailscale** reaches the tablet at its Tailscale address, at home or away
   ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). Not yet run on a real tablet: the OS slot controls,
   putting a backup back and Over Tailscale. **Install anyway**, for software not tested, is built and stays off.
 - **Convert on the reMarkable.** `rm-convert` runs on the tablet itself and makes a notebook of a PDF or a PDF of a
   notebook, with no server and no Wi-Fi ([usage/convert.md](docs/usage/convert.md)).
-- **Package manager.** Vellum's mods for a linked tablet, in Discover, Installed and Upgrades, with what an install,
+- **Mods.** Vellum's mods for a linked tablet, in Discover, Installed and Upgrades, with what an install,
   upgrade or removal brings or takes with it shown first; the package list is used only when Vellum's signature checks
   out ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md#vellum)).
 - **Home cloud on the reMarkable.** The reMarkable's cloud settings become a Home cloud page with **Sync now**, the
@@ -75,11 +75,11 @@ original Go server stays in the repository as the reference: every change is che
   handwriting, and edits go both ways, with the vault synced by Self-hosted LiveSync. On the reMarkable, any PDF or
   notebook switches form, **Send to vault** and **Send by email** put a document into the vault's inbox, and the
   vault shows under **Import files** ([usage/obsidian.md](docs/usage/obsidian.md)).
-- **Paprika.** The pantry and grocery lists of a Paprika account in the rMPaprika app on the reMarkable, ticks going
+- **Paprika.** The pantry and grocery lists of a Paprika account in the rmPaprika app on the reMarkable, ticks going
   both ways, and the account's recipes: steps with their durations and timers kept on the server, scaled and in US or
   metric units, a recipe's lines onto a grocery list minus what the pantry has, and small edits saved back to Paprika
   ([usage/paprika.md](docs/usage/paprika.md)).
-- **Updates.** **Users and server**, **Updates** says when a newer release is out and gives the two commands that
+- **Updates.** **Settings**, **Server** says when a newer release is out and gives the two commands that
   install it; the server never updates itself.
 
 <p align="center">
@@ -106,18 +106,20 @@ You need a machine with Docker that is always on, an HTTPS address for it, and S
 2. **Put HTTPS in front of it**, for example with Caddy: `reverse_proxy localhost:3000` for your host name.
 3. **Create your account** at your address. A server with no account asks for one, its administrator, with the
    one-time setup code from its log: `docker compose logs rmfakecloud | grep "setup code"`.
-4. **Set up the reMarkable** from **Devices**, **Add a tablet**: the server links the tablet, installs the cloud proxy
+4. **Set up the reMarkable** from **Settings**, **Devices and apps**, **Add a tablet**: the server links the tablet, installs the cloud proxy
    ([rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)) and its patches, and pairs it
    ([remarkable/tablet-link.md](docs/remarkable/tablet-link.md)). **Other ways to connect** has a setup script to run
    from a computer instead, and a pairing code ([remarkable/setup.md](docs/remarkable/setup.md)).
 
-The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. Coming from the original
+The image `ghcr.io/maymipr/rmfakecloud-rs` runs on amd64 and arm64, a Raspberry Pi included. A release is its tag,
+for example `v1.2.0`; `latest` follows every change to the project. Coming from the original
 server: change the image name and keep your data folder and `JWT_SECRET_KEY`.
 
 ## Usage
 
-Everything is in the web app. The sidebar holds your files, the trash, the archive, the history, your devices, screen
-sharing and integrations; administrators also see the accounts and the server log.
+Everything is in the web app. Its top bar has four places: **Tablet** (each tablet's Overview, Mods, Backups,
+Software and Tools), **Documents** (your files, the archive, the trash and the history), **Connections** and
+**Settings** (your account, your devices and, for administrators, the accounts and the server).
 
 | To | Do |
 |---|---|
@@ -125,18 +127,18 @@ sharing and integrations; administrators also see the accounts and the server lo
 | Move | Drag documents onto a folder or onto a part of the path at the top, or **Move** in a document's menu |
 | Download | **Download** in a document's menu, or tick several and **Download**; choose PDF or reMarkable file |
 | Delete | **Move to trash**; **Trash** puts it back or deletes it for good |
-| Keep a document off the reMarkables | **Archive**; **Archive** in the sidebar restores it |
+| Keep a document off the reMarkables | **Archive**; **Archive** under **Documents** restores it |
 | Give someone a copy | **Share a copy** and choose the account (administrators; every account with `RM_SHARING=all`) |
-| Pair a reMarkable or an app | **Devices** shows a one-time code; rename or unpair devices there too |
-| Set up and look after a tablet | **Devices**, **Add a tablet**; then the tablet's page installs, updates and repairs |
-| Back up a tablet, or change its settings or files | The tablet's page, **Tools**: **Backups**, **Settings**, **Files** |
-| Add or update the tablet's mods | **Integrations**, **Add integration**, **Package manager** (administrators) |
-| Connect Obsidian or Paprika | **Integrations**, **Add integration**; its page has the settings and the reMarkable's part |
-| Update the server | **Users and server**, **Updates** shows a newer release and the commands for it |
+| Pair a reMarkable or an app | **Settings**, **Devices and apps** shows a one-time code; rename or unpair devices there too |
+| Set up and look after a tablet | **Settings**, **Devices and apps**, **Add a tablet**; then the tablet's page installs, updates and repairs |
+| Back up a tablet, or change its settings or files | The tablet's **Backups** tab; its **Tools** tab has **Settings** and **Files** |
+| Add or update the tablet's mods | **Connections**, **Add a connection**, **Mods** (administrators); then the tablet's **Mods** tab |
+| Connect Obsidian or Paprika | **Connections**, **Add a connection**; its page has the settings and the reMarkable's part |
+| Update the server | **Settings**, **Server** shows a newer release and the commands for it |
 
 <p align="center">
   <img src="docs/screenshots/download.png" alt="Two documents ticked and the download dialog asking for PDF or reMarkable file" width="49%">
-  <img src="docs/screenshots/devices.png" alt="Devices: the pairing code with its steps, and a paired Paper Pro Move" width="49%">
+  <img src="docs/screenshots/devices.png" alt="Devices and apps: a paired Paper Pro Move, and Add a tablet" width="49%">
 </p>
 
 Accounts can also be managed from the command line, inside the container:
@@ -189,7 +191,7 @@ original project, which tested sync up to software 3.27.1; this version has not 
 Dropbox, Google Drive, OneDrive and Slack follow each provider's documented API and are tested against stand-ins of
 those APIs, but not yet with a real account. They should work once set up; if one does not, please open an
 [issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the provider, what you did, and the lines of
-the server log around it (**Users and server**, **Server log**, **Copy all**), with tokens and addresses removed.
+the server log around it (**Settings**, **Server**, **Log**, **Copy all**), with tokens and addresses removed.
 
 ## Configuration
 
@@ -200,7 +202,7 @@ Settings are environment variables, in `.env` beside `compose.yml`. The ones eve
 | `JWT_SECRET_KEY` | Signs logins and paired devices, at least 32 bytes (`openssl rand -base64 48`). Unset, one is made once and kept in the data folder. Keep it: a new one means pairing every reMarkable again |
 | `STORAGE_URL` | Your HTTPS address, as the reMarkable reaches it, without a port |
 | `RM_HTTPS_COOKIE` | `1` behind an HTTPS reverse proxy |
-| `RM_TRUST_PROXY` | `1` behind a reverse proxy, so the log shows real addresses; `RM_TRUSTED_PROXIES` names the proxy when it does not connect from this machine itself (in a container, the network's gateway) |
+| `RM_TRUST_PROXY` | `1` behind a reverse proxy, so the log shows real addresses; `RM_TRUSTED_PROXIES` names the proxy when it does not connect from this machine itself (another container's own address, or the network's gateway for a proxy on the host) |
 
 Email, handwriting conversion, screen sharing, events for other programs and a live backup to S3-compatible storage
 are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
@@ -238,7 +240,7 @@ from the server's log. The server does not start with a signing key shorter than
 placeholder; without one it makes a key and keeps it in the data folder. Only administrators share documents with
 other accounts, unless `RM_SHARING=all`, and an account's integrations reach this server's own network only when
 it is an administrator's or `RM_OUTBOUND_ALLOW` names the host. Each linked tablet has an SSH key of its own that runs only the link's fixed actions.
-What the server puts on a tablet (the cloud proxy, triple-tap, Send to vault, the rMPaprika app) is downloaded at a
+What the server puts on a tablet (the cloud proxy, triple-tap, Send to vault, the rmPaprika app) is downloaded at a
 pinned version and checked against its sha256. The image is built by GitHub Actions with a provenance attestation
 ([SECURITY.md](SECURITY.md) has the command that checks it).
 

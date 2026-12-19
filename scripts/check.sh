@@ -20,6 +20,7 @@ run() { # name, tool that must exist, command...
 }
 run secrets git scripts/check_secrets.sh
 run tablet-shell git scripts/check_tablet_shell.sh
+run examples bash sh -c 'scripts/check_examples.sh && scripts/check_examples.sh self-test'
 # the CHANGELOG entry files until after 1.2.0 (CONTRIBUTING.md, Deviations): their format, and the gather script's own test
 run changelog bash sh -c 'scripts/changelog.sh check && scripts/changelog.sh self-test'
 run markdown npx npx --yes markdownlint-cli2@0.24.1
@@ -33,7 +34,7 @@ if command -v shellcheck >/dev/null 2>&1; then
     echo "== shellcheck $here here, $pinned in CI"
     [ "$here" = "$pinned" ] || results+=("shellcheck=$here-not-$pinned")
 fi
-run ui pnpm sh -c 'cd ui && pnpm install --frozen-lockfile && pnpm build'
+run ui pnpm sh -c 'cd ui && pnpm install --frozen-lockfile && pnpm test && pnpm build'
 # cargo-deny is built inside CI only (nothing is installed here for it): where it is missing the step says "ci"
 if command -v cargo-deny >/dev/null 2>&1; then run deny cargo cargo deny check; else results+=("deny=ci"); fi
 run ui-audit pnpm sh -c 'cd ui && pnpm audit'

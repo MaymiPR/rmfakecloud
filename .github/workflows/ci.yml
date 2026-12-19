@@ -364,7 +364,7 @@ jobs:
       - name: Build the web ui
         run: |
           npm install --global pnpm@10.28.0
-          cd ui && pnpm install --frozen-lockfile && pnpm build
+          cd ui && pnpm install --frozen-lockfile && pnpm test && pnpm build
 
       - name: Build the server
         run: cargo build --release --locked
@@ -513,8 +513,9 @@ jobs:
 
       - name: Install the chart
         run: |
-          helm install rmfakecloud helm --set rmfakecloud.jwt_secret_key=ci-only-key-of-at-least-thirty-two-bytes --set rmfakecloud.rm_https_cookie=true \
-            --wait --timeout 5m
+          # the chart's own image is the last release; latest is the image of main, which the chart is checked with
+          helm install rmfakecloud helm --set image.tag=latest --set rmfakecloud.jwt_secret_key=ci-only-key-of-at-least-thirty-two-bytes \
+            --set rmfakecloud.rm_https_cookie=true --wait --timeout 5m
           helm test rmfakecloud --logs
           kubectl exec deploy/rmfakecloud -- /rmfakecloud-rs setuser -u tester -p CHANGE_ME_ci_only -a
           # Captured before grep -q reads it, so grep can't end the writer early under pipefail (SC2337).

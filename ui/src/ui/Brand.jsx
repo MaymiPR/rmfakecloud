@@ -1,0 +1,40 @@
+// The owner's own projects' icons, the same drawings as in each project's repository (docs/branding/<name>-icon.svg in
+// MaymiPR/rmObsidian and MaymiPR/rmPaprika): a tablet with the project's sign on its colour. Each has its own
+// background, so it reads the same in light and dark. A kit row, fold or empty state takes one by its name as `icon`.
+const TABLET = <rect x="19" y="7" width="58" height="82" rx="11" stroke="#FFFFFF" strokeWidth="5" />;
+
+const BRANDS = {
+  rmobsidian: {
+    colour: "#5B45C9",
+    sign: (
+      <>
+        {TABLET}
+        <path d="M49.5 23.5 L63 44.5 L56.5 70 L41 72.5 L33 48.5 Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="4" strokeLinejoin="round" />
+        <path d="M47.5 51 L49.9 18.5 M47.5 51 L58.6 74.5 M47.5 51 L28.1 47.7" stroke="#5B45C9" strokeWidth="2.6" />
+      </>
+    ),
+  },
+  rmpaprika: {
+    colour: "#C2301C",
+    sign: (
+      <>
+        {TABLET}
+        <path d="M40 41 C34 45 33 55 38 63 C43 70.5 52 74 62.5 73 C57 68 54.5 62 54.5 54 C54.5 46.5 52.5 41 47.5 39.5 C44.5 38.6 42 39.5 40 41 Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="3" strokeLinejoin="round" />
+        <path d="M44.5 38.5 C44 33.5 46 29.5 51 27.5" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="round" />
+        <path d="M40.5 50 C40 55 42 60 45.5 63.5" stroke="#C2301C" strokeWidth="2.4" strokeLinecap="round" />
+      </>
+    ),
+  },
+};
+
+export const isBrand = (name) => Object.hasOwn(BRANDS, name || "");
+
+export default function Brand({ name, size = 32 }) {
+  const b = BRANDS[name];
+  return (
+    <svg className="brand-icon" viewBox="0 0 124.68 124.68" width={size} height={size} fill="none" aria-hidden="true" data-brand={name}>
+      <rect width="124.68" height="124.68" rx="28.55" fill={b.colour} />
+      <g transform="translate(14.34 14.34)">{b.sign}</g>
+    </svg>
+  );
+}

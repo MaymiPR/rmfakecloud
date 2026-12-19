@@ -8,7 +8,7 @@ import { toast } from "./toast";
 // server answers. A change to those requests changes the pin in the same pull request, so a server never offers a
 // client it does not understand.
 
-// rMObsidian's menu entry for the reMarkable's software 3.29: the commit of MaymiPR/rMObsidian whose entry names the
+// rmObsidian's menu entry for the reMarkable's software 3.29: the commit of MaymiPR/rmObsidian whose entry names the
 // target of a switch ("notebook" or "pdf"), reads the answers "already switched" and "paused", asks what became of a
 // held switch (GET /api/switch/<request>), sends documents to the vault (vaultAddress), works on several selected
 // documents, asking for one after the other, and leaves Archive to server to this server's Home cloud patch, which it
@@ -19,19 +19,39 @@ export const RMOBSIDIAN = {
   sha256: "9b377eab6e900cc59e131988397dd0858e0bb3088394e82642f8df0bf6a31733",
   file: "rmobsidian-3.29.qmd",
   software: "3.29.1",
-  page: "https://github.com/MaymiPR/rMObsidian",
+  page: "https://github.com/MaymiPR/rmObsidian",
 };
-RMOBSIDIAN.url = `https://raw.githubusercontent.com/MaymiPR/rMObsidian/${RMOBSIDIAN.ref}/remarkable/${RMOBSIDIAN.file}`;
+RMOBSIDIAN.url = `https://raw.githubusercontent.com/MaymiPR/rmObsidian/${RMOBSIDIAN.ref}/remarkable/${RMOBSIDIAN.file}`;
 
-// The rMPaprika app: the release of MaymiPR/rMPaprika whose app speaks this server's /paprika/api.
+// The rmPaprika app: the release of MaymiPR/rmPaprika whose app speaks this server's /paprika/api.
 export const RMPAPRIKA = {
   version: "1.0.0-rc.1",
+  // the release's tag: the bare version for 1.0.0-rc.1, with a leading v after it; the files are named by the version
+  tag: "1.0.0-rc.1",
 };
 RMPAPRIKA.file = `rmpaprika-${RMPAPRIKA.version}-remarkable.zip`;
-RMPAPRIKA.page = `https://github.com/MaymiPR/rMPaprika/releases/tag/${RMPAPRIKA.version}`;
-RMPAPRIKA.url = `https://github.com/MaymiPR/rMPaprika/releases/download/${RMPAPRIKA.version}/${RMPAPRIKA.file}`;
+RMPAPRIKA.page = `https://github.com/MaymiPR/rmPaprika/releases/tag/${RMPAPRIKA.tag}`;
+RMPAPRIKA.url = `https://github.com/MaymiPR/rmPaprika/releases/download/${RMPAPRIKA.tag}/${RMPAPRIKA.file}`;
 
-export const copy = (text) => navigator.clipboard.writeText(text)
+// Puts text on the clipboard. The browser's clipboard API exists only over https and on localhost, so over plain
+// http at the server's address the text is copied the older way, from a hidden text field.
+export function writeClipboard(text) {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+  return new Promise((resolve, reject) => {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(field);
+    field.focus();
+    field.select();
+    const ok = document.execCommand("copy");
+    field.remove();
+    if (ok) resolve(); else reject(new Error("copy refused"));
+  });
+}
+
+export const copy = (text) => writeClipboard(text)
   .then(() => toast.success("Copied"))
   .catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
 

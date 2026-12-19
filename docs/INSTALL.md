@@ -15,6 +15,8 @@ original Go server are at the end.
 The machines are named `[server]` (the machine that runs Docker), `[computer]` (where you sit, with a browser) and
 `[reMarkable]` (a shell on the reMarkable, over SSH).
 
+On Kubernetes, the chart in `helm/` installs the server instead of Steps 1 and 2 ([install/helm.md](install/helm.md)).
+
 ## Step 1 `[server]` The folder and its settings
 
 ```sh
@@ -39,9 +41,12 @@ Open `.env` and set:
 - `JWT_SECRET_KEY` to the key `openssl rand` printed. The server does not start while it says `CHANGE_ME` or has
   fewer than 32 characters. Keep it: a new key signs everybody out and every reMarkable has to be paired again.
 - `STORAGE_URL` to your HTTPS address, without a port, for example `https://rmfakecloud.example.com`.
+- `RM_HOME_NETWORKS` to your home network as your router shows it, in place of `192.168.1.0/24`. In a container the
+  server cannot see its own network, so without it any private address is taken as home when a tablet is linked.
 
 Open `compose.yml` and set the image's version in place of `CHANGE_ME`: the newest on the
-[releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), for example `1.2.0`. Keep the port on this
+[releases page](https://github.com/MaymiPR/rmfakecloud-rs/releases), written as its tag, for example `v1.2.0`
+(the releases up to `1.1.0` have no `v`). Keep the port on this
 machine (`127.0.0.1`) or your private network, with the HTTPS proxy of Step 3 in front of it.
 
 An installation made before the image ran as its own user has a `data` folder that belongs to root: the server then
@@ -82,7 +87,8 @@ rmfakecloud.example.com {
 
 Caddy passes the live connections the server uses (WebSocket and server-sent events) as they are. Examples for
 [nginx](install/reverse-proxy/nginx.md) and [Apache](install/reverse-proxy/apache.md) are in this folder, and
-[external-access.md](install/external-access.md) shows a way to reach the server from outside your home network.
+[external-access.md](install/external-access.md) shows a way to reach the server from outside your home network;
+[fail2ban.md](install/fail2ban.md) blocks an address after repeated failed sign-ins.
 
 **Check:** `https://rmfakecloud.example.com` opens the sign-in page in a browser on the `[computer]`.
 
@@ -98,9 +104,9 @@ docker compose logs rmfakecloud | grep "setup code"
 
 [`docker compose logs`](https://docs.docker.com/reference/cli/docker/compose/logs/) prints the service's log. The
 code works once: after the first account, the page signs in.
-That account administers the server. Every other account is added under **Users and server**.
+That account administers the server. Every other account is added under **Settings**, **Users and server**.
 
-**Check:** the sidebar shows **Users and server**.
+**Check:** **Settings** shows **Users and server**.
 
 ## Step 5 `[reMarkable]` Send the cloud traffic to your server
 
@@ -127,11 +133,11 @@ the installer changes.
 
 ## Step 6 `[reMarkable]` Pair the reMarkable
 
-1. In the web ui on the `[computer]`, open **Devices**. It shows a one-time code of eight letters.
+1. In the web ui on the `[computer]`, open **Settings**, **Devices and apps**. It shows a one-time code of eight letters.
 2. On the reMarkable, open **Settings**, then **Account** (on older software: **General**, then **Account**), choose
    to pair or connect, and type the code.
 
-**Check:** **Devices** lists the reMarkable with a green dot before its name; its page says **Connected now**.
+**Check:** **Devices and apps** lists the reMarkable with a green dot before its name; its page says **Connected now**.
 
 ## Page templates
 
@@ -146,18 +152,19 @@ scp 'root@10.11.99.1:/usr/share/remarkable/templates/*.template' .
 ```
 
 [`scp`](https://man.openbsd.org/scp) copies the files over SSH; `10.11.99.1` is the reMarkable's address over USB.
-With the [tablet link](remarkable/tablet-link.md), **Devices**, the tablet's page, **Fetch templates** does the same from the web ui.
-Then, in the web ui, open **Users and server**, **Fonts and templates**, choose **Add templates** and pick every file it
-copied. They are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
+With the [tablet link](remarkable/tablet-link.md), **Settings**, **Users and server**, **Fonts and templates**, **From a tablet** does the same from the web ui.
+Then, in the web ui, open **Settings**, **Users and server**, **Fonts and templates**, choose **Add templates** and pick every file it
+copied. The tab shows the templates and the fonts as two folders, each opening to its whole list sorted by name. They
+are kept in the `templates` folder of the data folder, and they are reMarkable's: keep them to yourself.
 
 ## Fonts
 
 Typed text in PDFs is set in free fonts that come with the server. The server's owner may add their own copies of the
-reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Users and server**, **Fonts and templates**: typed text
+reMarkable's fonts as `.ttf`, `.otf` or `.ttc` files in the web ui, under **Settings**, **Users and server**, **Fonts and templates**: typed text
 is then set in them, and so are the PDFs of notes sent from an Obsidian vault. The tab says which face each file sets,
 refuses a font that is none of the faces typed text uses, and removes a file; the change holds from the next PDF on.
-With the [tablet link](remarkable/tablet-link.md), **Devices**, the tablet's page, **Fetch fonts** fetches them from
-the tablet instead.
+With the [tablet link](remarkable/tablet-link.md), **From a tablet** in the same tab fetches them from the tablet
+instead.
 The files are kept in the `fonts` folder of the data folder, beside `templates`, where they may also be placed by
 hand; the server reads that folder when it starts, and its log names the folder and how many faces it found
 (`Fonts: /data/fonts (6 faces)`). A face the folder lacks stays in the free fonts; the tablet has no SemiBold, so
@@ -193,8 +200,8 @@ docker compose pull && docker compose up -d
 restarts the server with it. `latest` is the newest build of `main` that passed every test. To stay on a release,
 replace `latest` in `compose.yml` with its version.
 
-The server says when there is something to update: **Users and server**, **Updates** shows the version that runs, a
-newer one when there is one with these two commands and **Copy**, and **Check for updates**; the sidebar shows one
+The server says when there is something to update: **Settings**, **Users and server**, **Updates** shows the version that runs, a
+newer one when there is one with these two commands and **Copy**, and **Check for updates**; the top bar shows one
 line under the version until it is installed. A release image looks for a newer release, a `latest` image also for a
 newer commit on `main`. With **Check automatically** on (the default) it checks about once a day. It reads two
 public pages of this repository (where its latest release redirects to, and the branch heads git lists), sends

@@ -1,5 +1,4 @@
 import constants from "../common/constants";
-import { jwtDecode } from "jwt-decode";
 import { tabletWork } from "../ui/tabletBusy";
 import { toast } from "../ui/toast";
 
@@ -21,21 +20,20 @@ class ApiServices {
   }
 
   login(loginData) {
+    // the answer is who signed in; the session itself is the HttpOnly cookie, which the page never reads
     return fetch(`${constants.ROOT_URL}/login`, {
       method: "POST",
-      headers: this.header(),
+      headers: { ...this.header(), Accept: "application/json" },
       body: JSON.stringify(loginData),
     })
       .then((r) => {
         if (!r.ok) {
           throw new Error(r.statusText);
         }
-        return r.text();
+        return r.json();
       })
-      .then((text) => {
-        let user = jwtDecode(text);
+      .then((user) => {
         localStorage.setItem("currentUser", JSON.stringify(user));
-        localStorage.setItem("authToken", text);
         return user;
       });
   }
@@ -44,9 +42,11 @@ class ApiServices {
     fetch(`${constants.ROOT_URL}/logout`);
   }
 
-  upload(parent, files) {
+  // `copy`: a reMarkable document is imported under a new id, beside the one it was exported from
+  upload(parent, files, copy = false) {
     const formData = new FormData();
     formData.append("parent", parent);
+    if (copy) formData.append("copy", "yes");
     files.forEach((f) => {
       // file extensions which are not lowecase break the upload
 
@@ -121,6 +121,14 @@ class ApiServices {
       return r.json();
     });
   }
+  // the sha256 of the setup script this server serves to this page, checked on the reMarkable before it runs
+  setupSum() {
+    return fetch(`${constants.ROOT_URL}/tablet/setup.sha256`, { headers: this.header() }).then((r) => {
+      handleError(r);
+      return r.json();
+    });
+  }
+
   getCode() {
     return fetch(`${constants.ROOT_URL}/newcode`, {
       method: "GET",
@@ -181,7 +189,7 @@ class ApiServices {
     }).then(async (r) => {
       const data = await r.json().catch(() => ({}));
       if (r.status === 401) await handleError(r);
-      if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { pasteCommand: data.pasteCommand, approve: data.approve, reach: data.reach });
+      if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { approve: data.approve, reach: data.reach });
       if (data.crashedOnExit) toast.info("The tablet's interface crashed on its way out and was started again.");
       return data;
     });
@@ -192,7 +200,7 @@ class ApiServices {
   probeTablet(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/probe`, { address }); }
   linkTabletOverTailscale(device, address) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/tailscale`, { address }); }
   relinkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/relink`); }
-  linkTablet(device, password) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password }); }
+  linkTablet(device, password, confirmed) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/link`, { password, confirmed }); }
   checkTablet(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/check`); }
   // the same check, made by the tablet's page as it opens: no toast, buttons untouched; a tablet busy with an action
   // answers that it is busy, and the page keeps what it had
@@ -201,8 +209,9 @@ class ApiServices {
   tabletActionPlan(device, action) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/actions/${action}`); }
   // `replace`: Reinstall, which replaces a file changed on the tablet
   // `anyway`: Install anyway, on software the install was not tested on, named again as the owner's confirmation
-  runTabletAction(device, action, replace, anyway) {
-    const q = [replace && "replace=true", anyway && `anyway=${action}`].filter(Boolean).join("&");
+  // `later`: Update all writes a piece without restarting the interface; the run's last action restarts it once
+  runTabletAction(device, action, replace, anyway, later) {
+    const q = [replace && "replace=true", anyway && `anyway=${action}`, later && "later=true"].filter(Boolean).join("&");
     return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}${q ? `?${q}` : ""}`);
   }
   // a client's config.qml written again with a new token, the interface restarted, the file checked
@@ -210,6 +219,16 @@ class ApiServices {
   tabletConfig(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/config`); }
   setTabletConfig(device, section, key, value) { return this.tabletLink("PUT", `/${encodeURIComponent(device)}/config`, { section, key, value }); }
   restoreTabletConfig(device, copy) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/config/restore`, { copy }); }
+  // the tablet's sleep screen: a PNG, sent as it is
+  setSleepScreen(device, file) {
+    return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/sleep-screen`, { method: "PUT", body: file })
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (r.status === 401) await handleError(r);
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        return data;
+      });
+  }
   // the link's own SSH port on the tablet's tailnet: on, off or state
   switchTabletTailnet(device, what) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/tailnet/${what}`); }
   // the tablet's two system slots: read, the other checked, the next boot switched, an image installed (confirmed)
@@ -217,6 +236,12 @@ class ApiServices {
   tabletSlotsDone(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/done`, undefined, true); }
   checkTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/check/${slot}`); }
   switchTabletSlot(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/switch/${slot}?confirmed=os-switch`); }
+  // reMarkable's images for the tablet's model; one downloaded, checked, sent and written in one press (confirmed),
+  // cancelled before the tablet has it, and the restart that boots it (confirmed)
+  tabletImages(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/os/images`); }
+  installTabletVersion(device, version, confirm) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/install`, { version, confirm, confirmed: "os-install" }); }
+  cancelTabletInstall(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/install/cancel`); }
+  rebootTablet(device, slot) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/os/reboot/${slot}?confirmed=os-reboot`); }
   installTabletImage(device, file, downgrade) {
     return fetch(`${constants.ROOT_URL}/tablets/${encodeURIComponent(device)}/os/image?name=${encodeURIComponent(file.name)}&confirmed=os-install${downgrade ? "&downgrade=yes" : ""}`, { method: "PUT", body: file })
       .then(async (r) => {
@@ -247,7 +272,7 @@ class ApiServices {
   tabletReplaced(device) { return this.tabletLink("GET", `/${encodeURIComponent(device)}/replaced`); }
   finishPutBack(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/finish`); }
   takeBackReplaced(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/replaced/${name}/restore?confirmed=restore`); }
-  restoreTabletBackup(device, name) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore`); }
+  restoreTabletBackup(device, name, otherTablet) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/${name}/restore?confirmed=restore${otherTablet ? "&tablet=other" : ""}`); }
   cancelTabletBackup(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/backups/cancel`, undefined, true); }
   // a backup downloaded before, sent back to be checked and listed; its file name keeps its time
   uploadTabletBackup(device, file) {
@@ -264,6 +289,7 @@ class ApiServices {
   // an action that changes the tablet's own system, named again as the owner's confirmation of this press
   runConfirmedTabletAction(device, action) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/actions/${action}?confirmed=${action}`); }
   unlinkTablet(device) { return this.tabletLink("DELETE", `/${encodeURIComponent(device)}`); }
+  dropOtherKeys(device) { return this.tabletLink("POST", `/${encodeURIComponent(device)}/other-keys/drop`); }
   // a library a device sent that the server holds back until the owner takes it or keeps the one there is
   heldLibrary() { return this.getJson("root/held"); }
   takeHeldLibrary() { return this.send("POST", "root/held/allow"); }
@@ -293,7 +319,13 @@ class ApiServices {
     });
   }
   renameDevice(id, name) { return this.send("PATCH", `devices/${encodeURIComponent(id)}`, { name }); }
-  removeDevice(id) { return this.send("DELETE", `devices/${encodeURIComponent(id)}`); }
+  // Unpair: says whether a linked tablet was told ("told", or "not-told" with the reason) or shows it at its next sync
+  removeDevice(id) {
+    return fetch(`${constants.ROOT_URL}/devices/${encodeURIComponent(id)}`, { method: "DELETE", headers: this.header() })
+      .then((r) => (r.ok ? r.json().catch(() => ({})) : handleError(r)));
+  }
+  // Sync now: the server tells that device to sync; an asleep one is refused with words that say so
+  syncDevice(id) { return this.send("POST", `devices/${encodeURIComponent(id)}/sync`); }
   serverLog() { return this.getJson("admin/logs"); }
   listTemplates() { return this.getJson("templates"); }
   oauthProviders() { return this.getJson("integrations/oauth"); }
@@ -335,11 +367,18 @@ class ApiServices {
   modsRemove() { return this.modsSend("DELETE", ""); }
   modsSettings(patch) { return this.modsSend("PUT", "/settings", patch); }
   modsCheck() { return this.modsSend("POST", "/check"); }
+  // Check OS: which of a tablet's mods work on another software, from its last read
+  modsCheckOs(device, os) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/check-os/${encodeURIComponent(os)}`); }
   modsTablet(device, read) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}${read ? "?read=true" : ""}`); }
+  modsPackageText(device, name, kind) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/packages/${encodeURIComponent(name)}/${kind}`); }
+  modsPackage(device, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/packages/${encodeURIComponent(name)}`); }
   modsPlan(device, verb, name) { return this.getJson(`mods/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}`); }
   // what installing several names does (Vellum's packages and Home cloud items), and the triple-tap answer
   modsSelection(device, names) { return this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/selection`, { names }); }
+  modsStar(name, starred) { return this.modsSend("PUT", `/stars/${encodeURIComponent(name)}`, { starred }); }
   modsOffer(device, tripletap) { return this.modsSend("PUT", `/tablets/${encodeURIComponent(device)}/offer`, { tripletap }); }
+  modsQueue(device, verb, names, seconds) { return this.modsSend("PUT", `/tablets/${encodeURIComponent(device)}/queue?confirmed=${encodeURIComponent(verb)}`, { verb, names, seconds }); }
+  modsUnqueue(device) { return this.modsSend("DELETE", `/tablets/${encodeURIComponent(device)}/queue`); }
   modsRun(device, verb, name) { return tabletWork(this.modsSend("POST", `/tablets/${encodeURIComponent(device)}/${verb}/${encodeURIComponent(name)}?confirmed=${encodeURIComponent(verb)}`)); }
   paprika() { return this.getJson("paprika"); }
   paprikaConnect(email, password) { return this.send("POST", "paprika/connect", { email, password }); }
@@ -451,6 +490,7 @@ class ApiServices {
 
 function removeUser(){
   localStorage.removeItem("currentUser");
+  // left by versions that kept the token in the page
   localStorage.removeItem("authToken");
 }
 function handleError(r) {

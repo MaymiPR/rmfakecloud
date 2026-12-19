@@ -25,7 +25,7 @@ export default function TabletInstall({ action, field, client, name, desc, onDon
   if (!links.length) {
     return (
       <Group heading="On the tablet">
-        <Row name={name} desc={<>Link the tablet in <Link to="/devices">Devices</Link> to install it from here.</>} />
+        <Row name={name} desc={<>Link the tablet in <Link to="/settings/devices">Devices</Link> to install it from here.</>} />
       </Group>
     );
   }
@@ -57,7 +57,7 @@ export default function TabletInstall({ action, field, client, name, desc, onDon
             busy={!!busy || working} onRun={l.tested === false && !l.anyway ? undefined : (replace, anyway) => install(l, replace, anyway)} />
           : (
             <Row key={l.device} name={links.length > 1 ? `${name}, ${l.product}` : name} desc="The tablet link has an update first.">
-              <Link className="btn" to={`/devices/${l.device}`}>Update the link</Link>
+              <Link className="btn" to={`/tablet/${encodeURIComponent(l.device)}`}>Update the link</Link>
             </Row>
           )
       ))}

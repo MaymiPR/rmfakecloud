@@ -1,12 +1,12 @@
 import { useEffect } from "react";
-import { BrowserRouter as Router, Redirect, Route, Switch } from "react-router-dom";
+import { BrowserRouter as Router, Link, Redirect, Route, Switch } from "react-router-dom";
+import { Empty, Group } from "./ui/kit";
 import { pdfjs } from "react-pdf";
 // the worker that reads PDFs off the main thread, bundled as a file of its own
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import apiService from "./services/api.service";
 import { AuthProvider, useAuthState } from "./common/useAuthContext";
-import { logout } from "./common/actions";
 import Role from "./common/Role";
 import Shell from "./ui/Shell";
 import LiveEvents from "./ui/live";
@@ -17,30 +17,49 @@ import Login from "./pages/Login";
 import Documents from "./pages/Documents";
 import Archive from "./pages/Archive";
 import Activity from "./pages/Activity";
-import Devices from "./pages/Devices";
-import Integrations from "./pages/Integrations";
-import Obsidian from "./pages/Obsidian";
-import Paprika from "./pages/Paprika";
-import Mods from "./pages/Mods";
-import Account from "./pages/Account";
-import Admin from "./pages/Admin";
+import Devices from "./pages/settings/Devices";
+import Integrations from "./pages/connections/Connections";
+import Obsidian from "./pages/connections/Obsidian";
+import Paprika from "./pages/connections/Paprika";
+import TabletMods from "./pages/tablet/TabletMods";
+import Account from "./pages/settings/Account";
+import Server from "./pages/settings/Server";
+import UsersPage from "./pages/settings/UsersPage";
+import Drawing from "./pages/settings/Drawing";
 import ScreenShare from "./pages/ScreenShare";
+import Design from "./pages/Design";
+import Settings from "./pages/settings/Settings";
+import Glance from "./pages/tablet/Glance";
+import { AddTabletPage } from "./pages/tablet/AddTablet";
+import { DeviceMoved, ModsMoved, Moved, ToTablet } from "./routes";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 // Pages for signed-in people; `roles` narrows a page to admins.
-function Private({ component: Component, roles, ...rest }) {
-  const { state: { user }, dispatch } = useAuthState();
+// `bare`: the page is the whole screen, without the top bar (Glance)
+function Private({ component: Component, roles, bare, ...rest }) {
+  const { state: { user } } = useAuthState();
   return (
     <Route {...rest} render={(props) => {
       if (!user) return <Redirect to={{ pathname: "/login", state: { from: props.location } }} />;
-      if (roles && user.Roles && roles.indexOf(user.Roles[0]) === -1) {
-        logout(dispatch);
-        return <Redirect to="/login" />;
-      }
-      return <Shell><Component {...props} /></Shell>;
+      // a page for admins, opened by someone else: it says so, and the person stays signed in
+      if (roles && user.Roles && roles.indexOf(user.Roles[0]) === -1) return <Shell><NotAllowed /></Shell>;
+      return bare ? <Component {...props} /> : <Shell><Component {...props} /></Shell>;
     }} />
   );
+}
+
+function NotAllowed() {
+  return (
+    <div className="page read">
+      <Group><Empty icon="shield" title="Only admins see this page" action={<Link className="btn primary" to="/settings">Your settings</Link>}>Ask an admin, or go to your own settings.</Empty></Group>
+    </div>
+  );
+}
+
+// The first run: an admin with no tablet yet gets the steps to add one, with what they get
+function Welcome() {
+  return <AddTabletPage first />;
 }
 
 function NotFound() {
@@ -62,23 +81,44 @@ export default function App() {
       <Router>
         <LiveEvents />
         <Switch>
-          <Redirect exact from="/" to="/documents" />
+          <Redirect exact from="/" to="/tablet" />
+          {/* Tablet: its five tabs; Mods has pages of its own */}
+          <Private path="/glance" bare component={Glance} />
+          <Private path="/welcome" roles={["Admin"]} component={Welcome} />
+          <Private exact path="/tablet" component={ToTablet} />
+          <Private path="/tablet/:deviceId/mods/:page?" component={TabletMods} />
+          <Private path="/mods/:page?" component={ModsMoved} />
+          <Private path="/tablet/:deviceId/:section?" component={Devices} />
+          <Private path="/screenshare" component={ScreenShare} />
+          {/* Documents */}
           <Private path="/documents/:itemId?" component={Documents} />
           <Private path="/trash" component={Documents} />
           <Private path="/archive" component={Archive} />
           <Private path="/activity" component={Activity} />
-          <Private path="/devices/:deviceId?" component={Devices} />
-          <Redirect from="/connect" to="/devices" />
-          <Redirect from="/pair" to="/devices" />
-          <Private path="/screenshare" component={ScreenShare} />
-          <Private path="/integrations/obsidian/:page?" component={Obsidian} />
-          <Private path="/integrations/paprika/:page?" component={Paprika} />
-          <Private path="/integrations/mods/:page?" component={Mods} />
-          <Private path="/integrations" component={Integrations} />
-          <Redirect from="/obsidian" to="/integrations/obsidian" />
-          <Private path="/account" component={Account} />
-          <Redirect from="/profile" to="/account" />
-          <Private path="/admin" roles={[Role.Admin]} component={Admin} />
+          {/* Connections */}
+          <Private path="/connections/obsidian/:page?" component={Obsidian} />
+          <Private path="/connections/paprika/:page?" component={Paprika} />
+          <Private path="/connections" component={Integrations} />
+          {/* Settings */}
+          <Private exact path="/settings" component={Settings} />
+          <Private path="/settings/devices/:deviceId?" component={Devices} />
+          <Private path="/settings/account" component={Account} />
+          <Private path="/settings/server" roles={[Role.Admin]} component={Server} />
+          <Private path="/settings/users" roles={[Role.Admin]} component={UsersPage} />
+          <Private path="/settings/drawing" roles={[Role.Admin]} component={Drawing} />
+          <Private path="/design" roles={[Role.Admin]} component={Design} />
+          {/* older addresses */}
+          <Redirect exact from="/devices/other-ways" to="/settings/devices/other-ways" />
+          <Route path="/devices/:deviceId/:section?" component={DeviceMoved} />
+          <Redirect from="/devices" to="/settings/devices" />
+          <Redirect from="/connect" to="/settings/devices" />
+          <Redirect from="/pair" to="/settings/devices" />
+          <Private path="/integrations/mods/:page?" component={ModsMoved} />
+          <Route path="/integrations" render={() => <Moved from="/integrations" to="/connections" />} />
+          <Redirect from="/obsidian" to="/connections/obsidian" />
+          <Route path="/admin" render={() => <Moved from="/admin" to="/settings/server" />} />
+          <Redirect from="/account" to="/settings/account" />
+          <Redirect from="/profile" to="/settings/account" />
           <Route path="/login" component={Login} />
           <Private component={NotFound} />
         </Switch>

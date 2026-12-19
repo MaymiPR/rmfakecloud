@@ -154,6 +154,59 @@ fn appload_stack() -> Vec<(&'static str, &'static str)> {
 }
 
 #[test]
+fn check_os_says_what_works_on_other_software() {
+    let p = packages();
+    let s = tablet::parse(&state_text(&appload_stack(), &["appload"], &[])).unwrap();
+    let state = |os: &str, n: &str| {
+        let rows = Manager::check_os(&p, &s, os);
+        let r = rows.iter().find(|r| r["name"] == n).unwrap().clone();
+        (r["state"].as_str().unwrap().to_string(), r["version"].as_str().unwrap().to_string())
+    };
+    assert_eq!(state("3.29.1.0", "appload"), ("works".into(), "0.6.0-r2".into()));
+    assert_eq!(state("3.27.0.1", "appload"), ("other".into(), "0.5.3-r3".into()), "an older version fits older software");
+    let rows = Manager::check_os(&p, &s, "3.31.0.1");
+    let appload = rows.iter().find(|r| r["name"] == "appload").unwrap();
+    assert_eq!(appload["state"], "none");
+    assert!(appload["why"].as_str().unwrap().contains("needs software"), "{appload}");
+    assert!(!rows.iter().any(|r| r["name"] == "remarkable-os" || r["name"] == "rmppmove"), "the system's own names are no rows");
+}
+
+#[test]
+fn a_preview_lists_every_version_with_what_it_needs_of_the_tablet() {
+    let p = packages();
+    let s = tablet::parse(&state_text(&appload_stack(), &["appload"], &[])).unwrap();
+    let v = Manager::versions(&p, &s, "appload").unwrap();
+    let row = |i: usize, k: &str| v[i][k].clone();
+    assert_eq!((row(0, "version"), row(1, "version")), (json!("0.6.0-r2"), json!("0.5.3-r3")), "newest first");
+    assert_eq!(row(0, "os"), json!("3.28 or later and before 3.30"));
+    assert_eq!((row(0, "fits"), row(0, "why")), (json!(true), json!("")));
+    assert_eq!(row(1, "fits"), json!(false));
+    assert!(row(1, "why").as_str().unwrap().starts_with("needs software 3.26 or later and before 3.28"), "{}", v[1]);
+    assert_eq!((row(0, "size"), row(0, "built")), (json!(4400000), json!(1794954414)));
+    // a model it is not for, in words
+    let b = Manager::versions(&p, &s, "big-screen-mod").unwrap();
+    assert_eq!((b[0]["models"].clone(), b[0]["notModels"].clone()), (json!([]), json!(["Paper Pro Move"])));
+    assert_eq!(b[0]["fits"], json!(false));
+    assert!(Manager::versions(&p, &s, "not-in-the-index").is_none());
+}
+
+#[test]
+fn a_plan_says_whether_the_interface_has_to_start_again() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    let mut plan = w.install("appload");
+    w.mark_restart(&mut plan);
+    assert!(plan.restart, "appload loads into the interface through xovi");
+    let mut plan = w.install("tailscale");
+    w.mark_restart(&mut plan);
+    assert!(!plan.restart, "a command-line tool needs no restart: {:?}", plan.steps);
+    let w = world_of(&p, "3.29.1.0", &appload_stack(), &["appload"]);
+    let mut plan = w.remove("appload");
+    w.mark_restart(&mut plan);
+    assert!(!plan.restart, "a removal starts nothing");
+}
+
+#[test]
 fn a_removal_takes_what_needs_it_first() {
     let p = packages();
     let w = world_of(&p, "3.29.1.0", &appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
@@ -169,6 +222,7 @@ fn a_removal_takes_what_needs_it_first() {
     let plan = w.remove("appload");
     assert_eq!(steps(&plan), ["remove appload 0.6.0-r2"]);
     assert_eq!(plan.notes, ["Vellum also removes qt-resource-rebuilder, which nothing else needs", "Vellum also removes xovi-extensions, which nothing else needs"]);
+    assert_eq!(plan.also, ["qt-resource-rebuilder", "xovi-extensions"], "and named as data, for what was shown to be checked");
 }
 
 #[test]
@@ -253,7 +307,7 @@ fn rows_carry_the_four_states() {
 #[test]
 fn a_writing_actions_answer_is_read() {
     let out = |code, stdout: &str| Output { code: Some(code), data: Vec::new(), stdout: stdout.into(), stderr: "homecloud-link: why".into() };
-    assert_eq!(tablet::outcome(&out(0, "(1/1) Installing x (1.0)\nOK\nhomecloud-link vellum vellum-add x code=0 ui=started\n")).unwrap(), (0, "started".to_string(), vec!["(1/1) Installing x (1.0)".to_string(), "OK".to_string()]));
+    assert_eq!(tablet::outcome(&out(0, "(1/1) Installing x (1.0)\nOK\nhomecloud-link vellum vellum-add x code=0 ui=started\n")).unwrap(), (0, "started".to_string(), String::new(), vec!["(1/1) Installing x (1.0)".to_string(), "OK".to_string()]));
     assert_eq!(tablet::outcome(&out(0, "ERROR: unable to select packages\nhomecloud-link vellum vellum-add x code=1\n")).unwrap().0, 1);
     assert!(tablet::outcome(&out(5, "")).unwrap_err().contains("another Vellum action"));
     assert!(tablet::outcome(&out(6, "")).unwrap_err().contains("not installed"));
@@ -267,6 +321,10 @@ struct Fake {
     have: Mutex<Vec<(String, String)>>,
     world: Mutex<Vec<String>>,
     calls: Mutex<Vec<String>>,
+    /// the writing actions the start guard lets through before it holds one back, and what it says then on stdout
+    guard: Mutex<Option<(usize, String)>>,
+    /// how long each writing action takes, in milliseconds
+    slow: Mutex<u64>,
 }
 
 impl Fake {
@@ -275,7 +333,14 @@ impl Fake {
             have: Mutex::new(have.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()),
             world: Mutex::new(world.iter().map(|s| s.to_string()).collect()),
             calls: Mutex::new(Vec::new()),
+            guard: Mutex::new(None),
+            slow: Mutex::new(0),
         })
+    }
+
+    /// The start guard lets `n` writing actions through, then holds them back saying `said` on stdout.
+    fn guard_after(&self, n: usize, said: &str) {
+        *self.guard.lock().unwrap() = Some((n, said.to_string()));
     }
 
     fn answer(&self, action: &str, arg: &str) -> Output {
@@ -286,6 +351,19 @@ impl Fake {
         let ok = |lines: &str, code: i32| Output { code: Some(0), data: Vec::new(), stdout: format!("{lines}homecloud-link vellum {action} {arg} code={code} ui=running\n"), stderr: String::new() };
         let p = packages();
         let w = World::new(&p, "3.29.1.0", MOVE, &installed(&pairs), &world);
+        if action != tablet::STATE {
+            if let Some((left, said)) = self.guard.lock().unwrap().as_mut() {
+                if *left == 0 {
+                    return Output {
+                        code: Some(4),
+                        data: Vec::new(),
+                        stdout: said.clone(),
+                        stderr: "homecloud-link: the interface was started 2 times in the last 10 minutes; try again later\n".into(),
+                    };
+                }
+                *left -= 1;
+            }
+        }
         match action {
             tablet::STATE => {
                 let wr: Vec<&str> = world.iter().map(String::as_str).collect();
@@ -306,6 +384,16 @@ impl Fake {
                 }
                 ok(&format!("(1/{0}) Installing {arg}\nOK: {0} packages\n", plan.steps.len()), 0)
             }
+            tablet::DEL if arg.contains(',') => {
+                // one action for several: each one's removal takes only what is named
+                let names: Vec<&str> = arg.split(',').collect();
+                if let Some(n) = names.iter().find(|n| w.remove(n).steps.iter().any(|s| !names.contains(&s.name.as_str()))) {
+                    return ok(&format!("ERROR: {n} is still needed\n"), 1);
+                }
+                self.have.lock().unwrap().retain(|(n, _)| !names.contains(&n.as_str()));
+                self.world.lock().unwrap().retain(|n| !names.contains(&n.as_str()));
+                ok(&format!("(1/{}) Purging {}\n", names.len(), names[0]), 0)
+            }
             tablet::DEL => {
                 if !w.remove(arg).steps.last().is_some_and(|s| s.name == arg) || w.remove(arg).steps.len() > 1 {
                     return ok(&format!("ERROR: {arg} is still needed\n"), 1);
@@ -320,16 +408,36 @@ impl Fake {
 }
 
 fn manager(fake: Arc<Fake>) -> (Arc<Manager>, tempdir::Dir) {
+    manager_of(fake, true)
+}
+
+/// With `joined` false, the link of an older dispatcher: several names in one removal are refused before anything runs.
+fn manager_of(fake: Arc<Fake>, joined: bool) -> (Arc<Manager>, tempdir::Dir) {
     let dir = tempdir::Dir::new();
     std::fs::create_dir_all(dir.0.join("mods")).unwrap();
     std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), SIGNED).unwrap();
     let runner: Runner = Arc::new(move |_device, action, arg| {
         let fake = fake.clone();
-        Box::pin(async move { Ok::<_, LinkError>(fake.answer(action, &arg)) })
+        Box::pin(async move {
+            if !joined && arg.contains(',') {
+                return Err(LinkError::Outdated);
+            }
+            let slow = *fake.slow.lock().unwrap();
+            if action != tablet::STATE && slow > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
+            }
+            Ok::<_, LinkError>(fake.answer(action, &arg))
+        })
     });
     // an address that answers nothing: the index kept here is the one used
     let m = Manager::with_index(&dir.0, runner, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
+    // the server's checks: "owner" may run actions on any tablet, whose dispatcher waits for its guard
+    m.set_checks(checks(|by, _| (by != "owner").then(|| "the account that asked is no longer an administrator".to_string()), crate::link::CRASH_GUARD_DISPATCHER));
     (m, dir)
+}
+
+fn checks(gate: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static, dispatcher: u32) -> Checks {
+    Checks { gate: Arc::new(gate), dispatcher: Arc::new(move |_| dispatcher) }
 }
 
 mod tempdir {
@@ -374,8 +482,215 @@ async fn a_removal_runs_one_action_per_package_in_order() {
     let r = m.act("dev1", "remove", "xovi-extensions").await.unwrap();
     assert_eq!(r["ok"], true, "{r}");
     let calls: Vec<String> = fake.calls.lock().unwrap().iter().filter(|c| c.starts_with(tablet::DEL)).cloned().collect();
-    assert_eq!(calls, ["vellum-del appload", "vellum-del qt-resource-rebuilder", "vellum-del xovi-extensions"]);
+    assert_eq!(calls, ["vellum-del appload,qt-resource-rebuilder,xovi-extensions"], "one action, dependants first");
     assert!(m.tablet("dev1").unwrap().installed.contains_key("xovi"));
+}
+
+#[tokio::test]
+async fn several_removals_are_one_plan_and_run_in_order() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    let (m, _dir) = manager(fake.clone());
+    let (plan, _) = m.plan("dev1", "remove", "appload,tripletap,appload").await.unwrap();
+    assert_eq!(steps(&plan), ["remove appload 0.6.0-r2", "remove tripletap 1.1.1-r1"]);
+    let r = m.act("dev1", "remove", "appload,tripletap").await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let calls: Vec<String> = fake.calls.lock().unwrap().iter().filter(|c| c.starts_with(tablet::DEL)).cloned().collect();
+    assert_eq!(calls, ["vellum-del appload,tripletap"]);
+    // an older dispatcher: one action each, in the plan's order
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    let (m, _dir2) = manager_of(fake.clone(), false);
+    assert_eq!(m.act("dev1", "remove", "appload,tripletap").await.unwrap()["ok"], true);
+    let calls: Vec<String> = fake.calls.lock().unwrap().iter().filter(|c| c.starts_with(tablet::DEL)).cloned().collect();
+    assert_eq!(calls, ["vellum-del appload", "vellum-del tripletap"]);
+    // a problem of one stops them all
+    let (plan, _) = m.plan("dev1", "remove", "xovi,vellum").await.unwrap();
+    assert_eq!(plan.problems, ["vellum is part of Vellum and stays"]);
+}
+
+#[test]
+fn several_names_are_for_a_removal_only() {
+    assert_eq!(Manager::names("remove", "a,b,a").unwrap(), ["a", "b"]);
+    assert_eq!(Manager::names("upgrade", "all").unwrap(), ["all"]);
+    assert!(Manager::names("add", "a,b").is_err() && Manager::names("remove", "a,,b").is_err() && Manager::names("remove", "a;b").is_err());
+    let many: Vec<String> = (0..=MOST_NAMES).map(|i| format!("p{i}")).collect();
+    assert!(Manager::names("remove", &many.join(",")).unwrap_err().contains("at most"));
+}
+
+#[test]
+fn the_start_guard_says_when_it_clears() {
+    let out = |code, stdout: &str, stderr: &str| Output {
+        code: Some(code),
+        data: Vec::new(),
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+    };
+    let said = "homecloud-link: the interface was started 3 times in the last 10 minutes; try again later\n";
+    let w = tablet::held_back(&out(4, "homecloud-link starts count=3 clear-in=401\n", said)).unwrap();
+    assert_eq!((w.count, w.clear_in, w.seconds(), w.when().as_str()), (3, Some(401), 401, "in 7 minutes"));
+    // an older dispatcher says no time: at most the window
+    let w = tablet::held_back(&out(4, "", said)).unwrap();
+    assert_eq!((w.clear_in, w.seconds(), w.when().as_str()), (None, 600, "in up to 10 minutes"));
+    assert_eq!(tablet::held_back(&out(4, "homecloud-link starts count=2 clear-in=30\n", said)).unwrap().when(), "in a minute");
+    // a time past the window is not believed
+    assert_eq!(tablet::held_back(&out(4, "homecloud-link starts count=2 clear-in=9000\n", said)).unwrap().clear_in, None);
+    // another refusal is not the guard
+    assert!(tablet::held_back(&out(4, "", "homecloud-link: the Vellum unit ended without saying how")).is_none());
+    assert!(tablet::held_back(&out(0, "", said)).is_none());
+    // vellum-state says it too, before anything is pressed
+    let s = tablet::parse("homecloud-link vellum-state present=yes os=3.29.1.0\nhomecloud-link starts count=2 clear-in=120\n").unwrap();
+    assert!(!s.starts_clear_at.is_empty());
+    assert!(tablet::parse("homecloud-link vellum-state present=yes os=3.29.1.0\nhomecloud-link starts count=1 clear-in=0\n")
+        .unwrap()
+        .starts_clear_at
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_held_back_removal_says_when_and_what_is_left() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    fake.guard_after(1, "homecloud-link starts count=2 clear-in=401\n");
+    let (m, _dir) = manager_of(fake.clone(), false);
+    let r = m.act("dev1", "remove", "appload,tripletap").await.unwrap();
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["held"], json!({"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": true, "queueable": true}));
+    let error = r["error"].as_str().unwrap();
+    assert!(error.starts_with("Removed appload. ") && error.ends_with("try again in 7 minutes."), "{error}");
+    assert!(!m.tablet("dev1").unwrap().installed.contains_key("appload"));
+}
+
+#[tokio::test]
+async fn a_held_back_update_all_waits_as_one_action() {
+    let mut have = base();
+    have.push(("tailscale", "1.100.0-r0"));
+    let fake = Fake::new(&have, &["tailscale"]);
+    fake.guard_after(0, "homecloud-link starts count=3 clear-in=90\n");
+    let (m, _dir) = manager(fake.clone());
+    let (plan, _) = m.plan("dev1", "upgrade", "all").await.unwrap();
+    assert_eq!(steps(&plan), ["upgrade tailscale 1.104.5-r1"]);
+    let r = m.act("dev1", "upgrade", "all").await.unwrap();
+    assert_eq!(r["held"], json!({"verb": "upgrade", "names": ["all"], "seconds": 90, "exact": true, "queueable": true}), "{r}");
+    assert!(r["error"].as_str().unwrap().ends_with("try again in 2 minutes."), "{r}");
+    let q = m.queue("dev1", "upgrade", vec!["all".into()], 90, "owner").unwrap();
+    assert_eq!(q.names, ["all"]);
+    assert!(m.unqueue("dev1").is_some());
+}
+
+#[tokio::test]
+async fn a_queued_action_runs_once_the_guard_lets_it_and_can_be_cancelled() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    let (m, _dir) = manager(fake.clone());
+    let q = m.queue("dev1", "remove", vec!["appload".into()], 1, "owner").unwrap();
+    assert_eq!((q.verb.as_str(), q.names.as_slice()), ("remove", &["appload".to_string()][..]));
+    assert!(m.queued("dev1").is_some());
+    // cancelled: it never runs
+    m.queue("dev2", "remove", vec!["tripletap".into()], 1, "owner").unwrap();
+    assert!(m.unqueue("dev2") == Some(false) && m.unqueue("dev2").is_none());
+    let mut result = None;
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        result = m.take_queue_result("dev1");
+        if result.is_some() {
+            break;
+        }
+    }
+    let r = result.expect("the queued action ran");
+    assert_eq!((r["ok"].as_bool(), r["names"].clone()), (Some(true), json!(["appload"])), "{r}");
+    assert!(m.queued("dev1").is_none() && m.take_queue_result("dev1").is_none(), "the result is said once");
+    let dels: Vec<String> = fake.calls.lock().unwrap().iter().filter(|c| c.starts_with(tablet::DEL)).cloned().collect();
+    assert_eq!(dels, ["vellum-del appload"]);
+    // held back again: it waits again, with what is left
+    fake.guard_after(0, "homecloud-link starts count=2 clear-in=1\n");
+    let first = m.queue("dev1", "remove", vec!["tripletap".into()], 1, "owner").unwrap();
+    let mut again = None;
+    for _ in 0..200 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        again = m.queued("dev1").filter(|q| q.at != first.at || q.tries > 0);
+        if again.is_some() {
+            break;
+        }
+    }
+    let again = again.unwrap_or_else(|| panic!("it waits again: {:?}", m.take_queue_result("dev1")));
+    assert_eq!(again.names, ["tripletap"]);
+    assert!(m.unqueue("dev1").is_some());
+    assert!(m.queue("dev1", "add", vec!["a".into(), "b".into()], 1, "owner").is_err());
+}
+
+/// Waits up to 5 s for `f` to hold.
+async fn until(f: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if f() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+fn dels(fake: &Fake) -> Vec<String> {
+    fake.calls.lock().unwrap().iter().filter(|c| c.starts_with(tablet::DEL)).cloned().collect()
+}
+
+#[tokio::test]
+async fn a_queued_action_is_checked_again_when_it_comes_due() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    let (m, _dir) = manager(fake.clone());
+    // queued by an administrator who is no longer one when it comes due: not run, and the page says why
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "former").unwrap();
+    assert!(until(|| m.queued("dev1").is_none()).await);
+    let r = m.take_queue_result("dev1").expect("a line for the page");
+    assert_eq!(r["error"], "Not run: the account that asked is no longer an administrator.", "{r}");
+    // a tablet unpaired or unlinked meanwhile: the same
+    m.set_checks(checks(|_, device| (device == "dev1").then(|| "the tablet is no longer paired and linked to that account".to_string()), crate::link::CRASH_GUARD_DISPATCHER));
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "owner").unwrap();
+    assert!(until(|| m.queued("dev1").is_none()).await);
+    assert_eq!(m.take_queue_result("dev1").unwrap()["error"], "Not run: the tablet is no longer paired and linked to that account.");
+    assert!(dels(&fake).is_empty(), "nothing ran on the tablet");
+}
+
+#[tokio::test]
+async fn a_cancel_while_a_try_runs_stops_what_comes_after_it() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    fake.guard_after(0, "homecloud-link starts count=2 clear-in=1\n");
+    *fake.slow.lock().unwrap() = 800;
+    let (m, _dir) = manager(fake.clone());
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "owner").unwrap();
+    assert!(until(|| m.queued("dev1").is_some_and(|q| q.running)).await, "the try runs, and stays listed as running");
+    assert_eq!(m.unqueue("dev1"), Some(true), "Cancel says the try runs now");
+    // the try is held back again, and would wait again: the Cancel wins
+    assert!(until(|| m.take_queue_result("dev1").is_some()).await);
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(m.queued("dev1").is_none(), "nothing waits after a Cancel");
+    assert_eq!(dels(&fake).len(), 1, "one try, none after it");
+}
+
+#[tokio::test]
+async fn a_newer_request_is_never_overwritten_by_an_older_retry() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    fake.guard_after(0, "homecloud-link starts count=2 clear-in=1\n");
+    *fake.slow.lock().unwrap() = 800;
+    let (m, _dir) = manager(fake.clone());
+    m.queue("dev1", "remove", vec!["appload".into()], 1, "owner").unwrap();
+    assert!(until(|| m.queued("dev1").is_some_and(|q| q.running)).await);
+    // asked again while the old try runs: the newest request is the one that waits
+    let newer = m.queue("dev1", "remove", vec!["tripletap".into()], 300, "owner").unwrap();
+    assert!(until(|| m.take_queue_result("dev1").is_some()).await, "the old try ends");
+    let waiting = m.queued("dev1").unwrap();
+    assert_eq!((waiting.names.clone(), waiting.at.clone()), (vec!["tripletap".to_string()], newer.at), "the old try's retry is dropped");
+    assert!(m.unqueue("dev1").is_some());
+}
+
+#[tokio::test]
+async fn nothing_waits_for_a_guard_the_server_cannot_trust() {
+    let fake = Fake::new(&appload_stack(), &["vellum", "mount-utils", "appload", "tripletap"]);
+    fake.guard_after(0, "homecloud-link starts count=2 clear-in=200\n");
+    let (m, _dir) = manager(fake.clone());
+    m.set_checks(checks(|_, _| None, 40));
+    // the answer says when to try again, and that Run it then is not offered
+    let r = m.act("dev1", "remove", "appload").await.unwrap();
+    assert_eq!(r["held"]["queueable"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().ends_with("try again in 4 minutes."), "{r}");
+    assert!(m.queue("dev1", "remove", vec!["appload".into()], 200, "owner").unwrap_err().contains("cannot wait"));
+    assert!(m.queued("dev1").is_none());
 }
 
 #[tokio::test]
@@ -414,8 +729,34 @@ async fn an_upgrade_runs_and_a_failure_says_why() {
     let m = Manager::with_index(&dir.0, failing, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     let r = m.act("dev1", "add", "xovi").await.unwrap();
     assert_eq!(r["ok"], false);
-    assert_eq!(r["error"], "Vellum could not install xovi (exit 1)");
+    assert_eq!(r["error"], "Could not install xovi: Vellum ended with exit code 1.");
     assert_eq!(r["lines"], json!(["ERROR: network error"]));
+}
+
+#[tokio::test]
+async fn a_take_back_that_failed_is_said() {
+    let have = base();
+    let fake = Fake::new(&have, &[]);
+    // the tablet took the add back and that failed, and the interface was not started a 5th time
+    let runner: Runner = Arc::new(move |_d, action, arg| {
+        let fake = fake.clone();
+        Box::pin(async move {
+            if action == tablet::STATE {
+                return Ok(fake.answer(action, &arg));
+            }
+            Ok(Output { code: Some(0), data: Vec::new(), stdout: format!("homecloud-link: the interface did not settle after {action} {arg}; it is taken back\nhomecloud-link vellum {action} {arg} code=7 ui=held back=failed\n"), stderr: String::new() })
+        })
+    });
+    let dir = tempdir::Dir::new();
+    std::fs::create_dir_all(dir.0.join("mods")).unwrap();
+    std::fs::write(dir.0.join("mods/APKINDEX-aarch64.tar.gz"), SIGNED).unwrap();
+    let m = Manager::with_index(&dir.0, runner, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
+    let r = m.act("dev1", "add", "xovi").await.unwrap();
+    assert_eq!(r["ok"], false);
+    let e = r["error"].as_str().unwrap();
+    assert!(e.contains("taking it back failed: the tablet's packages are not as they were") && e.contains("5th start in 10 minutes"), "{e}");
+    assert!(e.starts_with("Could not install xovi: the tablet's interface did not keep running with it,"), "the reason the tablet gave: {e}");
+    assert_eq!(r["ui"], "held");
 }
 
 #[tokio::test]
@@ -518,7 +859,7 @@ fn an_item_brings_the_vellum_packages_it_needs() {
     for n in ["xovi", "qt-resource-rebuilder", "appload"] {
         assert_eq!(names.iter().filter(|x| **x == n).count(), 1, "{n} once in {names:?}");
     }
-    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rMPaprika needs it"), "{:?}", sel.plan.steps);
+    assert!(sel.plan.steps.iter().any(|s| s.name == "appload" && s.why == "rmPaprika app needs it"), "{:?}", sel.plan.steps);
     // the first mod on a tablet never asked offers triple-tap; answered, it is not offered again
     assert!(sel.offer_tripletap);
     assert!(!items::select(&w, &pieces(&[]), &["homecloud-paprika".to_string()], true).offer_tripletap);
@@ -546,6 +887,43 @@ fn several_names_make_one_plan() {
 }
 
 #[test]
+fn keep_awake_is_offered_alone_with_its_battery_line_and_no_restart() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    let names = ["homecloud-keepawake".to_string()];
+    // with no release of it pinned on this server, it is not offered
+    let mut st = pieces(&[]);
+    let mut k = st.values().next().unwrap().clone();
+    k.state = "unavailable";
+    st.insert("keepawake", k);
+    let sel = items::select(&w, &st, &names, false);
+    assert!(sel.plan.problems.iter().any(|p| p == "Keep awake is not offered by this server for this tablet"), "{:?}", sel.plan.problems);
+    // offered, it needs nothing of Vellum's, offers no triple-tap, restarts nothing and says what it costs
+    st.get_mut("keepawake").unwrap().state = "none";
+    let sel = items::select(&w, &st, &names, false);
+    assert!(sel.plan.problems.is_empty() && sel.vellum.is_empty() && sel.plan.steps.is_empty(), "{sel:?}");
+    assert!(!sel.offer_tripletap && !sel.plan.restart);
+    let it = sel.items[0];
+    assert!(!it.restarts && it.note == Some("The tablet stays unlocked and uses battery while this is on."));
+    let row = items::rows(&st).into_iter().find(|r| r["name"] == "homecloud-keepawake").unwrap();
+    assert_eq!((row["title"].as_str(), row["state"].as_str(), row["repair"].as_bool()), (Some("Keep awake"), Some("none"), Some(false)));
+    // a software update took its files: the row says so
+    let mut k = st["keepawake"].clone();
+    k.state = "current";
+    k.repair = true;
+    st.insert("keepawake", k);
+    let row = items::rows(&st).into_iter().find(|r| r["name"] == "homecloud-keepawake").unwrap();
+    assert_eq!((row["state"].as_str(), row["repair"].as_bool()), (Some("installed"), Some(true)));
+}
+
+#[test]
+fn an_items_restart_is_the_links() {
+    for it in items::ITEMS {
+        assert_eq!(it.restarts, crate::link::api::restarts_interface(it.install), "{}", it.name);
+    }
+}
+
+#[test]
 fn the_items_list_says_their_state() {
     let rows = items::rows(&pieces(&["tripletap"]));
     let state = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap()["state"].as_str().unwrap().to_string();
@@ -556,15 +934,66 @@ fn the_items_list_says_their_state() {
 }
 
 #[test]
-fn categories_are_read_from_the_metadata() {
+fn the_filters_are_read_from_the_metadata() {
     let data = br#"{"generated": "x", "packages": {
-        "battery-percentage": {"1.0.0-r0": {"categories": ["ui"]}, "1.1.0-r0": {"categories": ["ui", "utilities"]}},
-        "odd": {"1.0.0-r0": {"categories": ["Has Spaces", "<b>", "fixes"]}},
+        "battery-percentage": {
+            "1.10.0-r0": {"categories": ["ui", "utilities"], "upstream_author": "someone", "status": "maintained", "released": "2026-11-17T22:59:31Z", "first_released": "2026-01-27T18:18:23Z",
+                "maintainer": "Example Keeper <keeper@example.com>", "donateurl": "https://example.com/give",
+                "readmeurl": "https://raw.githubusercontent.com/example/battery/0123abcd/README.md", "changelogurl": null},
+            "1.9.0-r0": {"categories": ["ui"], "upstream_author": "old name", "status": "unmaintained", "released": "2026-01-27T18:18:23Z"}},
+        "odd": {"1.0.0-r0": {"categories": ["Has Spaces", "<b>", "fixes"], "upstream_author": "<script>", "status": "great", "released": "yesterday at noon", "donateurl": "javascript:alert(1)"}},
+        "plain": {"1.0.0-r0": {"donateurl": "http://example.com/give"}},
         "../bad": {"1.0.0-r0": {"categories": ["ui"]}},
         "none": {"1.0.0-r0": {}}}}"#;
-    let c = index::categories(data).unwrap();
-    assert_eq!(c["battery-percentage"], ["ui", "utilities"]);
-    assert_eq!(c["odd"], ["fixes"]);
-    assert!(!c.contains_key("../bad") && !c.contains_key("none"));
-    assert!(index::categories(b"[]").is_err() && index::categories(b"not json").is_err());
+    let m = index::metadata(data).unwrap();
+    let b = &m["battery-percentage"];
+    // categories of every version; the rest of the newest version, by Vellum's version order (1.10 after 1.9)
+    assert_eq!(b.categories, ["ui", "utilities"]);
+    assert_eq!(
+        (b.author.as_str(), b.status.as_str(), b.released.as_str(), b.first_released.as_str()),
+        ("someone", "maintained", "2026-11-17T22:59:31Z", "2026-01-27T18:18:23Z")
+    );
+    // what the page cannot show as it is, is left out
+    assert_eq!(
+        m["odd"],
+        index::Meta {
+            categories: vec!["fixes".into()],
+            ..Default::default()
+        }
+    );
+    assert_eq!((b.maintainer.as_str(), b.donate.as_str()), ("Example Keeper", "https://example.com/give"), "the e-mail address is left out");
+    assert_eq!(m["plain"].donate, "", "only https links");
+    assert_eq!((b.readme.as_str(), b.changelog.as_str()), ("https://raw.githubusercontent.com/example/battery/0123abcd/README.md", ""));
+    assert_eq!(m["none"], index::Meta::default());
+    assert!(!m.contains_key("../bad"));
+    assert!(index::metadata(b"[]").is_err() && index::metadata(b"not json").is_err());
+}
+
+#[test]
+fn stats_are_read_from_vellum() {
+    let data = br#"{"packages": [
+        {"name": "battery-percentage", "total_downloads": {"30d": 120, "all": 900}},
+        {"name": "xovi-extensions", "total_downloads": {"30d": 2884}, "is_framework": true},
+        {"name": "vellum", "total_downloads": {"30d": 40}, "is_bootstrap": true},
+        {"name": "../bad", "total_downloads": {"30d": 1}}]}"#;
+    let s = index::stats(data).unwrap();
+    assert_eq!((s.downloads["battery-percentage"], s.downloads["xovi-extensions"]), (120, 2884));
+    assert_eq!((s.all["battery-percentage"], s.all.get("xovi-extensions")), (900, None));
+    assert!(!s.downloads.contains_key("../bad"));
+    assert_eq!(s.frameworks, ["vellum", "xovi-extensions"]);
+    assert!(index::stats(b"{}").is_err());
+}
+
+#[test]
+fn stars_belong_to_their_account() {
+    let (m, _dir) = manager(Fake::new(&[], &[]));
+    assert_eq!(m.star("a", "appload", true).unwrap(), ["appload"]);
+    m.star("a", "homecloud-converter", true).unwrap();
+    m.star("b", "tailscale", true).unwrap();
+    assert_eq!(m.stars("a"), ["appload", "homecloud-converter"]);
+    assert_eq!(m.stars("b"), ["tailscale"]);
+    // a star twice is one, and an unstar takes it away
+    m.star("a", "appload", true).unwrap();
+    assert_eq!(m.star("a", "appload", false).unwrap(), ["homecloud-converter"]);
+    assert!(m.stars("c").is_empty());
 }

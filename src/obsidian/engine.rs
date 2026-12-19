@@ -1,4 +1,4 @@
-//! One user's integration: a port of the rMObsidian Server's pass (rmobsidian_server.py). Each pass reads the
+//! One user's integration: a port of the rmObsidian Server's pass (rmobsidian_server.py). Each pass reads the
 //! settings, carries out what was asked for, sends notes, keeps notebooks that were switched to editing in step,
 //! brings handwriting back, imports notebooks and sends edits of their page notes, then settles conflicts and
 //! removals and writes the status file. The flows live in `notebooks` (reMarkable to vault) and `notes` (vault to
@@ -31,7 +31,7 @@ pub fn in_inbox(path: &str) -> bool {
     path == top || path.starts_with(&format!("{top}/"))
 }
 /// Folders on the reMarkable that are never brought into the vault: the notes sent from the vault, and the recipes
-/// of rMPaprika (as rMObsidian has it).
+/// of rmPaprika (as rmObsidian has it).
 pub const EXCLUDED_TOP: [&str; 2] = ["Obsidian", "Kitchen"];
 pub const REMOVAL_BRAKE: usize = 5;
 const STATUS_EVERY: f64 = 300.0;
@@ -313,8 +313,15 @@ impl Engine {
                     self.index.remove(&e.path);
                     self.paths_gen += 1;
                 }
-            } else if self.index.insert(e.path.clone(), e).is_none() {
+            } else if !self.index.contains_key(&e.path) {
+                // a new name; when it is a document the index holds under another (a file renamed, its letter case
+                // changed on a device), that entry goes: one document, one name
+                let id = e.id.clone();
+                self.index.retain(|_, old| old.id != id);
+                self.index.insert(e.path.clone(), e);
                 self.paths_gen += 1;
+            } else {
+                self.index.insert(e.path.clone(), e);
             }
         }
         self.since = seq;
@@ -503,23 +510,143 @@ impl Engine {
 
     // ---------------------------------------------------------------- settings and status
 
-    pub async fn read_settings(&mut self) {
+    /// The vault file named `name` whatever the case of its letters: `name` itself when it is there, else another
+    /// spelling of it ("rMObsidian settings.json" for "rmObsidian settings.json").
+    pub fn spelling_of(&self, name: &str) -> Option<String> {
+        if self.exists(name) {
+            return Some(name.to_string());
+        }
+        self.other_spelling(name)
+    }
+
+    /// A vault file whose name is `name` in other letter case, not `name` itself.
+    fn other_spelling(&self, name: &str) -> Option<String> {
+        let low = name.to_lowercase();
+        self.index.keys().find(|k| k.as_str() != name && k.to_lowercase() == low).cloned()
+    }
+
+    /// True when the two names are one document in the vault: LiveSync by default ignores letter case in its ids.
+    fn one_document(&self, a: &str, b: &str) -> bool {
+        matches!((self.vault.settings.document_id(a), self.vault.settings.document_id(b)), (Ok(x), Ok(y)) if x == y)
+    }
+
+    /// Gives the file `from` the name `to`, which differs only in letter case and is the same document: one write
+    /// of the same document, over the revision this pass read, with `data` and the new name. Nothing is deleted, so
+    /// nothing can be half done: the vault holds the document under one name or the other. The write is read back
+    /// under the new name before the index changes; any difference is an error, and the next pass reads the vault
+    /// again.
+    async fn respell(&mut self, from: &str, to: &str, data: &[u8]) -> Result<()> {
+        self.own_rev(from).await?;
+        let rev = self.index.get(from).map(|e| e.rev.clone()).ok_or_else(|| anyhow!("{from} is not in the vault"))?;
+        let mtime = chrono::Utc::now().timestamp_millis();
+        self.vault.write_over(to, data, mtime, super::vault::Over::Rev(&rev)).await?;
+        let (now, back) = self.vault.read_back(to).await?.filter(|(e, _)| e.path == to).ok_or_else(|| anyhow!("{to} is not in the vault under its new name after the write"))?;
+        if back != data {
+            anyhow::bail!("{to} does not read back as written");
+        }
+        self.index.remove(from);
+        self.index.insert(to.to_string(), now);
+        self.paths_gen += 1;
+        Ok(())
+    }
+
+    /// The settings file under another spelling, given `SETTINGS_FILE`'s.
+    ///
+    /// One document (the vault ignores case, LiveSync's default): renamed in place once (`respell`), never deleted.
+    /// A device that writes the old spelling back later keeps it: the file is found whatever its case.
+    ///
+    /// Two files (a vault that keeps case): only the other spelling: written under the new one, read back, and only
+    /// then the other removed. Both: equal, the other is removed; different, the newer (by the vault's time; one that
+    /// is not settings always loses to one that is) is the settings and the other is kept once as `SETTINGS_KEPT`. A
+    /// move cut off after the write leaves both equal, which the next pass finishes. One that can not be read, or is
+    /// not settings while there is no other, is left as it is.
+    /// True when the vault, read again without what this server remembers of it, holds `data` at `path`.
+    async fn reads_back(&self, path: &str, data: &[u8]) -> Result<bool> {
+        Ok(self.vault.read_back(path).await?.is_some_and(|(e, back)| e.path == path && back == data))
+    }
+
+    pub async fn settle_settings_name(&mut self) -> Result<()> {
+        let Some(other) = self.other_spelling(SETTINGS_FILE) else { return Ok(()) };
+        if self.one_document(&other, SETTINGS_FILE) {
+            if self.state.settings_respelled {
+                return Ok(());
+            }
+            let data = self.read(&other).await?;
+            self.respell(&other, SETTINGS_FILE, &data).await?;
+            self.state.settings_respelled = true;
+            self.save_state();
+            self.say(format!("Settings: {other} is now named {SETTINGS_FILE}"));
+            return Ok(());
+        }
+        let old = self.read(&other).await?;
+        let is_settings = |d: &[u8]| serde_json::from_slice::<Value>(d).map(|v| v.is_object()).unwrap_or(false);
+        let old_ok = is_settings(&old);
         if !self.exists(SETTINGS_FILE) {
+            if !old_ok {
+                return Ok(());
+            }
+            self.write(SETTINGS_FILE, &old).await?;
+            if !self.reads_back(SETTINGS_FILE, &old).await? {
+                anyhow::bail!("{SETTINGS_FILE} does not read back as {other}; both stay");
+            }
+            self.delete(&other).await?;
+            self.say(format!("Settings: moved from {other} to {SETTINGS_FILE}"));
+            return Ok(());
+        }
+        let new = self.read(SETTINGS_FILE).await?;
+        if new == old {
+            self.delete(&other).await?;
+            self.say(format!("Settings: {other} removed, {SETTINGS_FILE} holds the same"));
+            return Ok(());
+        }
+        let old_newer = old_ok && (!is_settings(&new) || self.age(&other) < self.age(SETTINGS_FILE));
+        let (kept, winner) = if old_newer { (new, Some(old)) } else { (old, None) };
+        // a name no file has: an earlier kept copy is never written over
+        let keep = (1..).map(|n| if n == 1 { SETTINGS_KEPT.to_string() } else { format!("{SETTINGS_KEPT}.{n}") }).find(|p| self.spelling_of(p).is_none()).unwrap_or_default();
+        self.write(&keep, &kept).await?;
+        if !self.reads_back(&keep, &kept).await? {
+            anyhow::bail!("{keep} does not read back as written; both settings files stay");
+        }
+        if let Some(winner) = winner {
+            self.write(SETTINGS_FILE, &winner).await?;
+            if !self.reads_back(SETTINGS_FILE, &winner).await? {
+                anyhow::bail!("{SETTINGS_FILE} does not read back as {other}; both stay");
+            }
+        }
+        self.delete(&other).await?;
+        self.say(if old_newer {
+            format!("Settings: {other} was newer and is now {SETTINGS_FILE}; the one it replaced is kept as {keep}")
+        } else {
+            format!("Settings: {SETTINGS_FILE} was newer; {other} is kept as {keep}")
+        });
+        Ok(())
+    }
+
+    pub async fn read_settings(&mut self) {
+        if let Err(e) = self.settle_settings_name().await {
+            self.say(format!("Settings: the settings file keeps its old name for now ({e}); tried again next pass"));
+        }
+        let file = self.spelling_of(SETTINGS_FILE).unwrap_or_else(|| SETTINGS_FILE.to_string());
+        self.read_settings_from(&file).await
+    }
+
+    async fn read_settings_from(&mut self, file: &str) {
+        if !self.exists(file) {
             if self.settings_from_file {
-                self.say(format!("{SETTINGS_FILE} is gone: back to the last settings it held"));
+                self.say(format!("{file} is gone: back to the last settings it held"));
             }
             self.settings_from_file = false;
             return;
         }
         // read once per revision: what it held is in `settings` already
-        let rev = self.index.get(SETTINGS_FILE).map(|e| e.rev.clone()).unwrap_or_default();
+        let rev = self.index.get(file).map(|e| e.rev.clone()).unwrap_or_default();
         if self.settings_from_file && !rev.is_empty() && self.seen.lock().unwrap().settings == rev {
             return;
         }
-        let raw = match self.read(SETTINGS_FILE).await {
+        let raw = match self.read(file).await {
             Ok(r) => r,
             Err(e) => {
-                self.say(format!("{SETTINGS_FILE} cannot be read ({e}); keeping the last settings"));
+                self.say(format!("{file} cannot be read ({e}); keeping the last settings"));
                 return;
             }
         };
@@ -527,7 +654,7 @@ impl Engine {
             Ok(v) if v.is_object() => {
                 let s = Settings::from_json(&v);
                 if !self.settings_from_file {
-                    self.say(format!("Settings: read from {SETTINGS_FILE}"));
+                    self.say(format!("Settings: read from {file}"));
                 } else if s.paused != self.settings.paused {
                     self.say(if s.paused { "Settings: paused" } else { "Settings: no longer paused" });
                 }
@@ -538,7 +665,7 @@ impl Engine {
                 self.settings_known = true;
                 self.seen.lock().unwrap().settings = rev;
             }
-            _ => self.say(format!("{SETTINGS_FILE} cannot be read (not a JSON object); keeping the last settings")),
+            _ => self.say(format!("{file} cannot be read (not a JSON object); keeping the last settings")),
         }
     }
 
@@ -547,7 +674,9 @@ impl Engine {
         let v = s.to_json(&self.settings_raw);
         let mut data = serde_json::to_vec_pretty(&v)?;
         data.push(b'\n');
-        self.write(SETTINGS_FILE, &data).await?;
+        // the file wherever it is, whatever the case of its name: a new one only when no spelling of it is there
+        let file = self.spelling_of(SETTINGS_FILE).unwrap_or_else(|| SETTINGS_FILE.to_string());
+        self.write(&file, &data).await?;
         self.settings = s;
         self.state.settings = Some(v.clone());
         self.settings_raw = v;
@@ -616,7 +745,37 @@ impl Engine {
         }
         let mut data = serde_json::to_vec_pretty(&body).unwrap_or_default();
         data.push(b'\n');
-        if let Err(e) = self.write(STATUS_FILE, &data).await {
+        // the status is the server's own file: one under another spelling ("rMObsidian status.json") gets the new
+        // name with this write when it is the same document, and is removed after it when it is another file. That
+        // happens once (`status_respelled`)
+        let written = match self.other_spelling(STATUS_FILE) {
+            None => self.write(STATUS_FILE, &data).await.map(|_| ()),
+            // renamed once already, and a device brought the other spelling back: written where it is, not renamed
+            // again, so the server and a device never rename it back and forth
+            Some(other) if self.state.status_respelled => {
+                let to = if self.one_document(&other, STATUS_FILE) { other } else { STATUS_FILE.to_string() };
+                self.write(&to, &data).await.map(|_| ())
+            }
+            Some(other) => {
+                let w = if self.one_document(&other, STATUS_FILE) {
+                    self.respell(&other, STATUS_FILE, &data).await
+                } else {
+                    let w = self.write(STATUS_FILE, &data).await.map(|_| ());
+                    if w.is_ok() {
+                        if let Err(e) = self.delete(&other).await {
+                            tracing::warn!("obsidian ({}): {other} cannot be removed: {e}", self.uid);
+                        }
+                    }
+                    w
+                };
+                if w.is_ok() {
+                    self.state.status_respelled = true;
+                    self.save_state();
+                }
+                w
+            }
+        };
+        if let Err(e) = written {
             tracing::warn!("obsidian ({}): the status file cannot be written: {e}", self.uid);
             return;
         }

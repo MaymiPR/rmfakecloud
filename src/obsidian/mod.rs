@@ -1,7 +1,7 @@
-//! The Obsidian integration: a reMarkable and an Obsidian vault kept in step, the way rMObsidian does it, inside the
+//! The Obsidian integration: a reMarkable and an Obsidian vault kept in step, the way rmObsidian does it, inside the
 //! server. The vault is read and written where Self-hosted LiveSync keeps it, in CouchDB, so no other server is
 //! needed. It is set up in the web ui (Integrations, then Obsidian) with LiveSync's setup URI; its settings are the
-//! rMObsidian plugin's settings file in the vault, which the web ui's Obsidian page and the plugin both change.
+//! rmObsidian plugin's settings file in the vault, which the web ui's Obsidian page and the plugin both change.
 //!
 //! What is kept per user, in `users/<name>/obsidian/`: `config.json` (the vault's address and keys, and the hash of
 //! the token the reMarkable's menu switch uses) and `state.json` (what was synced).
@@ -179,10 +179,7 @@ fn request_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..6].to_string()
 }
 
-fn sha256(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(s.as_bytes()))
-}
+use crate::util::sha256_hex as sha256;
 
 impl Manager {
     pub fn new(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, db: Arc<crate::db::Db>) -> Arc<Manager> {
@@ -201,12 +198,8 @@ impl Manager {
     fn save_config(&self, uid: &str, c: &Config) -> anyhow::Result<()> {
         let dir = self.dir(uid)?;
         std::fs::create_dir_all(&dir)?;
+        // write_atomic makes it 0600
         crate::storage::write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(c)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir.join("config.json"), std::fs::Permissions::from_mode(0o600));
-        }
         Ok(())
     }
 
@@ -451,9 +444,7 @@ async fn carry_out_held(r: &Runner, hub: &crate::hub::Hub, e: &mut Engine) {
 
 // ---------------------------------------------------------------- the web ui
 
-fn err(code: StatusCode, msg: impl std::fmt::Display) -> Response {
-    (code, Json(json!({ "error": msg.to_string() }))).into_response()
-}
+use crate::api::ui::err_json as err;
 
 fn host_of(uri: &str) -> String {
     uri.split("://").nth(1).unwrap_or(uri).split('/').next().unwrap_or("").rsplit('@').next().unwrap_or("").to_string()
@@ -780,9 +771,8 @@ async fn put_heartbeat(State(app): State<S>, web: Web, body: Bytes) -> Response 
 
 /// Lists the vault under the reMarkable's Import files, or takes it away.
 fn set_import_files(app: &S, uid: &str, on: bool) -> anyhow::Result<()> {
-    let mut u = app.st.get_user(uid)?;
-    if crate::integrations::set_vault_files(&mut u, on) {
-        app.st.update_user(&u)?;
+    let changed = app.st.modify_user_or(uid, |u| if crate::integrations::set_vault_files(u, on) { Ok(()) } else { Err(()) })?;
+    if changed.is_ok() {
         tracing::info!(target: crate::logging::AUDIT, "obsidian ({uid}) [web]: the vault is {} Import files", if on { "listed under" } else { "taken off" });
     }
     Ok(())
@@ -830,8 +820,23 @@ pub fn make_token(app: &S, uid: &str) -> Option<(String, String)> {
     Some((token, qml))
 }
 
-/// The sha256 of the token rMObsidian's menu entry must send, for the tablet link's check of its config.qml; None
+/// The sha256 of the token rmObsidian's menu entry must send, for the tablet link's check of its config.qml; None
 /// when Obsidian is not set up or has no token.
+/// What waits for the account's choice in its Obsidian sync, as the sync last left it: the notes changed in both
+/// places, and how many removals wait for an OK. Nothing is read from the vault here.
+pub fn waits_for_owner(app: &S, uid: &str) -> (Vec<String>, usize) {
+    let Some(r) = app.obsidian.runner(uid) else { return (Vec::new(), 0) };
+    // the engine is busy during a pass: then its last status says it
+    if let Ok(g) = r.engine.try_lock() {
+        if let Some(e) = g.as_ref() {
+            return (e.state.conflicts.iter().map(|c| c.note.clone()).collect(), e.state.waiting.as_ref().map_or(0, |w| w.count));
+        }
+    }
+    let status = r.status.lock().unwrap().clone();
+    let notes = status["conflicts"].as_array().map(|l| l.iter().filter_map(|c| c["note"].as_str().map(String::from)).collect()).unwrap_or_default();
+    (notes, status["waiting"]["count"].as_u64().unwrap_or(0) as usize)
+}
+
 pub fn token_sum(app: &S, uid: &str) -> Option<String> {
     app.obsidian.config(uid).map(|c| c.token_sha256).filter(|s| !s.is_empty())
 }
@@ -846,7 +851,7 @@ pub fn keep_token(app: &S, uid: &str, token: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `config.qml` of rMObsidian's menu patch on the reMarkable: this server's address, the token, and the vault
+/// The `config.qml` of rmObsidian's menu patch on the reMarkable: this server's address, the token, and the vault
 /// address "Send to vault as PDF" and "Send to vault as PNG" send to (without it those entries are not shown). The
 /// entry shows its switch for every document, so nothing says so.
 fn config_qml(url: &str, token: &str, vault: &str) -> String {
@@ -957,7 +962,7 @@ fn menu_user(app: &S, headers: &HeaderMap) -> Result<(String, Arc<Runner>), Resp
 }
 
 /// Who a request of the reMarkable's Home cloud page or menu is from: the cloud patches' token of a tablet still
-/// paired with that account, or else rMObsidian's menu token. The account's Obsidian sync comes with it when the
+/// paired with that account, or else rmObsidian's menu token. The account's Obsidian sync comes with it when the
 /// account has one. A token that is sent and refused is a 401; neither token is ever logged or answered.
 fn tablet_user(app: &S, headers: &HeaderMap) -> Result<(String, Option<Arc<Runner>>), Response> {
     let token = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("").trim();
@@ -978,7 +983,7 @@ fn document_id(raw: &str) -> String {
     raw.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').take(36).collect()
 }
 
-/// POST /obsidian/api/switch {"id", "to"} with "Authorization: Bearer <token>": the API of rMObsidian's tablet patch.
+/// POST /obsidian/api/switch {"id", "to"} with "Authorization: Bearer <token>": the API of rmObsidian's tablet patch.
 /// "to" names what the document becomes, "notebook" or "pdf", so the same request sent twice changes nothing the
 /// second time. "toggle" (the other one) is what patches before the named form send; it is answered as before.
 async fn tablet_switch(State(app): State<S>, headers: HeaderMap, body: Bytes) -> Response {
@@ -1074,7 +1079,7 @@ struct ArchiveReq {
 
 /// GET /api/v1/status (also /obsidian/api/status): what the reMarkable's Home cloud page shows. Anyone learns that
 /// the server answers, its version and the commit it was built from (as `/ui/api/version` tells), nothing more. With
-/// a token (`Authorization: Bearer <token>`), the cloud patches' or rMObsidian's menu's, also, when the account has
+/// a token (`Authorization: Bearer <token>`), the cloud patches' or rmObsidian's menu's, also, when the account has
 /// an Obsidian vault, how its Obsidian sync stands: `paused`, and `livesync` with `state` ("syncing": a pass is running, "connected", "failed":
 /// the last pass failed, "unreachable": the vault's database cannot be opened, or "starting"), `lastSyncAgo` (seconds since the last pass
 /// that finished without an error, while the server runs) and `generation` (the database generation LiveSync marked
