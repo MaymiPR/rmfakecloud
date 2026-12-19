@@ -30,6 +30,8 @@ check(split.locator(".k-pane .k-facts dt").first.inner_text() == "Version" and s
 split.get_by_role("checkbox", name="Choose Bookmarks").check()
 split.get_by_role("checkbox", name="Choose Calendar pages").check()
 check(split.locator(".k-selbar b").inner_text() == "2 chosen", "the selection bar counts what is chosen")
+lead_first = split.locator(".k-row").first.evaluate("(r) => r.firstElementChild.className === 'lead' && !!r.firstElementChild.querySelector('.k-check')")
+check(lead_first, "a row to choose from has its check box first, before the name")
 split.locator(".k-selbar").get_by_role("button", name="Clear").click()
 check(split.locator(".k-selbar").count() == 0 and split.get_by_role("checkbox", name="Choose Bookmarks").is_checked() is False, "Clear empties the choice and the bar goes")
 page.locator("[data-action]").get_by_role("button", name="Back up now").click()
