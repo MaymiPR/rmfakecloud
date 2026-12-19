@@ -577,12 +577,6 @@ page.wait_for_timeout(300)
 held_updates[0].fulfill(status=502, content_type="application/json", body=json.dumps({"error": "the tablet is not reachable"}))
 krow("Install updates by itself").get_by_text("Could not turn on: the tablet is not reachable").wait_for(timeout=15000)
 check(krow("Install updates by itself").get_by_role("button", name="Try again").count() == 1, "a failure says why and offers Try again")
-# while the link's software is older, the button waits and says why: no dialog with nothing to keep for later
-mine["current"] = False
-page.reload()
-krow("Install updates by itself").get_by_text("Update the link's software first").wait_for(timeout=15000)
-check(krow("Install updates by itself").get_by_role("button", name="Turn on").is_disabled(), "a change that can not run now waits beside its reason")
-mine["current"] = True
 page.unroute("**/actions/updates-*")
 mine["system"].update({"autoupdate": "on", "engine": "active"})
 # Tools, Settings: one setting at a time, secrets hidden, each change asked first; or put back from a copy

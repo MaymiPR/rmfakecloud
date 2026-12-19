@@ -35,7 +35,7 @@ const WHY = { color: "var(--c-muted)", fontSize: "var(--fs-sm)", marginRight: "v
 const LINE = { display: "flex", flexWrap: "wrap", gap: "var(--s-2)", alignItems: "center", marginBottom: "var(--s-3)" };
 // why an action that is not press-only can not run now: said beside its button, which waits, since there is nothing
 // to keep for later
-const waitWhy = (busy, link) => (busy ? "Another change runs on it now: this waits until it ends." : !link.current ? "Update the link's software first, on Tools." : "");
+const waitWhy = (busy) => (busy ? "Another change runs on it now: this waits until it ends." : "");
 const INSTALL_STEPS = ["Downloading from reMarkable", "Sending to the tablet", "Writing to standby"];
 
 export function Software({ device, link, busy, name, onLinks }) {
@@ -339,7 +339,7 @@ function Updates({ device, link, busy, onLinks }) {
   if (!sys.os) return null;
   const off = sys.autoupdate === "off" || (!!sys.engine && sys.engine !== "active");
   const stillRuns = sys.autoupdate === "off" && sys.engine === "active";
-  const why = waitWhy(busy, link);
+  const why = waitWhy(busy);
   const turn = (to) => async (report) => {
     report(0);
     const r = await apiService.runConfirmedTabletAction(device, to ? "updates-off" : "updates-on");
@@ -389,7 +389,7 @@ function Changed({ device, link, busy, onLinks }) {
     vellum && "Turning the mods' system parts on again",
     left.includes("proxy") ? "Reconnecting and restarting its app" : "Restarting its app",
   ].filter(Boolean);
-  const why = waitWhy(busy, link);
+  const why = waitWhy(busy);
   const run = async (report) => {
     let at = 0;
     if (left.includes("patches")) { report(at++); await tabletWork(apiService.runTabletAction(device, "install-patches", true)); }
