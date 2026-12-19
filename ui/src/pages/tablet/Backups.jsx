@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import apiService from "../../services/api.service";
 import constants from "../../common/constants";
 import { Action } from "../../ui/action";
-import { Button, Check, Empty, ErrorBox, Group, Label, Loading, Notice, Progress, Result, Row } from "../../ui/kit";
+import { Button, Empty, ErrorBox, Group, Label, Loading, Notice, Progress, Result, Row } from "../../ui/kit";
 import useWhileVisible from "../../ui/useWhileVisible";
 import { ago, size } from "../../ui/time";
 
@@ -238,7 +238,6 @@ export function Backups({ device, link, name }) {
 
 // One kept backup: Put back, Download and Delete, each through the action pattern.
 function BackupRow({ id, name, b, canPutBack, follow, onList, onDone }) {
-  const [other, setOther] = useState(false);
   const day = when(b.name);
   const putBack = {
     kind: "putBack",
@@ -249,17 +248,11 @@ function BackupRow({ id, name, b, canPutBack, follow, onList, onDone }) {
     danger: true,
     go: "Put back",
     steps: STEPS.restore,
-    extra: b.otherTablet && (
-      <>
-        <p className="sheet-text">This backup was made before {name} was reset or replaced. Its documents and settings go onto the tablet linked now.</p>
-        <label className="sheet-text"><Check checked={other} onChange={setOther} label="Put a backup from before the reset on it" /> Put a backup from before the reset on it</label>
-      </>
-    ),
+    // a backup from before a reset goes on only with this ticked; Put back waits for it
+    extra: b.otherTablet && <p className="sheet-text">This backup was made before {name} was reset or replaced. Its documents and settings go onto the tablet linked now.</p>,
+    requires: b.otherTablet ? "Put a backup from before the reset on it" : undefined,
     failed: (e) => `The put back did not finish: ${e.message}`,
     run: async (report) => {
-      const agreed = other;
-      setOther(false);
-      if (b.otherTablet && !agreed) throw new Error("tick the line about the reset first");
       const r = await follow(() => apiService.restoreTabletBackup(id, b.name, b.otherTablet), report);
       return { done: `Put back the backup of ${day}`, sub: r.sub, next: <Button small variant="quiet" onClick={onDone}>Dismiss</Button> };
     },
@@ -295,7 +288,7 @@ function BackupRow({ id, name, b, canPutBack, follow, onList, onDone }) {
             <Action spec={remove} label="Delete">
               {(pressDelete) => (
                 <Row title={day} sub={sub}>
-                  {canPutBack && <Button small onClick={() => { setOther(false); pressPutBack(); }}>Put back</Button>}
+                  {canPutBack && <Button small onClick={pressPutBack}>Put back</Button>}
                   <Button small variant="quiet" icon="download" label={`Download ${day}`} onClick={pressDownload} />
                   <Button small variant="quiet" icon="trash" label={`Delete ${day}`} onClick={pressDelete} />
                 </Row>
