@@ -2,8 +2,8 @@
 // Components). Nothing here reaches the server.
 import { useState } from "react";
 import {
-  Away, Button, Check, Chips, Empty, ErrorBox, Facts, Fold, Group, Label, Loading, Notice, PageHead, Plan, Progress, Result,
-  Row, Select, SelectionBar, Split, Star, Status, Switch, Tag, Tile, Tiles,
+  Away, Button, Check, Chips, Empty, ErrorBox, Facts, Field, Fold, Group, Kinds, Label, Loading, Notice, PageHead, Plan, Progress, Result,
+  Row, Select, SelectionBar, SetupSteps, Split, Star, Status, Switch, Tag, Tile, Tiles,
 } from "../ui/kit";
 import { Action } from "../ui/action";
 import { toast } from "../ui/toast";
@@ -19,6 +19,7 @@ export default function Design() {
   const [away, setAway] = useState(false);
   const [picked, setPicked] = useState(null);
   const [chosen, setChosen] = useState([]);
+  const [address, setAddress] = useState("couchdb");
   const backup = {
     title: "Back up Paper Pro Move now?",
     does: "Copies its documents and settings to this server.",
@@ -88,6 +89,27 @@ export default function Design() {
           <SelectionBar count={chosen.length} onClear={() => setChosen([])}><Button small variant="primary">Install</Button></SelectionBar>
         </Split>
       </div>
+
+      <Label>Fields</Label>
+      <div data-fields style={{ maxWidth: 420 }}>
+        <Field label="Address" help="A name or an address." value={address} onChange={(e) => setAddress(e.target.value)} />
+        <Field label="Password" type="password" autoComplete="off" error={address ? "" : "Fill in the address first."} help="Used once, never kept." />
+        <Field label="Setup link" multiline mono placeholder="obsidian://setuplivesync?settings=CHANGE_ME" />
+      </div>
+
+      <Label>Kinds to add</Label>
+      <Kinds label="Kinds of connection" items={[
+        { to: "/design", icon: "vault", name: "Obsidian", sub: "Notes to the tablet and back." },
+        { to: "/design", icon: "recipe", name: "Paprika", sub: "Recipes and timers." },
+        { to: "/design", icon: "nas", name: "A NAS share", sub: "Files from your network." },
+      ]} />
+
+      <Label>Setup steps</Label>
+      <SetupSteps steps={[
+        { title: "Open Obsidian", body: <p className="muted">On your computer, open the vault.</p> },
+        { title: "Copy its setup link", body: <p className="muted">From Self-hosted LiveSync.</p> },
+        { title: "Paste it here", body: <p className="muted">The tablet gets the notes at its next sync.</p> },
+      ]} />
 
       <Label>The action pattern</Label>
       <Group>

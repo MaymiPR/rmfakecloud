@@ -14,6 +14,13 @@ check(leaks == 0 and page.locator(".k-row .main").count() > 0, "at 375 px no she
 narrow = page.evaluate("() => [...document.querySelectorAll('.k-row:not(.keep) > .main')].filter((e) => e.offsetParent && e.getBoundingClientRect().width < 200).length")
 check(narrow == 0, "at 375 px a row's text keeps the row's width, and its value or buttons go below it: %d squeezed" % narrow)
 page.set_viewport_size({"width": 1280, "height": 800})
+# a field: its label names the input, its help is read with it, and an error takes the help's place in red
+fields = page.locator("[data-fields]")
+check(fields.get_by_label("Address").input_value() == "couchdb" and fields.get_by_label("Address").get_attribute("aria-describedby") is not None, "a field's label names its input and its help is read with it")
+fields.get_by_label("Address").fill("")
+check(fields.locator(".k-field.error [role=alert]").inner_text() == "Fill in the address first." and fields.get_by_label("Password").get_attribute("aria-invalid") == "true", "an error replaces the help and marks the input")
+fields.get_by_label("Address").fill("couchdb")
+check(page.locator(".k-kinds .k-kind").count() == 3 and page.locator(".k-setup-steps > li").count() == 3, "the kinds to add and the numbered setup steps show")
 # a list with its preview: the pane shows the chosen item's facts and plan; the selection bar shows only while
 # something is chosen, and Clear empties it
 split = page.locator("[data-split]")
