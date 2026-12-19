@@ -539,7 +539,7 @@ input[type="radio"] {
   gap: var(--s-3);
 }
 
-.main {
+main.main {
   min-width: 0;
   height: 100%;
   overflow-y: auto;
@@ -1386,7 +1386,7 @@ dialog.sheet .sheet-text {
     display: none;
   }
 
-  .main {
+  main.main {
     padding-bottom: 72px;
   }
 
