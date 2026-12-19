@@ -5510,7 +5510,7 @@ fn a_rust_proxy_install_that_fails_midway_is_taken_back() {
 }
 
 /// The first switch from the Go proxy: its folder is kept aside; a Rust proxy that fails midway, or is installed but
-/// does not run, is replaced by the Go proxy again (its folder back, its own installer run with the address), and
+/// does not run or answer, is replaced by the Go proxy again (its folder back, its own installer run with the address), and
 /// the page is told; when even that fails, the folder stays kept and the page says so. A switch that runs is kept.
 #[test]
 fn a_first_switch_from_the_go_proxy_puts_the_go_proxy_back_when_the_rust_one_does_not_run() {
@@ -5532,6 +5532,8 @@ fn a_first_switch_from_the_go_proxy_puts_the_go_proxy_back_when_the_rust_one_doe
     };
     exec("bin/systemctl", &format!("#!/bin/sh\necho \"systemctl $*\" >> \"{root}/tools.log\"\ncase \"$1\" in is-failed) exit 1 ;; show) echo 0 ;; esac\nexit 0\n"));
     exec("bin/sleep", "#!/bin/sh\nexit 0\n");
+    // the TLS probe: the proxy answers with a trusted certificate unless the file `silent` is there
+    exec("bin/openssl", &format!("#!/bin/sh\ncat >/dev/null\n[ -f \"{root}/silent\" ] || echo 'Verify return code: 0 (ok)'\n"));
     exec(
         "bin/sha256sum",
         &format!("#!/bin/sh\nif grep -q PINNED \"$1\" 2>/dev/null; then echo \"{} $1\"; exit 0; fi\nexec /usr/bin/env -i PATH=/usr/bin:/bin sha256sum \"$@\"\n", super::rstools::PROXY.builds[0].1),
@@ -5575,11 +5577,20 @@ fn a_first_switch_from_the_go_proxy_puts_the_go_proxy_back_when_the_rust_one_doe
     std::fs::write(at("status"), stopped).unwrap();
     let (code, said) = tablet.run_err("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
     assert_eq!(code, Some(4), "{said}");
-    assert!(said.contains("does not run") && said.contains("the Go proxy was put back"), "{said}");
+    assert!(said.contains("does not answer") && said.contains("the Go proxy was put back"), "{said}");
     assert!(is_go());
+    // its service runs, but nothing answers on 127.0.0.1:443: put back the same way
+    go();
+    std::fs::write(at("status"), running).unwrap();
+    std::fs::write(at("silent"), "").unwrap();
+    let (code, said) = tablet.run_err("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    assert!(code == Some(4) && said.contains("the Go proxy was put back"), "{code:?} {said}");
+    assert!(is_go());
+    std::fs::remove_file(at("silent")).unwrap();
 
     // the Go installer fails too: the page is told, and the Go proxy's folder stays kept for a hand to put back
     go();
+    std::fs::write(at("status"), stopped).unwrap();
     std::fs::write(at("gofails"), "").unwrap();
     let (code, said) = tablet.run_err("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
     assert_eq!(code, Some(4), "{said}");

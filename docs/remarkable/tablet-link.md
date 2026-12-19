@@ -249,8 +249,10 @@ install, and the page says so. The proxy's own `uninstall` is never run through 
 
 The first switch from the Go proxy can be taken back. Before it, the dispatcher copies the Go proxy's whole folder
 `/home/root/rmfakecloud/` (its program, certificates, key and installer) to `/home/root/.homecloud/rs/go-proxy/`. The
-switch counts as done only once the Rust proxy's `status` line says `system=yes` and `active=yes`, within 10 seconds;
-the copy is then removed. When the install fails, or the proxy does not run, the dispatcher stops it, puts the folder
+switch counts as done only once, within 10 seconds, the Rust proxy's `status` line says `system=yes certs=ok
+active=yes repair=no` and, where the tablet has [`openssl s_client`](https://docs.openssl.org/master/man1/openssl-s_client/),
+it answers on `127.0.0.1:443` for `my.remarkable.com` with a certificate the trust store accepts; the copy is then
+removed. When the install fails, or the proxy does not answer, the dispatcher stops it, puts the folder
 back and runs the Go installer in it with this server's address, as **Reconnect** did before: that writes the Go
 proxy's service, `/etc/hosts` and its authority in the trust store again and restarts the interface, and the page
 says the Go proxy was put back. When the Go installer fails too, the folder stays in

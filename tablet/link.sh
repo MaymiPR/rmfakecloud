@@ -956,12 +956,20 @@ case $action in
             "rmfakecloud-proxy "*" restart="*) ;;
             *) [ -z "$ok" ] || said="rmfakecloud-proxy-rs did not say how it went"; ok= ;;
         esac
-        # over the Go proxy, done only once its own status says its service runs and its system files are in place
+        # over the Go proxy, done only once its own status says its system files, its certificates and its running
+        # service are in place, and, where the tablet has openssl, it answers on 127.0.0.1:443 for a cloud name with a
+        # certificate the trust store accepts
+        answers() {
+            "$proxy_rs" status </dev/null 2>/dev/null | grep -q '^rmfakecloud-proxy status .* system=yes certs=ok active=yes repair=no' || return 1
+            command -v openssl >/dev/null 2>&1 || return 0
+            echo | openssl s_client -connect 127.0.0.1:443 -servername my.remarkable.com -CAfile /etc/ssl/certs/ca-certificates.crt 2>/dev/null |
+                grep -q 'Verify return code: 0 (ok)'
+        }
         if [ -n "$ok" ] && [ -n "$go_back" ]; then
             n=0
-            until "$proxy_rs" status </dev/null 2>/dev/null | grep -q '^rmfakecloud-proxy status .* system=yes .* active=yes'; do
+            until answers; do
                 n=$((n + 1))
-                [ $n -lt 10 ] || { ok=; said="rmfakecloud-proxy-rs was installed but does not run"; break; }
+                [ $n -lt 10 ] || { ok=; said="rmfakecloud-proxy-rs was installed but does not answer"; break; }
                 sleep 1
             done
         fi
