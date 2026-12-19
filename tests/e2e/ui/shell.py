@@ -147,7 +147,7 @@ page.keyboard.press("Control+k")
 finder = page.locator("dialog.find-box[open]")
 finder.wait_for(timeout=10000)
 finder.get_by_role("combobox").fill("account")
-finder.get_by_role("option", name="Your account").wait_for(timeout=10000)
+finder.get_by_role("option", name="Account notes").wait_for(timeout=10000)
 titles = [t.split("\n")[0] for t in finder.get_by_role("option").all_inner_texts()]
 check(titles[:1] == ["Account notes"] and "Account elsewhere" not in titles and "Account link" not in titles and "Your account" in titles
       and any("q=account" in u for u in finds),
