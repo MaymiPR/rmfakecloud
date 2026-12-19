@@ -1399,8 +1399,20 @@ with sync_playwright() as p:
     page.wait_for_timeout(500)
     check(any(u.endswith("/os/done") for m, u in os_calls) and "checks slot A once more" in reboot_text and "boots 3.28.0.2 from slot A" in reboot_text and "switches back to slot B" in reboot_text and any(m == "POST" and u.endswith("/os/reboot/2?confirmed=os-reboot") for m, u in os_calls),
           "an install that ended is read once, and Reboot asks first and is sent confirmed: %s" % reboot_text)
+    # the battery is said next to Install; while another action holds the tablet the page says which, and waits
+    slots.update({"pending": False, "next": 3, "install": "none", "job": None, "battery": {"percent": 39, "charging": False}, "heldBy": "a backup"})
+    page.reload()
+    slotrow("Waiting for the tablet").wait_for(timeout=15000)
+    check("A backup runs on this tablet now" in slotrow("Waiting for the tablet").inner_text() and slotrow("OS versions").get_by_role("button", name="From a file").is_disabled()
+          and "Battery 39%: plug in the charger, or wait until 50%, to install." in slotrow("OS versions").inner_text(),
+          "a held tablet is named, Install waits, and the battery is said: %s" % slotrow("OS versions").inner_text())
+    # a read holding it is not shown: Install waits for it by itself
+    slots.update({"battery": {"percent": 76, "charging": True}, "heldBy": "a read of the slots"})
+    page.reload()
+    slotrow("OS versions").get_by_text("Battery 76%, charging.").wait_for(timeout=15000)
+    check(slotrow("Waiting for the tablet").count() == 0, "a read of the tablet is not shown as holding it")
+    del slots["heldBy"], slots["battery"]
     # From a file: the same steps from the send on
-    slots.update({"pending": False, "next": 3, "install": "none", "job": None})
     page.reload()
     slotrow("OS versions").get_by_role("button", name="From a file").wait_for(timeout=15000)
     osgroup.get_by_label("OS image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
@@ -1507,7 +1519,7 @@ with sync_playwright() as p:
     # the software changed since the patches and proxy went on: one line with one button, run on the owner's press
     # only: asked first, then the patches, then the proxy, whose installer restarts the interface
     redone = []
-    page.route(re.compile(r".*/actions/(install-patches|reapply|restart)(\?.*)?$"), lambda r: (redone.append(r.request.url.split("/actions/")[1]) if r.request.method == "POST" else None, r.fulfill(status=200, content_type="application/json", body="{}")))
+    page.route(re.compile(r".*/actions/(install-patches|reapply|restart|vellum-reenable)(\?.*)?$"), lambda r: (redone.append(r.request.url.split("/actions/")[1]) if r.request.method == "POST" else None, r.fulfill(status=200, content_type="application/json", body="{}")))
     mine["softwareChanged"] = {"from": "3.22.0.64", "to": "3.29.1.0", "left": ["patches", "proxy"]}
     cloud = folder("Cloud")
     changed_row = cloud.locator(".ob-row", has_text="Software changed to 3.29.1.0")
@@ -1523,7 +1535,9 @@ with sync_playwright() as p:
     changed_row.get_by_role("button", name="Re-apply").click()
     page.locator("dialog[open]").get_by_role("button", name="Re-apply").click()
     page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
-    check(redone == ["install-patches?replace=true", "reapply?replace=true"], "the patches first, then the proxy: %s" % redone)
+    # with Vellum on the tablet its packages are re-enabled between the two
+    vellum = ["vellum-reenable"] if mine.get("system", {}).get("vellum") == "yes" else []
+    check(redone == ["install-patches?replace=true"] + vellum + ["reapply?replace=true"], "the patches first, then the proxy: %s" % redone)
     # only the patches left: they are written, and the interface restarts to load them
     redone.clear()
     mine["softwareChanged"] = {"from": "3.22.0.64", "to": "3.29.1.0", "left": ["patches"]}
@@ -1532,12 +1546,25 @@ with sync_playwright() as p:
     changed_row.get_by_role("button", name="Re-apply").click()
     page.locator("dialog[open]").get_by_role("button", name="Re-apply").click()
     page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
-    check(redone == ["install-patches?replace=true", "restart"], "without the proxy, the interface restarts on its own step: %s" % redone)
+    check(redone == ["install-patches?replace=true"] + vellum + ["restart"], "without the proxy, the interface restarts on its own step: %s" % redone)
+    # a restart into the other slot on the same software: Reconnect, which names what Restart does not bring back
+    redone.clear()
+    mine["softwareChanged"] = {"from": "3.29.1.0", "to": "3.29.1.0", "left": ["patches", "proxy"], "slot": 2, "slotFrom": 3}
+    cloud = folder("Cloud")
+    slot_row = cloud.locator(".ob-row", has_text="Restarted into slot A")
+    slot_row.wait_for(timeout=15000)
+    check([b.strip() for b in slot_row.get_by_role("button").all_inner_texts()] == ["Reconnect"] and "From slot B" in slot_row.inner_text() and "Restart brings the mods back" in slot_row.inner_text(),
+          "a change of slot is one line with one Reconnect button: %s" % slot_row.inner_text())
+    slot_row.get_by_role("button", name="Reconnect").click()
+    asked = page.locator("dialog[open]").inner_text()
+    page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
+    page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
+    check("Reconnect in slot A?" in asked and redone == ["install-patches?replace=true"] + vellum + ["reapply?replace=true"], "Reconnect asks first, then the patches and the proxy: %s %s" % (asked, redone))
     del mine["softwareChanged"]
     folder("Cloud")
     page.wait_for_timeout(300)
     check(page.locator(".ob-row", has_text="Software changed to").count() == 0, "once nothing waits, the line is gone")
-    page.unroute(re.compile(r".*/actions/(install-patches|reapply|restart)(\?.*)?$"))
+    page.unroute(re.compile(r".*/actions/(install-patches|reapply|restart|vellum-reenable)(\?.*)?$"))
     page.unroute("**/ui/api/tablets/*/check*")
     page.unroute("**/ui/api/tablets")
     page.get_by_role("link", name="Devices").first.click()
