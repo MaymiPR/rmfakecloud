@@ -196,3 +196,19 @@ finder.wait_for(timeout=10000)
 page.keyboard.press("Escape")
 check(page.locator("dialog.find-box[open]").count() == 0, "Escape closes Find anything")
 page.unroute("**/ui/api/find?*")
+# Glance: one screen without the top bar for the tablet picked last: how it is, what needs you with the way to its
+# fix, the facts, and the way to the full site
+page.goto(base + "/glance")
+page.locator("main.gl h1").wait_for(timeout=15000)
+site = page.get_by_role("link", name="Open the site").get_attribute("href")
+check(page.locator("header.top").count() == 0 and site.startswith("/tablet/") and page.locator(".gl-state").count() == 1 and page.get_by_text("home screen").count() == 1,
+      "Glance is one screen without the top bar, with the way to the tablet's page: %s" % site)
+glance_id = site.split("/tablet/")[1].split("/")[0]
+page.route("**/ui/api/needs", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps([
+    {"id": "software:x", "tabletId": glance_id, "kind": "software", "title": "Stopped syncing after its software update", "why": "Reconnect sets it up again.", "fix": {"action": "reapply", "label": "Reconnect"}},
+    {"id": "other", "tabletId": "another-tablet", "kind": "software", "title": "Not this tablet", "why": "", "fix": None}])))
+page.reload()
+page.get_by_text("1 thing needs you").wait_for(timeout=15000)
+fix_href = page.locator(".gl .k-row", has_text="Stopped syncing").get_by_role("link", name="Reconnect").get_attribute("href")
+check(page.get_by_text("Not this tablet").count() == 0 and fix_href.endswith("/cloud"), "Glance lists only this tablet's needs, each fix opening the page that asks for it: %s" % fix_href)
+page.unroute("**/ui/api/needs")
