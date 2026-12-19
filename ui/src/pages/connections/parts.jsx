@@ -36,6 +36,7 @@ export function TabletPiece({ l, count, field, client, what, onDone }) {
       {broken ? (
         <Action label="Repair" variant="primary" small spec={{
           title: `Repair it on ${name}?`, go: "Repair", restart: true, steps: ["Writing its settings", "Restarting the interface"],
+          waitOn: { device: l.device, action: "repair-config", args: { client } },
           does: "Writes its config.qml again with a new key.",
           tablet: `${name} restarts its interface once, about a minute. Open documents stay open.`,
           failed: (e) => `Could not repair it: ${reason(e)}`,
