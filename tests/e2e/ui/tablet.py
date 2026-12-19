@@ -265,6 +265,10 @@ check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface 
 check(page.locator("button.ob-nav", has_text="Interface").locator(".mark.bad").count() == 0 and page.locator("button.ob-nav", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour; an optional piece not installed is none")
 columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page button.ob-nav .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
 check(len(columns) == 1, "every folder's state starts in one column: %s" % columns)
+page.locator(".tablet-overview .k-tile").first.wait_for(timeout=15000)
+check([t.get_attribute("aria-label") for t in page.locator(".tablet-overview .k-tile").all()] == ["Sync", "Backup", "Software", "Mods"],
+      "a linked tablet's Overview has the four tiles: Sync, Backup, Software and Mods")
+check(page.locator(".tablet-overview .k-tile[aria-label=Software] .v").inner_text() == "3.29.1.0", "the Software tile says the version that runs")
 shot("tablet-closed")
 page.locator("button.ob-nav", has_text="Cloud").click()
 page.wait_for_url("**/cloud", timeout=15000)
