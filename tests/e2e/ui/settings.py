@@ -12,11 +12,13 @@ def answer_updates(r):
         upd["available"] = "1.2.0"
     r.fulfill(status=200, content_type="application/json", body=json.dumps(upd))
 page.route("**/ui/api/admin/updates**", answer_updates)
-# the update check has a tab of its own, before Server log
-page.goto(base + "/admin")
-tabs = page.get_by_role("tab").all_inner_texts()
-check(tabs == ["Users", "Fonts and templates", "Updates", "Server log"] and page.get_by_text("Version 1.1.0").count() == 0, "Users and server has four tabs, and the update check is not above them: %s" % tabs)
-page.get_by_role("tab", name="Updates").click()
+# Settings is a page of folders: for an admin Users, Server and Drawing pages, then the person's own; each has a page
+page.goto(base + "/settings")
+hub = [t.split("\n")[0] for t in page.locator(".k-row .t").all_inner_texts()]
+check(hub[:3] == ["Users", "Server", "Drawing pages"] and "Your account" in hub, "Settings lists Users, Server and Drawing pages: %s" % hub)
+page.locator("a.k-row", has_text="Server").first.click()
+page.wait_for_url("**/settings/server", timeout=15000)
+check(page.get_by_role("link", name="Settings").count() >= 1 and page.get_by_role("tab").count() == 0, "Server is a page of its own, with the way back to Settings")
 page.get_by_text("Version 1.1.0").wait_for(timeout=15000)
 updates = page.locator(".ob-group", has_text="Updates")
 check(page.locator(".server-update").count() == 0 and updates.locator("pre").count() == 0, "no update: no sidebar line and no commands")
@@ -35,8 +37,10 @@ check(("PUT", "admin/updates", '{"auto":false}') in upd_asked, "the switch turns
 page.unroute("**/ui/api/admin/updates**")
 # the server's own answer again: nothing checked here, so no update and no commands on the page
 page.reload()
-check(page.get_by_role("tab", name="Updates").get_attribute("aria-selected") == "true", "a reload stays on the tab the address names")
-page.get_by_role("tab", name="Users").click()
+page.get_by_text("Version 1.1.0").wait_for(timeout=15000)
+# the older address of the Users tab opens the Users page
+page.goto(base + "/settings/server#users")
+page.wait_for_url("**/settings/users", timeout=15000)
 page.wait_for_selector("tr:has-text('test')", timeout=15000)
 check(True, "admin page lists the user")
 page.get_by_role("button", name="Add user").click()
@@ -68,7 +72,7 @@ page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.
 check(True, "a user is deleted")
 # page templates: a .template file is added, listed and removed; a file that is not one is refused
 # templates and fonts serve every tablet, so they have one tab here: fetched from a linked tablet, or added by hand
-page.get_by_role("tab", name="Fonts and templates").click()
+page.goto(base + "/settings/drawing")
 # the templates and the fonts are two folders, closed until one is opened to its whole list
 page.wait_for_selector("button.ob-nav:has-text('0 templates')", timeout=15000)
 folders = [t.split("\n")[0] for t in page.locator(".ob-group", has_text="On this server").locator("button.ob-nav").all_inner_texts()]
@@ -166,7 +170,7 @@ row("reMarkableSans-Regular.ttf").get_by_role("button", name="Remove reMarkableS
 page.locator("dialog").get_by_role("button", name="Remove").click()
 page.wait_for_selector("text=No fonts of your own", timeout=15000)
 check(True, "a font is removed")
-page.get_by_role("tab", name="Server log").click()
+page.goto(base + "/settings/server#log")
 page.wait_for_selector("pre", timeout=15000)
 check("level=" in page.inner_text("pre"), "admin page shows the server log")
 page.context.grant_permissions(["clipboard-read", "clipboard-write"])

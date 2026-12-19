@@ -4,6 +4,9 @@
 /* labels and page heads */
 .k-label { font-size: var(--fs-xs); font-weight: var(--fw-strong); text-transform: uppercase; letter-spacing: 0.06em; color: var(--c-faint); margin: var(--s-6) var(--s-1) var(--s-2); }
 .k-label:first-child { margin-top: 0; }
+.k-back { display: inline-flex; align-items: center; gap: var(--s-1); min-height: 44px; margin-bottom: var(--s-1); color: var(--c-muted); font-size: var(--fs-sm); text-decoration: none; }
+.k-back:hover { color: var(--c-text); }
+.k-back svg { width: 16px; height: 16px; }
 .k-pagehead { display: flex; align-items: flex-start; gap: var(--s-3); flex-wrap: wrap; margin-bottom: var(--s-5); }
 .k-pagehead > div:first-child { flex: 1; min-width: 220px; }
 .k-pagehead .k-lead { margin: 0; }

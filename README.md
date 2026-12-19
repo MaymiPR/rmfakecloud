@@ -79,7 +79,7 @@ original Go server stays in the repository as the reference: every change is che
   both ways, and the account's recipes: steps with their durations and timers kept on the server, scaled and in US or
   metric units, a recipe's lines onto a grocery list minus what the pantry has, and small edits saved back to Paprika
   ([usage/paprika.md](docs/usage/paprika.md)).
-- **Updates.** **Settings**, **Users and server**, **Updates** says when a newer release is out and gives the two commands that
+- **Updates.** **Settings**, **Server** says when a newer release is out and gives the two commands that
   install it; the server never updates itself.
 
 <p align="center">
@@ -134,7 +134,7 @@ Software and Tools), **Documents** (your files, the archive, the trash and the h
 | Back up a tablet, or change its settings or files | The tablet's **Backups** tab; its **Tools** tab has **Settings** and **Files** |
 | Add or update the tablet's mods | **Connections**, **Add a connection**, **Mods** (administrators); then the tablet's **Mods** tab |
 | Connect Obsidian or Paprika | **Connections**, **Add a connection**; its page has the settings and the reMarkable's part |
-| Update the server | **Settings**, **Users and server**, **Updates** shows a newer release and the commands for it |
+| Update the server | **Settings**, **Server** shows a newer release and the commands for it |
 
 <p align="center">
   <img src="docs/screenshots/download.png" alt="Two documents ticked and the download dialog asking for PDF or reMarkable file" width="49%">
@@ -191,7 +191,7 @@ original project, which tested sync up to software 3.27.1; this version has not 
 Dropbox, Google Drive, OneDrive and Slack follow each provider's documented API and are tested against stand-ins of
 those APIs, but not yet with a real account. They should work once set up; if one does not, please open an
 [issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the provider, what you did, and the lines of
-the server log around it (**Settings**, **Users and server**, **Server log**, **Copy all**), with tokens and addresses removed.
+the server log around it (**Settings**, **Server**, **Log**, **Copy all**), with tokens and addresses removed.
 
 ## Configuration
 
