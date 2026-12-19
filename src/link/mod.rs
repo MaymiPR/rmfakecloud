@@ -22,7 +22,6 @@ pub mod converter;
 pub mod tripletap;
 pub mod pieces;
 pub mod rstools;
-pub mod awake;
 pub mod timeline;
 pub mod health;
 pub mod readiness;
@@ -102,8 +101,8 @@ pub const DISPATCHER_VERSION: u32 = 76;
 /// name of a `vellum-del` list as it checks one name, and 69 holds off the reboot on a crash also where
 /// emergency.target's own file is in /etc (masking rm-emergency.service, which it requires) and refuses to stop the
 /// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
-/// by its own install with the address it passed on to before, and 71 keeps the tablet awake with the pen's input
-/// events (see [`KEEP_AWAKE_DISPATCHER`]), and 72 restarts the tablet on the owner's press once a new slot waits for
+/// by its own install with the address it passed on to before, and 71 kept the tablet awake with the pen's input
+/// events (the server no longer asks for it), and 72 restarts the tablet on the owner's press once a new slot waits for
 /// it (`os-reboot`), through the crash guard, and 73 judges the interface alone after a Vellum action when it ran
 /// without the mods before and was not started again: what Vellum added loads at its next start, and 74 reads the
 /// tablet's own battery for an install or a restart into another slot (not the pen's), lets either run from 20% while
@@ -117,9 +116,6 @@ pub const CURRENT_DISPATCHER: u32 = 76;
 /// (`link-keys`), and takes the lines of those named off it (`link-keys-drop`), never its own and never a line that
 /// is not a link key's.
 pub const LINK_KEYS_DISPATCHER: u32 = 76;
-
-/// From dispatcher 71 the link keeps a tablet awake (`keep-awake`): the pen comes into range and goes again.
-pub const KEEP_AWAKE_DISPATCHER: u32 = 71;
 
 /// From dispatcher 67 Unpair tells a linked tablet (`unpair`): it takes its tokens out of xochitl.conf.
 pub const UNPAIR_DISPATCHER: u32 = 67;
@@ -1709,11 +1705,6 @@ pub struct Links {
     busy: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// the OS image downloads running, by device: their file and how to stop them; one at a time on each
     pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
-    /// the tablets kept awake now, by device (see [`awake`])
-    pub(crate) keepers: std::sync::Mutex<std::collections::HashMap<String, awake::Keeper>>,
-    /// holds that keep a tablet awake for a while apart from its switch, by device, then by holder: when each was made
-    /// and when it ends (see [`awake`])
-    pub(crate) holds: std::sync::Mutex<awake::Holds>,
     /// The free space tests pretend the data disk has, one reading after another; the last stays.
     #[cfg(test)]
     pub fake_free: std::sync::Mutex<Vec<u64>>,
@@ -1779,8 +1770,6 @@ impl Links {
             jobs: Mutex::default(),
             busy: std::sync::Mutex::new(std::collections::HashMap::new()),
             downloads: Mutex::default(),
-            keepers: std::sync::Mutex::default(),
-            holds: std::sync::Mutex::default(),
             #[cfg(test)]
             fake_free: std::sync::Mutex::new(Vec::new()),
         }
@@ -1873,8 +1862,6 @@ impl Links {
     /// The link's own files of a tablet removed: its key, its record, its transfers. The tablet's backups stay, as
     /// the files someone needs most once a tablet is wiped, replaced or linked again; only Delete removes one.
     pub(crate) fn clear_link(&self, device: &str) -> std::io::Result<()> {
-        // a tablet no longer linked is not kept awake: its switch goes with the link
-        self.stop_keeper(device);
         let folder = self.folder(device);
         let entries = match std::fs::read_dir(&folder) {
             Ok(d) => d,
@@ -1900,7 +1887,6 @@ impl Links {
 
     /// Forgets a link here, without reaching the tablet, with its timeline.
     pub fn forget(&self, device: &str) {
-        self.stop_keeper(device);
         let _ = std::fs::remove_dir_all(self.folder(device));
         let _ = std::fs::remove_file(self.timeline_file(device));
     }

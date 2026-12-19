@@ -792,46 +792,9 @@ impl Runner {
     }
 }
 
-/// Who holds a tablet awake for a running timer of the account (see `link::awake`): one holder per account, so one
-/// account letting go never ends another's hold.
-fn timer_holder(uid: &str) -> String {
-    format!("a Paprika timer of {uid}")
-}
-
-/// While a timer of the account runs, the tablets linked for the account are kept awake until it ends and a minute
-/// more, the way the tablet's Keep awake does, at most four hours from when the hold began; with none running they are
-/// let go. A tablet is held only when its link is for this account, not because a device of the account has its id.
-/// When the hold ends, in seconds since 1970, or 0 when no tablet is held: the app then says nothing.
-fn keep_awake_for_timers(app: &S, r: &Runner) -> u64 {
-    let end = r.timers.lock().unwrap().latest_end(cook::now_ms());
-    let holder = timer_holder(&r.uid);
-    let devices = app.db.devices(&r.uid).unwrap_or_default();
-    let mut held = 0;
-    for id in devices.iter().filter_map(|d| d["id"].as_str()) {
-        match end {
-            Some(e) if app.links.hold_awake(id, &r.uid, &holder, (e as u64).div_ceil(1000) + 60) => held = held.max(app.links.held_until(id)),
-            Some(_) => {}
-            None => app.links.release_awake(id, &holder),
-        }
-    }
-    held
-}
-
-/// Lets go of every tablet of the account held for a timer: Paprika turned off.
-fn release_timer_holds(app: &S, uid: &str) {
-    let holder = timer_holder(uid);
-    for d in app.db.devices(uid).unwrap_or_default() {
-        if let Some(id) = d["id"].as_str() {
-            app.links.release_awake(id, &holder);
-        }
-    }
-}
-
-/// The timers as the app shows them, with `awake`: until when its tablets are kept awake for them (0: not).
-fn timers_answer(app: &S, r: &Runner) -> Value {
-    let mut list = r.timers.lock().unwrap().list(cook::now_ms());
-    list["awake"] = json!(keep_awake_for_timers(app, r));
-    list
+/// The timers as the app shows them.
+fn timers_answer(r: &Runner) -> Value {
+    r.timers.lock().unwrap().list(cook::now_ms())
 }
 
 fn runner_of(app: &S, headers: &HeaderMap) -> Result<Arc<Runner>, ApiError> {
@@ -863,7 +826,7 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         .collect();
     let param = |k: &str| params.get(k).map(String::as_str).unwrap_or("");
     match path.split_once('/') {
-        None if path == "timers" => return reply(StatusCode::OK, timers_answer(&app, &r)),
+        None if path == "timers" => return reply(StatusCode::OK, timers_answer(&r)),
         None if path == "recipes" => return reply(StatusCode::OK, r.library.lock().unwrap().list(param("view"), param("sort"), param("q"), param("cookbook"))),
         // the "add to groceries" sheet: each line with its aisle, and whether the pantry or the list has it already
         Some(("recipe", rest)) if rest.ends_with("/groceries") => {
@@ -927,8 +890,6 @@ async fn tablet_get(State(app): State<S>, Path(path): Path<String>, RawQuery(que
         snapshot["recipes"] = json!({"version": lib.generation, "reading": lib.reading()});
         snapshot["timers"] = json!({"version": r.timers.lock().unwrap().version});
     }
-    // a timer that ended lets go of the tablet by the next answer; one still running after a restart holds it again
-    snapshot["timers"]["awake"] = json!(keep_awake_for_timers(&app, &r));
     reply(StatusCode::OK, snapshot)
 }
 
@@ -952,7 +913,7 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
     if let Some(what) = path.strip_prefix("timers/") {
         let changed = r.timers.lock().unwrap().change(what, &body, cook::now_ms());
         return match changed {
-            Ok(()) => reply(StatusCode::OK, timers_answer(&app, &r)),
+            Ok(()) => reply(StatusCode::OK, timers_answer(&r)),
             Err(e) => refuse(if e == "no such timer" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, &e).into_response(),
         };
     }
@@ -1085,7 +1046,6 @@ async fn disconnect(State(app): State<S>, web: Web) -> Response {
         }
     }
     m.stop(&web.uid);
-    release_timer_holds(&app, &web.uid);
     let sum = m.config(&web.uid).map(|c| c.token_sha256).unwrap_or_default();
     if let Ok(dir) = m.dir(&web.uid) {
         for f in ["config.json", "state.json", "session", "recipes.json", "timers.json"] {
