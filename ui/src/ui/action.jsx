@@ -14,6 +14,7 @@
 //   requires: "The documents on the tablet are replaced", // a tick the dialog's main button waits for; unticked
 //                    // each time the dialog opens
 //   blocked: { why: "It is away. This runs by itself when it is back.", go: "Run when it is back", queue: () => api... },
+//                    // without queue the dialog only says why, with Close; a queue needs its go words
 //   steps: ["Reading the tablet", "Copying documents"],
 //   run: async (report) => { report(0); ...; report(1, 40); ...; return { done: "Backed up", sub: "1,280 documents" }; },
 // }} />
@@ -36,8 +37,9 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
   if (problem && import.meta.env.DEV) throw new Error(`Action: ${problem}`);
   const asks = confirm !== false || !!problem;
   // an action that runs only on a press is never queued: when the tablet can not do it now, the dialog says why
-  const b = spec.blocked && !pressOnly(spec) ? spec.blocked : null;
-  const held = spec.blocked && pressOnly(spec) ? spec.blocked : null;
+  // one with no queue to go to waits for a press too: the dialog says why, with Close only
+  const b = spec.blocked && !pressOnly(spec) && typeof spec.blocked.queue === "function" ? spec.blocked : null;
+  const held = spec.blocked && !b ? spec.blocked : null;
 
   const start = async () => {
     setPhase("running");
@@ -101,7 +103,7 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
           {spec.does && <p className="sheet-text">{spec.does}</p>}
           {spec.tablet && <What icon={spec.restart ? "power" : "tablet"}>{spec.tablet}</What>}
           {b && <What icon="clock" warn>{b.why}</What>}
-          {held && <What icon="clock" warn>{held.why} This one runs only on a press, so it waits for you.</What>}
+          {held && <What icon="clock" warn>{held.why}{pressOnly(spec) ? " This one runs only on a press, so it waits for you." : ""}</What>}
           {spec.extra}
           {spec.requires && !held && (
             <label className="k-require">

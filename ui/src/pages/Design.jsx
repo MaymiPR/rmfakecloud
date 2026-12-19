@@ -121,6 +121,11 @@ export default function Design() {
           kind: "unpair", danger: true, title: "Unpair the demo tablet?", does: "A demo: nothing is unpaired.",
           tablet: "Nothing on a tablet changes", go: "Unpair", run: async () => ({ done: "Unpaired the demo" }),
         }} /></div>
+        <div data-waits><Action label="Sync the demo" small spec={{
+          title: "Sync the demo tablet?", does: "A demo: nothing syncs.", go: "Sync",
+          blocked: { why: "The demo tablet is away. Press again when it is back." },
+          run: async () => ({ done: "Synced the demo" }),
+        }} /></div>
         <div data-requires><Action label="Put back the demo" small spec={{
           kind: "putBack", title: "Put back the demo backup?", does: "A demo: nothing is put back.",
           tablet: "Nothing on a tablet changes", go: "Put back", requires: "I know the documents on the tablet are replaced",
