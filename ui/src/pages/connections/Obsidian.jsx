@@ -261,11 +261,7 @@ export default function Obsidian() {
       })
       .catch((e) => setFailed(reason(e)));
   }, []);
-  useEffect(() => {
-    load();
-    const id = setInterval(load, 4000);
-    return () => clearInterval(id);
-  }, [load]);
+  useWhileVisible(load, 4000);
   // documents and folders made on the reMarkable show up as soon as the server has seen them
   useLiveReload(load);
   const loadLinks = useCallback(() => {

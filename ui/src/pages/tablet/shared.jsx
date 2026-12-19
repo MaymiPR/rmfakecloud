@@ -1,7 +1,6 @@
 // What the tablet's tabs share: the link's rows read as words, the device's state and name, and the folders of the
 // tablet's page.
 import { pieceMark } from "../../ui/PieceRow";
-import { summarize } from "../../ui/integration";
 import { ago } from "../../ui/time";
 
 // The optional pieces this server puts on a tablet itself, by the names the Integrations pages give them: each with
@@ -93,16 +92,6 @@ export function updatesOf(link) {
   return { off, stillRuns: sys.autoupdate === "off" && sys.engine === "active" };
 }
 
-// The link as the last read found it, a word with its colour: linked, not reachable (asleep or away), or to be linked
-// again.
-export const linkMark = (link) => ({
-  ok: ["good", "Linked", ""],
-  unreachable: ["unknown", "Not reachable", "Asleep or away; read again once it answers."],
-  relink: ["warn", "Link again", "The tablet no longer takes this server's key."],
-  changed: ["bad", "Host key changed", "Another device answers at its address, or the tablet was reset. Nothing was sent."],
-  error: ["bad", "Error", ""],
-}[link.reach] || ["unknown", "Reading", ""]);
-
 // A piece the owner's Rust tool does on the tablet: shown at its own version, never replaced with the original from
 // here; after an OS update its own repair command puts its system files back.
 export const rustTool = (piece, repair) => !piece?.tool ? "" : `By ${piece.tool}.${piece.repair ? ` A software update took its system files: run ${repair} on the tablet.` : ""}`;
@@ -155,16 +144,4 @@ export function tabletView(link, state) {
   const updatable = offered.filter((p) => pieces[p.field]?.state === "update" && !pieces[p.field].tool);
   const ifaceRows = [...asSummary(iface), ...optionalMarks];
   return { sync, configs, patchesBroken, cloud, iface, ifaceFine, os, updates, pieces, offered, optionalMarks, updatable, ifaceRows };
-}
-
-// each folder's state in a few words, from its worst row
-export function folderMarks(link, v, shownOff) {
-  const { cloud, ifaceRows, ifaceFine, os, updates } = v;
-  return !link ? {} : {
-    cloud: summarize(cloud, "All set"),
-    interface: summarize(ifaceRows, ifaceFine),
-    os: summarize(asSummary(os), updates ? (shownOff ? "Updates off" : "Updates on") : link.version),
-    tools: ["", ""],
-    manage: ["", ""],
-  };
 }

@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Document, Page } from "react-pdf";
+import { Document, Page, pdfjs } from "react-pdf";
+// the worker that reads PDFs off the main thread, bundled as a file of its own
+import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import constants from "../../common/constants";
 import apiService from "../../services/api.service";
 import Icon from "../../ui/Icon";
 import Menu from "../../ui/Menu";
 import { Button } from "../../ui/kit";
 import { toast, reason } from "../../ui/toast";
+
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 function save(blob, filename) {
   const url = URL.createObjectURL(blob);

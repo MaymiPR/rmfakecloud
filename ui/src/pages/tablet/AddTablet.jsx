@@ -209,7 +209,7 @@ export function LinkDialog({ device, title, steps, onClose, onLinked }) {
   return (
     <Dialog title={title || `Link ${nameOf(device)}`} onClose={onClose} onSubmit={submit || undefined} footer={footer}>
       {steps && <Steps at={0} />}
-      <div className="step-body" data-step="link">
+      <div className="step-body">
       {!way && (
         <div className="choices link-ways">
           {WAYS.map(([w, name, when]) => (
@@ -335,7 +335,7 @@ export function PairDialog({ link, onClose, onLinks }) {
     <Dialog title="Add a tablet" onClose={onClose} onSubmit={phase === "paired" ? onClose : pair} footer={footer}>
       <Steps at={at} />
       <PinnedKey fingerprint={link.fingerprint} />
-      <div className="step-body" data-step={at === 1 ? "pair" : "tablet"} aria-live="polite">
+      <div className="step-body" aria-live="polite">
         {phase === "ready" && <p>{SYSTEM}</p>}
         {phase === "pairing" && <p><span className="spinner" /> Pairing, this takes a minute.</p>}
         {phase === "waiting" && <p><span className="spinner" /> On the tablet: {nextStep(pairing)}</p>}

@@ -2,7 +2,7 @@
 // Interface, Extras and Tools): the health check, the link to this server, the extras, what is on the tablet, what to
 // try when something is off. Every action goes through the action pattern (ui/action.jsx) and says what the tablet
 // will do.
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import apiService from "../../services/api.service";
 import { useHistory } from "react-router-dom";
 import { tabletPath } from "../../routes";

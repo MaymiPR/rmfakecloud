@@ -110,7 +110,7 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
           <WhatHappened device={device} />
         </>
       )}
-      {open && <div className="tablet-page tablet-section" data-section={open}>{pages[open]}</div>}
+      {open && <div className="tablet-page tablet-section">{pages[open]}</div>}
 
       {linking && <LinkDialog device={device} onClose={() => setLinking(false)} onLinked={() => { setLinking(false); onLinks(); }} />}
     </div>
