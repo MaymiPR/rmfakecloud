@@ -5,6 +5,7 @@ import constants from "../../common/constants";
 import apiService from "../../services/api.service";
 import Icon from "../../ui/Icon";
 import Menu from "../../ui/Menu";
+import { Button } from "../../ui/kit";
 import { toast, reason } from "../../ui/toast";
 
 function save(blob, filename) {
@@ -56,22 +57,26 @@ export default function Reader({ doc, backTo, actions, version, startPage = 1 })
 
   return (
     <div className="reader">
-      <div className="reader-bar">
-        <Link className="btn quiet icon" to={backTo} aria-label="Back to the folder"><Icon name="left" /></Link>
-        <h1>{doc.name}</h1>
-        {pages > 1 && (
-          <>
-            <button className="btn quiet icon" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}><Icon name="left" /></button>
-            <span className="pages">{page} of {pages}</span>
-            <button className="btn quiet icon" aria-label="Next page" disabled={page >= pages} onClick={() => setPage(page + 1)}><Icon name="right" /></button>
-          </>
-        )}
-        <Menu className="btn" label="Download" button={<><Icon name="download" /><span className="hide-small">Download</span></>}
-          items={[
-            { label: "PDF with your notes", onClick: () => download(undefined, "pdf") },
-            { label: "reMarkable file (.rmdoc)", onClick: () => download("rmdoc", "rmdoc") },
-          ]} />
-        {actions && <Menu label="More actions" button={<Icon name="more" />} items={actions} />}
+      {/* as the design draws it (docs/design/screens-more.js, reader): the way back above, then the name, the pages, Download
+          and More on one line */}
+      <div className="reader-head">
+        <Link className="k-back" to={backTo} aria-label="Back to the folder"><Icon name="left" />Back</Link>
+        <div className="reader-bar">
+          <h1>{doc.name}</h1>
+          {pages > 1 && (
+            <span className="reader-pages">
+              <Button small variant="quiet" icon="left" label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)} />
+              <span className="pages">{page} of {pages}</span>
+              <Button small variant="quiet" icon="right" label="Next page" disabled={page >= pages} onClick={() => setPage(page + 1)} />
+            </span>
+          )}
+          <Menu className="btn small" label="Download" button={<><Icon name="download" /><span className="hide-small">Download</span></>}
+            items={[
+              { label: "PDF with your notes", onClick: () => download(undefined, "pdf") },
+              { label: "reMarkable file (.rmdoc)", onClick: () => download("rmdoc", "rmdoc") },
+            ]} />
+          {actions && <Menu className="btn small quiet icon" label="More actions" button={<Icon name="more" />} items={actions} />}
+        </div>
       </div>
       <div className="desk" ref={desk}>
         {failed ? (
@@ -90,6 +95,7 @@ export default function Reader({ doc, backTo, actions, version, startPage = 1 })
           </Document>
         )}
       </div>
+      {pages > 1 && <p className="reader-keys hide-small">Arrow keys turn pages.</p>}
     </div>
   );
 }

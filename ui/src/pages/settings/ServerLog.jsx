@@ -4,6 +4,7 @@ import Icon from "../../ui/Icon";
 import { toast, reason } from "../../ui/toast";
 import { fullDate } from "../../ui/time";
 import Select from "../../ui/Select";
+import { writeClipboard } from "../../ui/clientFiles";
 
 // The newest lines of the server log (kept in memory by the server, gone after a restart).
 export function ServerLog() {
@@ -15,7 +16,7 @@ export function ServerLog() {
   useEffect(load, [load]);
   const shown = (lines || []).filter((l) => !problemsOnly || /level=(warning|error)/.test(l));
   // every line shown, to paste into a message or an issue
-  const copy = () => navigator.clipboard.writeText(shown.join("\n"))
+  const copy = () => writeClipboard(shown.join("\n"))
     .then(() => toast.success(`Copied ${shown.length} ${shown.length === 1 ? "line" : "lines"}`))
     .catch(() => toast.error("The browser did not allow copying. Select the log and copy it instead."));
   return (

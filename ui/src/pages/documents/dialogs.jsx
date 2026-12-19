@@ -3,9 +3,11 @@ import Select from "../../ui/Select";
 import apiService from "../../services/api.service";
 import { Dialog } from "../../ui/Dialog";
 import Icon from "../../ui/Icon";
+import { Button, Field, Notice } from "../../ui/kit";
 import { reason } from "../../ui/toast";
 
-const Cancel = ({ onClose }) => <button type="button" className="btn" onClick={onClose}>Cancel</button>;
+const Cancel = ({ onClose }) => <Button variant="quiet" onClick={onClose}>Cancel</Button>;
+const Go = ({ disabled, children }) => <Button type="submit" variant="primary" disabled={disabled}>{children}</Button>;
 
 // `allowEmpty` lets an empty name through, for names that have a fallback.
 export function NameDialog({ title, label, action, initial = "", hint, allowEmpty, onClose, onSave }) {
@@ -13,12 +15,8 @@ export function NameDialog({ title, label, action, initial = "", hint, allowEmpt
   const ok = allowEmpty || name.trim() !== "";
   return (
     <Dialog title={title} onClose={onClose} onSubmit={() => ok && onSave(name.trim())}
-      footer={<><Cancel onClose={onClose} /><button type="submit" className="btn primary" disabled={!ok}>{action}</button></>}>
-      <label className="field">
-        <span>{label}</span>
-        <input type="text" value={name} autoFocus onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
-        {hint && <small>{hint}</small>}
-      </label>
+      footer={<><Cancel onClose={onClose} /><Go disabled={!ok}>{action}</Go></>}>
+      <Field label={label} help={hint} type="text" value={name} autoFocus onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
     </Dialog>
   );
 }
@@ -36,16 +34,19 @@ export function MoveDialog({ items, tree, onClose, onMove }) {
   const what = items.length === 1 ? `"${items[0].name}"` : `${items.length} items`;
   return (
     <Dialog title={`Move ${what} to`} onClose={onClose} onSubmit={() => onMove(target)}
-      footer={<><Cancel onClose={onClose} /><button type="submit" className="btn primary">Move here</button></>}>
-      <div className="folder-pick" role="radiogroup" aria-label="Folder">
-        <label>
-          <input type="radio" name="target" checked={target === ""} onChange={() => setTarget("")} />
-          <Icon name="files" /> My files
+      footer={<><Cancel onClose={onClose} /><Go>Move here</Go></>}>
+      {/* the places as the kit's rows, each a label around its radio, folders indented by how deep they are */}
+      <div className="k-group doc-places" role="radiogroup" aria-label="Folder">
+        <label className="k-row keep">
+          <span className="lead"><input type="radio" name="target" checked={target === ""} onChange={() => setTarget("")} /></span>
+          <span className="ri"><Icon name="files" /></span>
+          <div className="main"><div className="t">My files</div></div>
         </label>
         {options.map((f) => (
-          <label key={f.id} style={{ paddingLeft: `${1.75 + f.depth * 1.25}rem` }}>
-            <input type="radio" name="target" checked={target === f.id} onChange={() => setTarget(f.id)} />
-            <Icon name="folder" /> {f.name}
+          <label key={f.id} className="k-row keep" style={f.depth ? { paddingLeft: `calc(var(--s-4) + ${f.depth} * var(--s-5))` } : undefined}>
+            <span className="lead"><input type="radio" name="target" checked={target === f.id} onChange={() => setTarget(f.id)} /></span>
+            <span className="ri"><Icon name="folder" /></span>
+            <div className="main"><div className="t">{f.name}</div></div>
           </label>
         ))}
       </div>
@@ -63,15 +64,15 @@ export function ShareDialog({ items, onClose, onShare }) {
   const what = items.length === 1 ? `"${items[0].name}"` : `${items.length} documents`;
   return (
     <Dialog title={`Share a copy of ${what}`} onClose={onClose} onSubmit={() => to && onShare(to)}
-      footer={<><Cancel onClose={onClose} /><button type="submit" className="btn primary" disabled={!to}>Share a copy</button></>}>
-      {error && <div className="notice error">{error}</div>}
+      footer={<><Cancel onClose={onClose} /><Go disabled={!to}>Share a copy</Go></>}>
+      {error && <Notice kind="bad">{error}</Notice>}
       {users && users.length === 0 && (
         <p className="sheet-text">There is nobody else on this server yet. An admin can add people under Settings, Users.</p>
       )}
       {users && users.length > 0 && (
         <>
-          <div className="field">
-            <span>With</span>
+          <div className="k-field">
+            <label>With</label>
             <Select name="with" label="With" value={to} onChange={setTo} options={users.map((u) => ({ value: u, label: u }))} />
           </div>
           <p className="sheet-text">They get their own copy on their tablet. Later changes stay with whoever makes them.</p>
@@ -87,14 +88,15 @@ export function DownloadDialog({ items, onClose, onPick }) {
   const what = docs.length === 1 ? `"${docs[0].name}"` : `${docs.length} documents`;
   return (
     <Dialog title={`Download ${what} as`} onClose={onClose} footer={<Cancel onClose={onClose} />}>
-      <div className="choices">
-        <button type="button" autoFocus onClick={() => onPick("pdf")}>
-          <strong>PDF</strong>
-          <span>With your notes drawn in. Opens anywhere.</span>
+      {/* the two formats as the kit's rows: one press picks it */}
+      <div className="k-group doc-formats">
+        <button type="button" className="k-row" autoFocus onClick={() => onPick("pdf")}>
+          <span className="ri"><Icon name="doc" /></span>
+          <div className="main"><div className="t"><strong>PDF</strong></div><div className="s">With your notes drawn in. Opens anywhere.</div></div>
         </button>
-        <button type="button" onClick={() => onPick("rmdoc")}>
-          <strong>reMarkable file</strong>
-          <span>The original with editable notes, to put back on a tablet (.rmdoc).</span>
+        <button type="button" className="k-row" onClick={() => onPick("rmdoc")}>
+          <span className="ri"><Icon name="notebook" /></span>
+          <div className="main"><div className="t"><strong>reMarkable file</strong></div><div className="s">The original with editable notes, to put back on a tablet (.rmdoc).</div></div>
         </button>
       </div>
     </Dialog>
