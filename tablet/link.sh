@@ -62,7 +62,7 @@ etc_units=/etc/systemd/system
 # the run of the dispatcher that holds them masked, by its process id
 owner=/run/homecloud-link.guard
 # the dispatcher's own version: the server asks a tablet with an older one to be linked again
-dispatcher=73
+dispatcher=74
 # an install tried on software it was not tested on: the files it replaces, kept until it is known to work
 trial=/home/root/.homecloud/trial
 
@@ -87,6 +87,39 @@ reset() {
 }
 # the starts in the last 10 minutes: the more of those noted here and of those the journal has (systemd's "Started"
 # message for the interface's unit, every start it made, a restart after a crash and the boot's own included)
+# the tablet's own battery and whether it charges, as "PERCENT 1" or "PERCENT 0": the supply of type Battery that is
+# not a device's (scope=Device; the pen's markers are of type Wireless), charging while a Mains or USB supply is
+# online or the battery says Charging or Full; nothing when no such battery says its level
+power() {
+    pct='' on=0
+    # the dispatcher runs with globbing off: it is on for this one read
+    set +f
+    for s in /sys/class/power_supply/*; do
+        case $(cat "$s/type" 2>/dev/null) in
+            Battery)
+                [ "$(cat "$s/scope" 2>/dev/null)" = Device ] && continue
+                [ -n "$pct" ] && continue
+                pct=$(tr -dc 0-9 < "$s/capacity" 2>/dev/null)
+                case $(cat "$s/status" 2>/dev/null) in Charging | Full) on=1 ;; esac
+                ;;
+            Mains | USB | USB_*) [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && on=1 ;;
+        esac
+    done
+    set -f
+    [ -n "$pct" ] && echo "$pct $on"
+}
+# what a write that must not lose power midway (an OS install, a restart into another slot) needs: 50% on battery,
+# or 20% while charging; refused when the level is not read
+enough_power() {
+    p=$(power)
+    [ -n "$p" ] || { echo "homecloud-link: the battery level could not be read, so this waits: plug in the charger and try again" >&2; exit 4; }
+    pct=${p% *}
+    if [ "${p#* }" = 1 ]; then
+        [ "$pct" -ge 20 ] || { echo "homecloud-link: Battery at $pct% while charging. Wait until 20%." >&2; exit 4; }
+    else
+        [ "$pct" -ge 50 ] || { echo "homecloud-link: Battery at $pct%. Plug in the charger, or wait until 50%." >&2; exit 4; }
+    fi
+}
 recent() {
     a=$(awk -v t=$(($(date +%s) - 600)) '$1 > t' "$starts" 2>/dev/null | wc -l)
     b=$(journalctl -q -o cat MESSAGE_ID=39f53479d3a045ac8e11786248231fbf UNIT=xochitl.service --since=-600s 2>/dev/null | wc -l)
@@ -1070,8 +1103,9 @@ case $action in
 cat /sys/devices/platform/lpgpr/secboot /sys/devices/platform/lpgpr/facmode 2>/dev/null | grep -q -e unlocked -e on || exit 0
 systemctl is-active --quiet homecloud-ssh && exit 0
 systemctl reset-failed homecloud-ssh 2>/dev/null
+# until Tailscale is up (after a software update, its package waits for Re-enable) it waits without failing
 exec systemd-run --unit=homecloud-ssh --property=Restart=always --property=RestartSec=15 /bin/sh -c \
-    'ip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk "{ print \$4 }" | cut -d/ -f1); [ -n "$ip" ] || exit 1; exec /usr/sbin/dropbear -F -E -s -G root -p "$ip:2222" -r /etc/dropbear/dropbear_ed25519_host_key'
+    'while ip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk "{ print \$4 }" | cut -d/ -f1); [ -z "$ip" ]; do sleep 30; done; exec /usr/sbin/dropbear -F -E -s -G root -p "$ip:2222" -r /etc/dropbear/dropbear_ed25519_host_key'
 HOOK
                 chmod 755 "$hook.homecloud"
                 mv -f "$hook.homecloud" "$hook"
@@ -1179,7 +1213,7 @@ HOOK
         [ "$other" = 2 ] && running=3
         case $action in
             os-state)
-                echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install hw=${hw:-none} boot=$(bootsum "$running")"
+                echo "homecloud-link os-state os=${os:-none} active=$active next=${next:-none} pending=${pending:-none} other=$other install=$install hw=${hw:-none} boot=$(bootsum "$running") battery=$(power | tr ' ' /)"
                 ;;
             os-check)
                 [ "$arg" = "$other" ] || { echo "homecloud-link: only the slot that is not running is checked" >&2; exit 2; }
@@ -1197,11 +1231,7 @@ HOOK
                 [ "$install" = none ] || { echo "homecloud-link: an install ran and is not read yet" >&2; exit 4; }
                 if [ "$pending" = 1 ] || [ "$active" != "$next" ]; then echo "homecloud-link: the tablet already starts another slot at its next restart" >&2; exit 4; fi
                 idle "$other" || { echo "homecloud-link: the other slot is mounted or held open, or fuser is missing to tell" >&2; exit 4; }
-                # the dispatcher runs with globbing off: it is on for this one read
-                set +f
-                battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
-                set -f
-                if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
+                enough_power
                 # the stock updater checks an image's signature with the key its arguments name (-k); without a key
                 # file named there by its path, and there (a comment or a variable does not count), nothing is installed
                 key=$(grep -v '^[[:space:]]*#' /usr/lib/swupdate/conf.d/09-swupdate-args 2>/dev/null |
@@ -1299,11 +1329,7 @@ HOOK
                     { echo "homecloud-link: slot $arg is not as it was seen working, so nothing restarts" >&2; exit 4; }
                 bdev=$(bootdev "$arg")
                 bootable "$bdev" || { echo "homecloud-link: ${bdev##*/} holds no bootloader image the link knows, so nothing restarts" >&2; exit 4; }
-                # the dispatcher runs with globbing off: it is on for this one read
-                set +f
-                battery=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1 | tr -dc 0-9)
-                set -f
-                if [ -n "$battery" ] && [ "$battery" -lt 50 ]; then echo "homecloud-link: the battery is at $battery%; charge it to 50% first" >&2; exit 4; fi
+                enough_power
                 guard
                 systemctl reboot >/dev/null 2>&1 || { echo "homecloud-link: the tablet did not restart" >&2; exit 4; }
                 guarded=

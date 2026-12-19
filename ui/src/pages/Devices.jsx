@@ -778,17 +778,24 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
   // first, then the cloud proxy, whose installer restarts the interface and so loads them; without it the interface
   // restarts on its own step
   const changed = link?.softwareChanged;
+  // a restart into the other slot on the same software: that slot's system has none of the cloud connection either
+  const slotOnly = !!changed?.slotFrom && changed.from === changed.to;
+  const slotLetter = (n) => (n === 2 ? "A" : n === 3 ? "B" : String(n));
+  const vellum = link?.system?.vellum === "yes";
   const redoAfterUpdate = async () => {
     const left = changed.left;
     const steps = [
       left.includes("patches") && "reinstalls the patches (the Home cloud page and pairing)",
+      vellum && "re-enables the system partition mods (Vellum's packages, such as Tailscale)",
       left.includes("proxy") && "re-applies the cloud proxy: /etc/hosts, its service and certificates",
       "restarts the interface",
     ].filter(Boolean);
-    if (!await confirm({ title: `Re-apply after the update to ${changed.to}?`, text: `The tablet ${steps.join(", then ")}. The screen goes blank for a moment.`, action: "Re-apply" })) return;
-    toast.info("Re-applying, this takes a minute");
+    const title = slotOnly ? `Reconnect in slot ${slotLetter(changed.slot)}?` : `Re-apply after the update to ${changed.to}?`;
+    if (!await confirm({ title, text: `The tablet ${steps.join(", then ")}. The screen goes blank for a moment.`, action: slotOnly ? "Reconnect" : "Re-apply" })) return;
+    toast.info(slotOnly ? "Reconnecting, this takes a minute" : "Re-applying, this takes a minute");
     try {
       if (left.includes("patches")) await tabletWork(apiService.runTabletAction(device.id, "install-patches", true));
+      if (vellum) await tabletWork(apiService.runTabletAction(device.id, "vellum-reenable"));
       await tabletWork(left.includes("proxy") ? apiService.runTabletAction(device.id, "reapply", true) : apiService.runTabletAction(device.id, "restart"));
       toast.success("The cloud connection and patches are set up again");
     } catch (e) {
@@ -960,9 +967,17 @@ function DevicePage({ device, admin, link, section, onLinks, onChanged, onUnpair
         </Group>
         {changed && (
           <Group>
+            {slotOnly ? (
+              <StateRow name={`Restarted into slot ${slotLetter(changed.slot)}`}
+                desc={`From slot ${slotLetter(changed.slotFrom)}, the same software. Reconnect to put the cloud connection and patches back: Restart brings the mods back, but not the cloud connection's hosts, proxy and certificate${vellum ? ", and Reconnect also re-enables Vellum's packages" : ""}.`}
+                tone="warn" word="Reconnect">
+                <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Reconnect</button>
+              </StateRow>
+            ) : (
             <StateRow name={`Software changed to ${changed.to}`} desc={`From ${changed.from}. Re-apply the cloud connection and patches: an update undoes them.`} tone="warn" word="Re-apply">
               <button className="btn" disabled={busy || !link.current} onClick={redoAfterUpdate}>Re-apply</button>
             </StateRow>
+            )}
           </Group>
         )}
         <Group heading="Cloud connection">
