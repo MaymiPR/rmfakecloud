@@ -5742,3 +5742,35 @@ async fn replaced_link_keys_go_sixteen_at_a_time() {
     let second = links.check(DEVICE).await.unwrap();
     assert!(state.lock().unwrap().link_keys.is_empty() && second.replaced.is_empty() && second.other_keys.is_empty());
 }
+
+#[tokio::test]
+async fn a_connect_makes_the_link_its_account_s_and_a_linked_tablet_keeps_its_own() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    // a Connect not confirmed yet is the account's that made it, and made again with no account said it stays so
+    links.probe_by(DEVICE, &address, "alice").await.unwrap();
+    links.probe(DEVICE, &address).await.unwrap();
+    assert_eq!(links.info(DEVICE).unwrap().account, "alice");
+    // a second account's Connect before it is confirmed: the link is that account's
+    links.probe_by(DEVICE, &address, "bob").await.unwrap();
+    assert_eq!(links.info(DEVICE).unwrap().account, "bob");
+    links.probe_by(DEVICE, &address, "alice").await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert!(links.link_of(DEVICE, "alice").is_some() && links.link_of(DEVICE, "bob").is_none());
+    // once linked, another Connect changes the address only: the link stays the account's, whoever connects
+    links.probe_by(DEVICE, &address, "bob").await.unwrap();
+    assert!(links.link_of(DEVICE, "alice").is_some() && links.link_of(DEVICE, "bob").is_none());
+}
+
+#[test]
+fn whose_link_is_said_by_its_account_then_its_patches_then_who_made_it() {
+    let mut i = LinkInfo { owner: "maker".into(), cloud_uid: "patched".into(), ..LinkInfo::default() };
+    assert_eq!(super::account_of(&i), Some("patched"), "the patches' account before who pressed Add");
+    i.account = "paired".into();
+    assert_eq!(super::account_of(&i), Some("paired"));
+    i.account.clear();
+    i.cloud_uid.clear();
+    assert_eq!(super::account_of(&i), Some("maker"));
+    assert_eq!(super::account_of(&LinkInfo::default()), None);
+}
