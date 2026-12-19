@@ -32,6 +32,9 @@ const percent = (job) => {
 // a hint under a group, and a line of controls inside the fold, in the tokens' sizes
 const HINT = { color: "var(--c-faint)", fontSize: "var(--fs-sm)", margin: "var(--s-2) var(--s-1) 0" };
 const LINE = { display: "flex", flexWrap: "wrap", gap: "var(--s-2)", alignItems: "center", marginBottom: "var(--s-3)" };
+// why an action that is not press-only can not run now: said beside its button, which waits, since there is nothing
+// to keep for later
+const waitWhy = (busy, link) => (busy ? "Another change runs on it now: this waits until it ends." : !link.current ? "Update the link's software first, on Tools." : "");
 const INSTALL_STEPS = ["Downloading from reMarkable", "Sending to the tablet", "Writing to standby"];
 
 export function Software({ device, link, busy, name, onLinks }) {
@@ -335,6 +338,7 @@ function Updates({ device, link, busy, onLinks }) {
   if (!sys.os) return null;
   const off = sys.autoupdate === "off" || (!!sys.engine && sys.engine !== "active");
   const stillRuns = sys.autoupdate === "off" && sys.engine === "active";
+  const why = waitWhy(busy, link);
   const turn = (to) => async (report) => {
     report(0);
     const r = await apiService.runConfirmedTabletAction(device, to ? "updates-off" : "updates-on");
@@ -348,18 +352,17 @@ function Updates({ device, link, busy, onLinks }) {
       <Label>Updates from reMarkable</Label>
       <Group>
         <Row icon="update" title="Install updates by itself"
-          sub={stillRuns ? "Off in its settings, but its update service still runs." : off ? "Off: you choose here when to install. Each update removes the link, and Reconnect puts it back." : "On: it installs updates by itself. Each update removes the link, and Reconnect puts it back."}
+          sub={why || (stillRuns ? "Off in its settings, but its update service still runs." : off ? "Off: you choose here when to install. Each update removes the link, and Reconnect puts it back." : "On: it installs updates by itself. Each update removes the link, and Reconnect puts it back.")}
           meta={<Status mood={off ? "none" : "ok"}>{off ? "Off" : "On"}</Status>}>
-          <Action label={off ? "Turn on" : "Turn off"} small spec={{
+          {why ? <Button small disabled>{off ? "Turn on" : "Turn off"}</Button> : <Action label={off ? "Turn on" : "Turn off"} small spec={{
             title: off ? "Let it install updates by itself?" : "Stop it installing updates by itself?",
             does: "Its own setting changes, so its Settings show it. A copy of its settings is kept first.",
             tablet: "Restarts its app once · about 20 seconds",
             restart: true,
             go: off ? "Turn on" : "Turn off",
-            blocked: busy || !link.current ? { why: "Another change runs on it now. Try again when it ends." } : null,
             steps: ["Changing the setting", "Restarting its app"],
             run: turn(!off),
-          }} />
+          }} />}
         </Row>
         {sys.pending && (
           <Row icon="clock" title="Waiting on the tablet" meta={<Status mood={sys.pending === "1" ? "warn" : "ok"}>{sys.pending === "1" ? "An update" : "Nothing"}</Status>}
@@ -382,6 +385,7 @@ function Changed({ device, link, busy, onLinks }) {
     vellum && "Turning the mods' system parts on again",
     left.includes("proxy") ? "Reconnecting and restarting its app" : "Restarting its app",
   ].filter(Boolean);
+  const why = waitWhy(busy, link);
   const run = async (report) => {
     let at = 0;
     if (left.includes("patches")) { report(at++); await tabletWork(apiService.runTabletAction(device, "install-patches", true)); }
@@ -392,14 +396,13 @@ function Changed({ device, link, busy, onLinks }) {
     return { done: "Connected again", sub: "Syncing now. Mods and extras were set up again too." };
   };
   return (
-    <Notice kind="warn" icon="alert" action={
+    <Notice kind="warn" icon="alert" action={why ? <Button small variant="primary" disabled>Reconnect</Button> :
       <Action label="Reconnect" small variant="primary" spec={{
         title: "Reconnect it?",
         does: slotOnly ? "It started from its way back, which has no link to this server. Reconnect sets it up again." : `Sets up its link to this server again after the update to ${changed.to}.`,
         tablet: "Restarts its app once · about 1 minute",
         restart: true,
         go: "Reconnect",
-        blocked: busy || !link.current ? { why: "Another change runs on it now. Try again when it ends." } : null,
         steps,
         run,
       }} />
@@ -407,6 +410,7 @@ function Changed({ device, link, busy, onLinks }) {
       {slotOnly
         ? <><b>It started from its way back, {changed.to}, and syncing stopped.</b> Reconnect puts the link back, with your mods and extras.</>
         : <><b>The software changed to {changed.to} and syncing stopped.</b> Updates remove the link to this server. Reconnect puts it back, with your mods and extras.</>}
+      {why && <> {why}</>}
     </Notice>
   );
 }
