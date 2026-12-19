@@ -10,7 +10,7 @@
 //! tablets linked for its account until the timer ends. Holds are counted by holder, kept only in memory (a server
 //! that stops lets go of them) and end at their own time, at most `LONGEST_HOLD` from when they were first made: asked
 //! again, a hold never goes past that, and one that ended starts again only after its holder let go of it. Only the
-//! account the tablet's link is for (its `cloud_uid`) may hold it. Neither a hold nor the switch turns the other off.
+//! account the tablet's link is for (`Links::link_of`) may hold it. Neither a hold nor the switch turns the other off.
 
 use super::{Conn, LinkError, Links, KEEP_AWAKE_DISPATCHER};
 use std::sync::{Arc, Mutex};
@@ -87,10 +87,7 @@ impl Links {
     /// held, for a tablet that is not linked, whose link is not for `account`, whose dispatcher cannot keep it awake,
     /// or whose hold by `holder` reached its limit (until `release_awake`).
     pub fn hold_awake(self: &Arc<Self>, device: &str, account: &str, holder: &str, until: u64) -> bool {
-        let Some(info) = self.info(device).filter(|i| i.linked) else { return false };
-        if account.is_empty() || info.cloud_uid != account {
-            return false;
-        }
+        let Some(info) = self.link_of(device, account).filter(|i| i.linked) else { return false };
         if info.dispatcher != 0 && info.dispatcher < KEEP_AWAKE_DISPATCHER {
             return false;
         }
