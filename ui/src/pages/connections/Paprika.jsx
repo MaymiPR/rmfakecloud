@@ -11,10 +11,10 @@ import { ago } from "../../ui/time";
 import { useLiveReload } from "../../ui/live";
 import useWhileVisible from "../../ui/useWhileVisible";
 import { RMPAPRIKA, download, useTablet } from "../../ui/clientFiles";
-import { Button, Empty, ErrorBox, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Select, Status } from "../../ui/kit";
+import { Button, Empty, ErrorBox, Field, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Select, SetupSteps, Status } from "../../ui/kit";
 import { tabletPath } from "../../routes";
 import { paprikaState } from "./integrationStates";
-import { Back, Copy, Field, Section, Step, Steps, TabletPiece } from "./parts";
+import { Back, Copy, Section, TabletPiece } from "./parts";
 
 const CONFIG_DIR = "/home/root/.config/rmpaprika";
 const APP_DIR = "/home/root/xovi/exthome/appload";
@@ -74,27 +74,25 @@ function ByHand({ o, onMade }) {
     `ssh ${at} "chmod 600 ${CONFIG_DIR}/config.qml"`,
   ].join("\n");
   return (
-    <Steps>
-      <Step title="Download the app">
+    <SetupSteps steps={[
+      { title: "Download the app", body: <>
         <p className="muted">rMPaprika {RMPAPRIKA.version}, for a tablet with xovi and AppLoad. <a href={RMPAPRIKA.page} target="_blank" rel="noopener noreferrer">Release page</a></p>
         <a className="btn small" href={RMPAPRIKA.url}>Download rMPaprika {RMPAPRIKA.version}</a>
-      </Step>
-      <Step title="Download config.qml">
+      </> },
+      { title: "Download config.qml", body: <>
         <p className="muted">This server's address and a key for the app.</p>
         {o.token && !first ? <p className="faint">Made already. Make a new key below for a new file.</p> : <KeyAction has={false} label="Download config.qml" onMade={onMade} />}
-      </Step>
-      <Step title="Copy both to the tablet">
-        <Field label="The tablet's address" help="10.11.99.1 over USB. On Wi-Fi: Settings, Help, About, Copyrights and licenses.">
-          <input type="text" value={tablet} onChange={(e) => setTablet(e.target.value)} spellCheck="false" autoComplete="off" />
-        </Field>
+      </> },
+      { title: "Copy both to the tablet", body: <>
+        <Field label="The tablet's address" help="10.11.99.1 over USB. On Wi-Fi: Settings, Help, About, Copyrights and licenses." type="text" value={tablet} onChange={(e) => setTablet(e.target.value)} spellCheck="false" autoComplete="off" mono />
         <p className="faint">In a terminal (PowerShell on Windows), in the folder of the downloads:</p>
         <div className="cn-copy"><pre aria-label="Commands">{commands}</pre><Copy text={commands} /></div>
         <p className="faint">On Linux, <code>unzip {RMPAPRIKA.file}</code> in place of the first line.</p>
-      </Step>
-      <Step title="Open it">
+      </> },
+      { title: "Open it", body: <>
         <p className="muted">From AppLoad, or Paprika in the sidebar where the sidebar entry is installed. The pantry and the lists appear.</p>
-      </Step>
-    </Steps>
+      </> },
+    ]} />
   );
 }
 
@@ -104,7 +102,7 @@ function HeartbeatDialog({ value, onClose, onSave }) {
     <Dialog title="Call an address after every good check" onClose={onClose} onSubmit={() => onSave(url.trim())}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary">Save</Button></>}>
       <p className="sheet-text">At most once a minute, for a monitor that warns when the checks stop. Empty: none is called.</p>
-      <Field label="Address"><input type="url" name="heartbeat" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://status.example.com/api/push/CHANGE_ME" spellCheck="false" autoComplete="off" autoFocus /></Field>
+      <Field label="Address" type="url" name="heartbeat" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://status.example.com/api/push/CHANGE_ME" spellCheck="false" autoComplete="off" autoFocus />
     </Dialog>
   );
 }
@@ -127,8 +125,8 @@ function LoginDialog({ email, onClose, onSaved }) {
         }} />
       </>}>
       <p className="sheet-text">Another account replaces these lists on the tablet.</p>
-      <Field label="Paprika email"><input type="email" name="email" value={form.email} onChange={set} autoComplete="off" spellCheck="false" /></Field>
-      <Field label="Paprika password"><input type="password" name="password" value={form.password} onChange={set} autoComplete="new-password" autoFocus /></Field>
+      <Field label="Paprika email" type="email" name="email" value={form.email} onChange={set} autoComplete="off" spellCheck="false" />
+      <Field label="Paprika password" type="password" name="password" value={form.password} onChange={set} autoComplete="new-password" autoFocus />
     </Dialog>
   );
 }
@@ -157,11 +155,11 @@ export default function Paprika() {
   useWhileVisible(loadLinks, 30000);
 
   const head = (lead) => <><Back /><PageHead title="Paprika" lead={lead} /></>;
-  if (failed && !o) return <div className="page narrow cn-page">{head()}<ErrorBox what="Paprika" why={`${failed}. The login and the lists are safe.`} onRetry={load} /></div>;
-  if (!o) return <div className="page narrow cn-page">{head()}<Loading rows={3} label="Loading Paprika" /></div>;
+  if (failed && !o) return <div className="page narrow">{head()}<ErrorBox what="Paprika" why={`${failed}. The login and the lists are safe.`} onRetry={load} /></div>;
+  if (!o) return <div className="page narrow">{head()}<Loading rows={3} label="Loading Paprika" /></div>;
   if (!o.connected) {
     return (
-      <div className="page narrow cn-page">
+      <div className="page narrow">
         <Back />
         <Group>
           <Empty icon="recipe" title="No Paprika account connected" action={<LinkButton to="/connections/add/paprika" variant="primary">Connect Paprika</LinkButton>}>
@@ -179,7 +177,7 @@ export default function Paprika() {
   const linked = links || [];
   const tools = linked.find((l) => l.current);
   return (
-    <div className="page narrow cn-page">
+    <div className="page narrow">
       {head("Your pantry and grocery lists on the reMarkable.")}
       {st.error && !paused && <Notice kind="bad"><b>The last check failed.</b> {st.error}</Notice>}
       {paused && <Notice kind="info">Paprika asked for a pause until {clock(st.pausedUntil)}. The lists are read again then.</Notice>}

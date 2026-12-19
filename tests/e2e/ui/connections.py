@@ -14,7 +14,7 @@ def conn(name):
 def add(name):
     # Add a connection is a page of kinds; each kind opens its own setup page
     page.goto(base + "/connections/add")
-    page.locator(".cn-kind", has_text=name).first.click()
+    page.locator(".k-kind", has_text=name).first.click()
     page.wait_for_url("**/connections/add/*", timeout=15000)
     page.wait_for_selector(".k-pagehead h1", timeout=15000)
     # what the page reads first (whether the server has an app for a cloud kind) is in
@@ -23,7 +23,7 @@ def add(name):
 
 page.get_by_role("link", name="Add a connection").first.click()
 page.wait_for_url("**/connections/add", timeout=15000)
-kinds = page.locator(".cn-kind b").all_inner_texts()
+kinds = page.locator(".k-kind b").all_inner_texts()
 check(len(kinds) >= 12 and "Mods" in kinds and "Obsidian" in kinds and "Paprika" in kinds, "Add a connection shows every kind as a tile, Mods too for an admin: %s" % kinds)
 check(not [k for k in kinds if "inbox" in k or "files" in k.lower()], "the vault inbox is gone and the vault under Import files is a switch on the Obsidian page, not a kind")
 add("A folder on this server")
@@ -36,7 +36,7 @@ check(".userprofile" in page.inner_text(".k-result.failed") and page.get_by_role
 add("FTP")
 check(page.locator(".k-result").count() == 0, "another kind starts clean")
 check(page.locator("input[type=checkbox][aria-label='Accept an invalid TLS certificate']").count() == 1, "an FTP connection can accept a self-signed certificate")
-check(page.locator(".cn-steps > li").count() == 4 and page.locator(".cn-steps > li h3").first.inner_text() == "Where is it?", "a form kind is set up in numbered steps")
+check(page.locator(".k-setup-steps > li").count() == 3 and page.locator(".k-setup-steps > li h3").first.inner_text() == "Where is it?" and page.locator(".k-setup-steps > li").last.get_by_role("button", name="Save").count() == 1, "a form kind is set up in numbered steps, Save in the last")
 add("Dropbox")
 check(page.get_by_role("button", name="Connect", exact=True).count() == 1, "Dropbox is connected by signing in when the server has an app")
 page.get_by_role("button", name="Connect", exact=True).click()
@@ -44,7 +44,7 @@ page.wait_for_selector(".k-result.failed", timeout=15000)
 check("name" in page.inner_text(".k-result.failed"), "without a name it says to give one, and goes nowhere")
 add("Google Drive")
 guide = page.locator(".cn-guide")
-check(guide.locator(".cn-steps > li").count() == 3 and guide.locator(".cn-sub li").count() >= 4 and "/ui/api/integrations/oauth/callback" in guide.inner_text(), "without an app the page walks the administrator through the setup")
+check(guide.locator(".k-setup-steps > li").count() == 3 and guide.locator(".cn-sub li").count() >= 4 and "/ui/api/integrations/oauth/callback" in guide.inner_text(), "without an app the page walks the administrator through the setup")
 check(page.get_by_role("button", name="Connect", exact=True).count() == 0 and "once the server has these lines" in page.inner_text(".page"),
       "and it offers no Connect yet, saying when it will")
 sent = []
@@ -71,7 +71,7 @@ squeezed = page.evaluate("() => [...document.querySelectorAll('.k-row .main')].f
 check(squeezed == 0, "on a phone no row squeezes its text: %d" % squeezed)
 page.set_viewport_size({"width": 1280, "height": 800})
 add("Obsidian")
-check(page.locator("input[name=name]").count() == 0 and page.locator(".cn-steps > li").count() == 3, "an Obsidian vault is connected with LiveSync's setup link, in three steps")
+check(page.locator("input[name=name]").count() == 0 and page.locator(".k-setup-steps > li").count() == 3, "an Obsidian vault is connected with LiveSync's setup link, in three steps")
 page.locator("textarea[name=setupuri]").fill("https://example.com/not-a-setup-uri")
 page.get_by_role("button", name="Connect", exact=True).click()
 try:
@@ -315,7 +315,7 @@ check(page.get_by_role("switch").count() == 0 and page.locator("input[name=papri
 check("Link a tablet in Devices" in page.inner_text(".page"), "with no linked tablet, the page says to link one in Devices")
 fold = page.locator("details.k-fold", has_text="Without a linked tablet")
 check(fold.get_attribute("open") is not None, "with no linked tablet and no key yet, the way by hand is open")
-check([h.strip() for h in fold.locator(".cn-steps > li > h3").all_inner_texts()] == ["Download the app", "Download config.qml", "Copy both to the tablet", "Open it"], "the app is put on by hand in four steps")
+check([h.strip() for h in fold.locator(".k-setup-steps > li > h3").all_inner_texts()] == ["Download the app", "Download config.qml", "Copy both to the tablet", "Open it"], "the app is put on by hand in four steps")
 app = fold.get_by_role("link", name="Download rMPaprika")
 check("/MaymiPR/rMPaprika/releases/download/" in app.get_attribute("href") and app.get_attribute("href").endswith("-remarkable.zip"), "the app is offered from the release this server is made for")
 with page.expect_download() as saved:

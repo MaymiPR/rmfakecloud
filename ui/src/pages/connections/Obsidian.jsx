@@ -13,10 +13,10 @@ import { ago } from "../../ui/time";
 import { useLiveReload } from "../../ui/live";
 import useWhileVisible from "../../ui/useWhileVisible";
 import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../../ui/clientFiles";
-import { Button, Empty, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Select, Status, Switch } from "../../ui/kit";
+import { Button, Empty, Field, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Select, SetupSteps, Status, Switch } from "../../ui/kit";
 import { tabletPath } from "../../routes";
 import { obsidianState } from "./integrationStates";
-import { Back, Copy, Field, Section, Step, Steps, TabletPiece } from "./parts";
+import { Back, Copy, Section, TabletPiece } from "./parts";
 
 const CONFLICT_MODES = {
   ask: "Always ask me",
@@ -211,22 +211,20 @@ function ByHand({ sw, onMade }) {
     `ssh ${at} "cd /tmp && mv config.qml ${CONFIG_DIR}/ && chmod 600 ${CONFIG_DIR}/config.qml && mv ${QMD} ${QMD_DIR}/"`,
   ].join("\n");
   return (
-    <Steps>
-      <Step title="Download the files">
+    <SetupSteps steps={[
+      { title: "Download the files", body: <>
         <p className="muted">config.qml and <a href={RMOBSIDIAN.url} target="_blank" rel="noopener noreferrer">{QMD}</a> at <code>{RMOBSIDIAN.ref.slice(0, 8)}</code>, for software {RMOBSIDIAN.software} with xovi, qt-resource-rebuilder and the Home cloud patch.</p>
         {sw.token && !first ? <p className="faint">Made already. Make a new config.qml below for a new file.</p> : <FilesAction has={false} label="Download the files" onMade={onMade} />}
-      </Step>
-      <Step title="Copy them to the tablet">
-        <Field label="The tablet's address" help="10.11.99.1 over USB. On Wi-Fi: Settings, Help, About, Copyrights and licenses.">
-          <input type="text" value={tablet} onChange={(e) => setTablet(e.target.value)} spellCheck="false" autoComplete="off" />
-        </Field>
+      </> },
+      { title: "Copy them to the tablet", body: <>
+        <Field label="The tablet's address" help="10.11.99.1 over USB. On Wi-Fi: Settings, Help, About, Copyrights and licenses." type="text" value={tablet} onChange={(e) => setTablet(e.target.value)} spellCheck="false" autoComplete="off" mono />
         <p className="faint">In a terminal (PowerShell on Windows), in the folder of the downloads:</p>
         <div className="cn-copy"><pre aria-label="Commands">{commands}</pre><Copy text={commands} /></div>
-      </Step>
-      <Step title="Restart xovi">
+      </> },
+      { title: "Restart xovi", body: <>
         <p className="muted">Tripletap: the power button three times, rebuilding the hashtable when asked. Then hold a document and open More.</p>
-      </Step>
-    </Steps>
+      </> },
+    ]} />
   );
 }
 
@@ -236,7 +234,7 @@ function HeartbeatDialog({ value, onClose, onSave }) {
     <Dialog title="Call an address after every good sync" onClose={onClose} onSubmit={() => onSave(url.trim())}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary">Save</Button></>}>
       <p className="sheet-text">At most once a minute, for a monitor that warns when syncs stop. Empty: none is called.</p>
-      <Field label="Address"><input type="url" name="heartbeat" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://status.example.com/api/push/CHANGE_ME" spellCheck="false" autoComplete="off" autoFocus /></Field>
+      <Field label="Address" type="url" name="heartbeat" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://status.example.com/api/push/CHANGE_ME" spellCheck="false" autoComplete="off" autoFocus />
     </Dialog>
   );
 }
@@ -277,11 +275,11 @@ export default function Obsidian() {
   const close = useCallback(() => setDialog(null), []);
 
   const head = <><Back /><PageHead title="Obsidian" lead={o?.vault ? `Notes and notebooks, in step with your vault ${o.vault.database}.` : "Notes and notebooks, in step with your vault."} /></>;
-  if (failed && !o) return <div className="page narrow cn-page">{head}<Notice kind="bad"><b>Could not load Obsidian.</b> {failed}</Notice></div>;
-  if (!o) return <div className="page narrow cn-page">{head}<Loading rows={3} label="Loading Obsidian" /></div>;
+  if (failed && !o) return <div className="page narrow">{head}<Notice kind="bad"><b>Could not load Obsidian.</b> {failed}</Notice></div>;
+  if (!o) return <div className="page narrow">{head}<Loading rows={3} label="Loading Obsidian" /></div>;
   if (!o.connected) {
     return (
-      <div className="page narrow cn-page">
+      <div className="page narrow">
         <Back />
         <Group>
           <Empty icon="vault" title="No vault connected" action={<LinkButton to="/connections/add/obsidian" variant="primary">Connect Obsidian</LinkButton>}>
@@ -347,7 +345,7 @@ export default function Obsidian() {
   };
 
   return (
-    <div className="page narrow cn-page">
+    <div className="page narrow">
       {head}
       {(o.error || (st && !st.ok)) && <Notice kind="bad"><b>The last sync failed.</b> {o.error || "It is tried again in a few seconds."}</Notice>}
       <Group className="ob-now">

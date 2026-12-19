@@ -2,15 +2,14 @@
 // list, Add a connection, each kind's setup, and a page for each connection that is a name and a form. Obsidian,
 // Paprika and Mods have pages of their own.
 import { useCallback, useEffect, useState } from "react";
-import { Link, Route, Switch, useHistory, useLocation, useParams } from "react-router-dom";
+import { Route, Switch, useHistory, useLocation, useParams } from "react-router-dom";
 import apiService from "../../services/api.service";
-import Icon from "../../ui/Icon";
 import { Action } from "../../ui/action";
 import { toast, reason } from "../../ui/toast";
 import { useAuthState } from "../../common/useAuthContext";
-import { Check, Empty, ErrorBox, Fold, Group, LinkButton, Loading, Notice, PageHead, Row, Status, Tag } from "../../ui/kit";
+import { Check, Empty, ErrorBox, Field, Fold, Group, Kinds, LinkButton, Loading, Notice, PageHead, Row, SetupSteps, Status, Tag } from "../../ui/kit";
 import { modsState, obsidianState, paprikaState } from "./integrationStates";
-import { Back, Copy, Field, Step, Steps } from "./parts";
+import { Back, Copy } from "./parts";
 
 // The kinds, in the order Add a connection offers them: icon, name, one line, and for the ones set up once per account
 // the page they open.
@@ -118,13 +117,11 @@ const blank = (i) => ({
   share: i?.Share || "",
 });
 
-// The fields of a kind that is a form, in the steps a new one is set up in (`asSteps`) or in one box when it is
-// edited. `saved` is the connection as the server keeps it.
-function KindFields({ kind, form, set, put, saved, asSteps, name }) {
+// The fields of a kind that is a form: `parts` as [title, fields] for the steps a new one is set up in, and its name.
+// `saved` is the connection as the server keeps it.
+function kindFields({ kind, form, set, put, saved }) {
   const text = (field, label, extra = {}, help) => (
-    <Field label={label} help={help}>
-      <input type={extra.type || "text"} name={field} value={form[field]} onChange={set} autoComplete="off" spellCheck="false" {...extra} />
-    </Field>
+    <Field label={label} help={help} type="text" name={field} value={form[field]} onChange={set} autoComplete="off" spellCheck="false" {...extra} />
   );
   const keepsPassword = saved && saved.PasswordSet ? "Saved. Empty keeps it." : "";
   const insecure = (
@@ -170,9 +167,13 @@ function KindFields({ kind, form, set, put, saved, asSteps, name }) {
   } else {
     parts = [];
   }
-  const nameField = text("name", "Name on the tablet", {}, "Shown in the tablet's menu.");
-  if (!asSteps) return <>{nameField}{parts.map(([, body], i) => <div key={i}>{body}</div>)}</>;
-  return <>{parts.map(([title, body]) => <Step key={title} title={title}>{body}</Step>)}<Step title={name}>{nameField}</Step></>;
+  return { parts, nameField: text("name", "Name on the tablet", {}, "Shown in the tablet's menu.") };
+}
+
+// The same fields in one box, as a connection's own page edits them.
+function KindFields(props) {
+  const { parts, nameField } = kindFields(props);
+  return <>{nameField}{parts.map(([, body], i) => <div key={i}>{body}</div>)}</>;
 }
 
 const toSave = (form, kind, id) => ({ ...form, provider: kind, ...(id ? { id } : {}) });
@@ -247,13 +248,13 @@ function List() {
 
   const add = <LinkButton to="/connections/add" variant="primary" icon="plus">Add a connection</LinkButton>;
   const head = <PageHead title="Connections" lead="What your tablets can reach: notes, recipes and files.">{add}</PageHead>;
-  if (failed) return <div className="page narrow cn-page">{head}<ErrorBox what="your connections" why={`${failed}. Your connections are safe.`} onRetry={load} /></div>;
-  if (!list) return <div className="page narrow cn-page">{head}<Loading rows={3} label="Loading your connections" /></div>;
+  if (failed) return <div className="page narrow">{head}<ErrorBox what="your connections" why={`${failed}. Your connections are safe.`} onRetry={load} /></div>;
+  if (!list) return <div className="page narrow">{head}<Loading rows={3} label="Loading your connections" /></div>;
   const own = list.filter((i) => i.Provider !== "obsidianfiles");
   const none = own.length === 0 && !obsidian?.connected && !paprika?.connected && !mods?.added;
   const updates = (n) => (n > 0 ? <Tag kind="accent">{n === 1 ? "Update" : `${n} updates`}</Tag> : null);
   return (
-    <div className="page narrow cn-page">
+    <div className="page narrow">
       {head}
       {none ? (
         <Group>
@@ -310,18 +311,10 @@ function AddKinds() {
   }, [admin]);
   const kinds = KINDS.filter((k) => (!k.admin || admin) && !taken[k.id]);
   return (
-    <div className="page narrow cn-page">
+    <div className="page narrow">
       <Back />
       <PageHead title="What do you want on the tablet?" lead="Pick one. Each takes a minute or two." />
-      <div className="cn-kinds">
-        {kinds.map((k) => (
-          <Link key={k.id} className="cn-kind" to={`/connections/add/${k.id}`}>
-            <span className="ri"><Icon name={k.icon} /></span>
-            <b>{k.name}</b>
-            <span className="s">{k.sub}</span>
-          </Link>
-        ))}
-      </div>
+      <Kinds label="Kinds of connection" items={kinds.map((k) => ({ to: `/connections/add/${k.id}`, icon: k.icon, name: k.name, sub: k.sub }))} />
     </div>
   );
 }
@@ -341,27 +334,23 @@ function CloudGuide({ kind }) {
   return (
     <section className="cn-guide" aria-label={`Set up ${name}`}>
       <p className="muted">The server needs an app of its own at {name}, once. Then everyone connects their own account.</p>
-      <Steps>
-        <Step title={`Make an app at ${name}`}>
+      <SetupSteps steps={[
+        { title: `Make an app at ${name}`, body: (
           <ol className="cn-sub muted">
             {g.steps.map(([text, href, link], i) => (
               <li key={i}>{text}{href && <> <a href={href} target="_blank" rel="noopener noreferrer">{link}</a></>}</li>
             ))}
           </ol>
-        </Step>
-        <Step title="The address it asks for">
-          <div className="cn-copy"><code>{callbackAddress()}</code><Copy text={callbackAddress()} /></div>
-        </Step>
-        <Step title="Its keys, into the server's settings">
-          <Field label={g.id}><input type="text" name="setup-id" value={keys.id} onChange={(e) => setKeys({ ...keys, id: e.target.value })} autoComplete="off" spellCheck="false" /></Field>
-          <Field label={g.secret} help="The keys stay in this browser: they only fill in the lines below.">
-            <input type="password" name="setup-secret" value={keys.secret} onChange={(e) => setKeys({ ...keys, secret: e.target.value })} autoComplete="off" />
-          </Field>
+        ) },
+        { title: "The address it asks for", body: <div className="cn-copy"><code>{callbackAddress()}</code><Copy text={callbackAddress()} /></div> },
+        { title: "Its keys, into the server's settings", body: <>
+          <Field label={g.id} type="text" name="setup-id" value={keys.id} onChange={(e) => setKeys({ ...keys, id: e.target.value })} autoComplete="off" spellCheck="false" mono />
+          <Field label={g.secret} help="The keys stay in this browser: they only fill in the lines below." type="password" name="setup-secret" value={keys.secret} onChange={(e) => setKeys({ ...keys, secret: e.target.value })} autoComplete="off" />
           <p className="muted">Add these lines to the server's <code>.env</code>, start it again (<code>docker compose up -d</code>) and open this page again:</p>
           <div className="cn-copy"><pre>{lines}</pre><Copy text={lines} label="Copy lines" /></div>
           {g.note && <p className="faint">{g.note}</p>}
-        </Step>
-      </Steps>
+        </> },
+      ]} />
       <Notice kind="info">Connect appears here once the server has these lines.</Notice>
     </section>
   );
@@ -379,7 +368,7 @@ function Setup() {
     if (cloud) apiService.oauthProviders().then((r) => setReady(r.providers || {})).catch(() => setReady({}));
   }, [cloud]);
   const page = (title, lead, body) => (
-    <div className="page narrow cn-page">
+    <div className="page narrow">
       <Back to="/connections/add">Add a connection</Back>
       <PageHead title={title} lead={lead} />
       {body}
@@ -387,25 +376,25 @@ function Setup() {
   );
   const plain = { failed: (e) => reason(e) };
   const field = (name, label, extra = {}, help) => (
-    <Field label={label} help={help}><input type="text" name={name} value={form[name]} onChange={set} autoComplete="off" spellCheck="false" {...extra} /></Field>
+    <Field label={label} help={help} type="text" name={name} value={form[name]} onChange={set} autoComplete="off" spellCheck="false" {...extra} />
   );
 
   if (kind === "obsidian") {
     return page("Connect Obsidian", "Notes go to the tablet as documents. What you write by hand comes back into the notes.", (
-      <Steps>
-        <Step title="In Obsidian, copy a setup link">
+      <SetupSteps steps={[
+        { title: "In Obsidian, copy a setup link", body: (
           <p className="muted">Settings, Self-hosted LiveSync, Setup, then Copy current settings as a new setup URI. Choose a passphrase for it. <a href="https://github.com/vrtmrz/obsidian-livesync/blob/main/docs/setup_own_server.md" target="_blank" rel="noopener noreferrer">LiveSync's guide</a></p>
-        </Step>
-        <Step title="Paste it here">
-          <Field label="Setup link"><textarea name="setupuri" rows={3} value={form.setupuri} onChange={set} placeholder="obsidian://setuplivesync?settings=..." spellCheck="false" autoComplete="off" autoFocus /></Field>
+        ) },
+        { title: "Paste it here", body: <>
+          <Field label="Setup link" multiline mono name="setupuri" rows={3} value={form.setupuri} onChange={set} placeholder="obsidian://setuplivesync?settings=..." spellCheck="false" autoComplete="off" autoFocus />
           {field("setuppass", "Its passphrase", { type: "password" }, "The one you chose when you copied the link, not the vault's own passphrase.")}
           <Group>
             <Fold title="The database is reached another way from this server">
               {field("setupaddress", "Database address from this server", { placeholder: "http://couchdb:5984" }, "Empty: the address in the link. For a database beside this server, its address there.")}
             </Fold>
           </Group>
-        </Step>
-        <Step title="Connect">
+        </> },
+        { title: "Connect", body: <>
           <p className="muted">You choose the folders next.</p>
           <Action label="Connect" variant="primary" confirm={false} spec={{
             title: "Connect Obsidian", go: "Connect", steps: ["Reaching the vault"], ...plain,
@@ -417,14 +406,14 @@ function Setup() {
               return { done: "Connected: choose what syncs" };
             },
           }} />
-        </Step>
-      </Steps>
+        </> },
+      ]} />
     ));
   }
   if (kind === "paprika") {
     return page("Connect Paprika", "Your pantry and grocery lists, on the tablet. A tick there is a tick in Paprika a moment later.", (
-      <Steps>
-        <Step title="Sign in to Paprika">
+      <SetupSteps steps={[
+        { title: "Sign in to Paprika", body: <>
           <p className="muted">The account your Paprika app syncs with: in the app, Settings, Cloud Sync.</p>
           {field("paprikaemail", "Paprika email", { type: "email", placeholder: "you@example.com", autoFocus: true })}
           {field("paprikapassword", "Paprika password", { type: "password", autoComplete: "new-password" }, "Kept on this server for your account only. It is never shown again.")}
@@ -437,11 +426,9 @@ function Setup() {
               return { done: "Paprika accepted the login" };
             },
           }} />
-        </Step>
-        <Step title="Put the app on your tablet">
-          <p className="muted">The Paprika page does that next, for a linked tablet or with a download.</p>
-        </Step>
-      </Steps>
+        </> },
+        { title: "Put the app on your tablet", body: <p className="muted">The Paprika page does that next, for a linked tablet or with a download.</p> },
+      ]} />
     ));
   }
   if (kind === "mods") {
@@ -461,9 +448,9 @@ function Setup() {
     if (!ready) return page(`Connect ${k.name}`, "", <Loading rows={2} />);
     if (!ready[kind]) return page(`Set up ${k.name}`, `${k.name}'s files in the tablet's menu.`, <CloudGuide kind={kind} />);
     return page(`Connect ${k.name}`, `${k.name}'s files in the tablet's menu.`, (
-      <Steps>
-        <Step title="Name it">{field("name", "Name on the tablet", { placeholder: k.name }, "Shown in the tablet's menu.")}</Step>
-        <Step title={`Sign in at ${k.name}`}>
+      <SetupSteps steps={[
+        { title: "Name it", body: field("name", "Name on the tablet", { placeholder: k.name }, "Shown in the tablet's menu.") },
+        { title: `Sign in at ${k.name}`, body: <>
           <p className="muted">You sign in there and allow access; then {k.name} sends you back here.</p>
           <Action label="Connect" variant="primary" confirm={false} spec={{
             title: `Connect ${k.name}`, go: "Connect", steps: [`Opening ${k.name} to sign in`], toast: false, ...plain,
@@ -474,17 +461,17 @@ function Setup() {
               return { done: `Opening ${k.name}` };
             },
           }} />
-        </Step>
-      </Steps>
+        </> },
+      ]} />
     ));
   }
   if (!KINDS.some((x) => x.id === kind)) {
     return page("Add a connection", "", <Group><Empty icon="plug" title="No such kind" action={<LinkButton to="/connections/add">See the kinds</LinkButton>}>This address names no kind of connection.</Empty></Group>);
   }
+  const { parts, nameField } = kindFields({ kind, form, set, put });
   return page(`Connect ${k.name}`, `${k.sub}.`, (
-    <Steps>
-      <KindFields kind={kind} form={form} set={set} put={put} asSteps name={kind === "smb" ? "Name it, test and save" : "Name it and save"} />
-      <li className="cn-go">
+    <SetupSteps steps={[...parts.map(([title, body]) => ({ title, body })), { title: kind === "smb" ? "Name it, test and save" : "Name it and save", body: <>
+      {nameField}
         <div className="cn-buttons">
           {kind === "smb" && <NasTest form={form} />}
           <Action label="Save" variant="primary" confirm={false} spec={{
@@ -497,8 +484,7 @@ function Setup() {
             },
           }} />
         </div>
-      </li>
-    </Steps>
+    </> }]} />
   ));
 }
 
@@ -518,10 +504,10 @@ function Item() {
   useEffect(() => {
     if (item && item.Provider === "smb") apiService.smbCheck(item.ID).then(setCheck).catch((e) => setCheck({ ok: false, message: reason(e) }));
   }, [item]);
-  if (failed) return <div className="page narrow cn-page"><Back /><ErrorBox what="this connection" why={`${failed}. It is safe.`} onRetry={load} /></div>;
-  if (item === undefined) return <div className="page narrow cn-page"><Back /><Loading rows={3} /></div>;
+  if (failed) return <div className="page narrow"><Back /><ErrorBox what="this connection" why={`${failed}. It is safe.`} onRetry={load} /></div>;
+  if (item === undefined) return <div className="page narrow"><Back /><Loading rows={3} /></div>;
   if (item === null) {
-    return <div className="page narrow cn-page"><Back /><Group><Empty icon="plug" title="This connection is gone" action={<LinkButton to="/connections">See your connections</LinkButton>}>It was removed, or belongs to another account.</Empty></Group></div>;
+    return <div className="page narrow"><Back /><Group><Empty icon="plug" title="This connection is gone" action={<LinkButton to="/connections">See your connections</LinkButton>}>It was removed, or belongs to another account.</Empty></Group></div>;
   }
   return <ItemPage key={item.ID} item={item} check={check} onSaved={load} history={history} />;
 }
@@ -532,7 +518,7 @@ function ItemPage({ item, check, onSaved, history }) {
   const { form, set, put, edits } = useForm(blank(item));
   const plain = { failed: (e) => reason(e) };
   return (
-    <div className="page narrow cn-page">
+    <div className="page narrow">
       <Back />
       <PageHead title={item.Name} lead={`${k.name}, in the tablet's menu.`} />
       {item.Provider === "smb" && check && !check.ok && (
