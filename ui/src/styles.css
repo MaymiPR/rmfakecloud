@@ -2606,11 +2606,18 @@ dialog.sheet.wide {
   margin: 0;
 }
 
-/* a row of states (StateRow): name, action, then the state in a fixed column, so every state lines up */
-.state-row .ob-row-text {
-  flex: 1;
-  min-width: 0;
+/* a row of states (StateRow): the same grid as the kit's row. Name, action, then the state in one column at the right
+   edge, so every state and every action of a list line up, all centred on the row's height */
+.state-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(7.5rem, max-content);
+  align-items: center;
+  column-gap: 0;
 }
+.state-row > .state-lead { grid-column: 1; margin-right: var(--s-3); }
+.state-row > .ob-row-text { grid-column: 2; min-width: 0; }
+.state-row > .state-act { grid-column: 3; margin-left: var(--s-3); }
+.state-row > .state-st { grid-column: 4; margin-left: var(--s-3); width: auto; justify-content: flex-end; }
 
 .state-act {
   display: flex;
@@ -2625,18 +2632,20 @@ dialog.sheet.wide {
   width: 9.5rem;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
 }
 
 @media (max-width: 40rem) {
-  .state-row,
   button.ob-nav.nav-state {
     flex-direction: row;
     align-items: center;
     flex-wrap: wrap;
   }
-  .state-row .ob-row-text {
-    flex-basis: 100%;
-  }
+  /* on a phone the state stays on the first line at the right edge, the action goes under the words */
+  .state-row { row-gap: var(--s-2); grid-template-columns: auto minmax(0, 1fr) auto; }
+  .state-row > .state-st { grid-column: 3; grid-row: 1; }
+  .state-row > .state-act { grid-column: 2 / 4; grid-row: 2; margin-left: 0; justify-content: flex-start; }
+  .state-row > .state-act:empty { display: none; }
   button.ob-nav.nav-state .ob-row-text {
     flex-basis: auto;
   }

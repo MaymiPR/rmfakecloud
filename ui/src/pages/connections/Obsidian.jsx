@@ -282,7 +282,7 @@ export default function Obsidian() {
       <div className="page narrow">
         <Back />
         <Group>
-          <Empty icon="vault" title="No vault connected" action={<LinkButton to="/connections/add/obsidian" variant="primary">Connect Obsidian</LinkButton>}>
+          <Empty icon="rmobsidian" title="No vault connected" action={<LinkButton to="/connections/add/obsidian" variant="primary">Connect Obsidian</LinkButton>}>
             Connect your Obsidian vault to keep notes and notebooks in step.
           </Empty>
         </Group>
@@ -349,7 +349,7 @@ export default function Obsidian() {
       {head}
       {(o.error || (st && !st.ok)) && <Notice kind="bad"><b>The last sync failed.</b> {o.error || "It is tried again in a few seconds."}</Notice>}
       <Group className="ob-now">
-        <Row icon="vault" title={line} sub={sub} meta={<Status mood={word[0]}>{word[1]}</Status>}>
+        <Row icon="rmobsidian" title={line} sub={sub} meta={<Status mood={word[0]}>{word[1]}</Status>}>
           <Action label="Sync now" small confirm={false} spec={{
             title: "Sync now", go: "Sync now", steps: ["Syncing"], toast: false, failed: (e) => reason(e),
             run: async () => { await act({ type: "sync" }); return { done: "Syncing now" }; },

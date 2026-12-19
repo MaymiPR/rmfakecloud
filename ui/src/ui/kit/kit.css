@@ -3,7 +3,8 @@
 
 /* labels and page heads */
 .k-label { font-size: var(--fs-xs); font-weight: var(--fw-strong); text-transform: uppercase; letter-spacing: 0.06em; color: var(--c-faint); margin: var(--s-6) var(--s-1) var(--s-2); }
-.k-label:first-child { margin-top: 0; }
+/* one gap before every section, also when the label sits alone in a wrapper that a link scrolls to */
+.k-label:first-child:not(:only-child) { margin-top: 0; }
 .k-back { display: inline-flex; align-items: center; gap: var(--s-1); min-height: 44px; margin-bottom: var(--s-1); color: var(--c-muted); font-size: var(--fs-sm); text-decoration: none; }
 .k-back:hover { color: var(--c-text); }
 .k-back svg { width: 16px; height: 16px; }
@@ -15,6 +16,19 @@
 .k-group { background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-md); overflow: hidden; }
 .k-group + .k-group { margin-top: var(--s-3); }
 .k-row { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--s-4); min-height: var(--h-row); color: inherit; text-decoration: none !important; }
+/* a row is a fixed grid: what it is, then its buttons, then its state in one column at the right edge, then the
+   chevron. In a group the state and chevron columns are as wide in every row, so every state and every button of a
+   list line up, rows with neither keep the columns, and all of it is centred on the row's height. */
+.k-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto var(--k-st, 0px) var(--k-cv, 0px); column-gap: 0; }
+.k-row:has(> .m), .k-group:has(.k-row > .m) .k-row { --k-st: minmax(var(--k-st-w), max-content); }
+.k-row:has(> .k-chev), .k-group:has(.k-row > .k-chev) .k-row { --k-cv: calc(16px + var(--s-3)); }
+.k-row { --k-st-w: 7.5rem; }
+.k-row > .lead { grid-column: 1; margin-right: var(--s-3); }
+.k-row > .ri { grid-column: 2; margin-right: var(--s-3); }
+.k-row > .main { grid-column: 3; }
+.k-row > .x { grid-column: 4; margin-left: var(--s-3); }
+.k-row > .m { grid-column: 5; margin-left: var(--s-3); justify-self: end; }
+.k-row > .k-chev { grid-column: 6; justify-self: end; }
 button.k-row { width: 100%; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
 .k-group > * + * { border-top: 1px solid var(--c-line); }
 .k-row .lead { display: flex; align-items: center; gap: var(--s-2); flex: none; }
@@ -210,16 +224,11 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 @media (max-width: 700px) {
   .k-tiles { gap: 10px; }
   .k-tile { padding: var(--s-3); min-height: 150px; }
-  .k-row { padding: var(--s-3); flex-wrap: wrap; }
-  .k-row > .main { flex: 1 1 calc(100% - 48px); }
-  .k-row .x, .k-row .m { flex-basis: 100%; justify-content: flex-start; }
-  .k-row.keep { flex-wrap: nowrap; }
-  .k-row.keep > .main { flex: 1 1 auto; }
-  .k-row.keep .x, .k-row.keep .m { flex-basis: auto; }
-  /* a row that opens a page keeps its state and its chevron on its line, as the prototype's phone rows do */
-  .k-row:has(> .k-chev) { flex-wrap: nowrap; }
-  .k-row:has(> .k-chev) > .main { flex: 1 1 auto; }
-  .k-row:has(> .k-chev) .m { flex-basis: auto; flex-shrink: 0; }
+  /* on a phone the state and the chevron stay on the row's first line, at the right edge; the buttons go under the
+     words, unless the row keeps them on its line */
+  .k-row { padding: var(--s-3); row-gap: var(--s-2); --k-st-w: 0px; }
+  .k-row > .x { grid-column: 3 / 5; grid-row: 2; margin-left: 0; justify-content: flex-start; }
+  .k-row.keep > .x { grid-column: 4; grid-row: 1; margin-left: var(--s-3); }
   .k-inside { padding-left: var(--s-3); padding-right: var(--s-3); }
 }
 
@@ -232,3 +241,17 @@ textarea.k-input { height: auto; min-height: 80px; padding: 10px 12px; resize: v
 
 /* read aloud, not shown: a heading the page says with its tabs */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* one of the owner's projects' own icons in a row's tile or an empty state: it brings its own colour and corners */
+.k-row .ri.brand, .k-kind .ri.brand { background: none; overflow: hidden; }
+.k-row .ri.brand svg, .k-kind .ri.brand svg, .k-empty .big.brand svg { display: block; }
+.k-empty .big.brand { background: none; }
+
+/* Folds: groups that open one at a time. The head is a row in bold; its state and chevron share the rows' columns */
+.k-foldg + .k-foldg { margin-top: var(--s-3); }
+.k-foldg-head .t { font-weight: var(--fw-strong); }
+.k-foldg-head .k-chev { transform: rotate(90deg); transition: transform var(--t-med) var(--ease); }
+.k-foldg.open > .k-foldg-head .k-chev { transform: rotate(-90deg); }
+.k-foldg-rows > * + * { border-top: 1px solid var(--c-line); }
+/* the one section gap before Folds, after whatever stands above it (the health check on Tools) */
+* + .k-folds { margin-top: var(--s-6); }

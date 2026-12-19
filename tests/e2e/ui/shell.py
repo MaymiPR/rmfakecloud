@@ -6,6 +6,33 @@
 page.goto(base + "/design")
 page.wait_for_selector("h1:has-text('Components')", timeout=15000)
 check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+# groups that open one at a time: the one that needs you is open, a press opens another and closes it, a second press
+# closes that one; a closed group's state stays on its one line; the projects' own icons stand in a row's tile
+folds = page.locator("[data-folds]")
+expanded = lambda: [h.get_attribute("aria-expanded") for h in folds.locator(".k-foldg-head").all()]
+check(expanded() == ["false", "true", "false"] and folds.locator(".k-foldg.open .k-foldg-head .k-status").inner_text() == "Needs you",
+      "the group that needs you opens by itself and says so: %s" % expanded())
+folds.locator(".k-foldg-head", has_text="Link to this server").click()
+check(expanded() == ["true", "false", "false"] and folds.get_by_text("Sync now").is_visible() and not folds.get_by_text("Triple-tap").is_visible(),
+      "opening a group closes the other: %s" % expanded())
+folds.locator(".k-foldg-head", has_text="Link to this server").click()
+check(expanded() == ["false", "false", "false"], "a second press closes it")
+folds.locator(".k-foldg-head", has_text="Extras").click()
+st = page.evaluate("() => [...new Set([...document.querySelectorAll('[data-folds] .k-foldg.open .k-row > .m')].map((e) => Math.round(e.getBoundingClientRect().right)))]")
+check(len(st) == 1 and folds.locator("svg[data-brand=rmobsidian]").count() == 1, "a group's head and rows share one state column: %s" % st)
+# a run goes on in a closed group, and its head says so: Working, then Done until the group is opened again
+folds.locator(".k-foldg-head", has_text="When something is off").click()
+folds.locator(".k-foldg.open").get_by_role("button", name="Restart").click()
+page.locator("dialog[open]").get_by_role("button", name="Restart").click()
+folds.locator(".k-foldg.open .k-progress").wait_for(timeout=5000)
+folds.locator(".k-foldg-head", has_text="Link to this server").click()
+off_head = folds.locator(".k-foldg-head", has_text="When something is off")
+check(off_head.locator(".k-status").inner_text() == "Working", "a closed group with a run inside says Working: %s" % off_head.inner_text())
+page.wait_for_function("() => [...document.querySelectorAll('[data-folds] .k-foldg-head')].some((h) => h.innerText.includes('When something is off') && h.innerText.includes('Done'))", timeout=6000)
+off_head.click()
+check(folds.locator(".k-foldg.open .k-result", has_text="Restarted the demo").count() == 1, "opening it shows the run's result")
+off_head.click()
+check(off_head.locator(".k-status").count() == 0, "once seen, the result leaves the closed head")
 # on a phone the shell's own rules stay on the shell: no class of the page around it reaches inside a kit row
 page.set_viewport_size({"width": 375, "height": 812})
 leaks = page.evaluate("""() => [...document.querySelectorAll('.k-row .main, .k-result .main, .k-notice .main')].map((e) => getComputedStyle(e))

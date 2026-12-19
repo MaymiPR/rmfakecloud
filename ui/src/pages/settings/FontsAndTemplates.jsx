@@ -34,7 +34,7 @@ async function filesFromDrop(dataTransfer) {
 function FolderHead({ title, onBack }) {
   return (
     <div className="folder-head">
-      <button type="button" className="btn quiet ob-back" onClick={onBack}><Icon name="left" />Fonts and templates</button>
+      <button type="button" className="btn quiet ob-back" onClick={onBack}><Icon name="left" />Drawing pages</button>
       <h3><Icon name="folder" />{title}</h3>
     </div>
   );
