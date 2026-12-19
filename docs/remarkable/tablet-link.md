@@ -373,6 +373,41 @@ Convert entry into the qt-resource-rebuilder folder. The interface then restarts
 **Remove** deletes the three files, stops the unit and restarts the interface; the forms it kept stay. It needs the
 tablet's USB web interface on, and **Extras** says so when it is off.
 
+## Keep awake
+
+Keep awake is [rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake), an optional mod that runs on the tablet itself: a
+service that keeps the tablet from going to sleep while its switch is on or an app holds it, as a running Paprika timer
+does. The package manager offers it and never installs it by default. Its commands, its status line and its files are
+the ones of its [interface](https://github.com/MaymiPR/rmKeepAwake/blob/main/docs/INTERFACE.md).
+
+- **Install** (`install-keepawake`, from dispatcher 77) downloads the pinned release's program for aarch64 from
+  github.com, checks it against the sha256 this server pins, sends it to the tablet, which checks the sum again
+  (`keepawake-file`), and runs the program's own `install` (`keepawake-setup install`). That writes its folder
+  `/home/root/rmkeepawake`, the switch in the tablet's own settings (loaded at the interface's next start), its
+  service `rmkeepawake.service` and the link that enables it, in the root partition's own `/etc` as well, so it
+  lasts. An update is the same install of a newer pin.
+- **Repair** (`repair-keepawake`) runs its own `repair`, after an OS update took its service: its status line says
+  `repair=needed` until then.
+- **Remove** (`remove-keepawake`) runs its own `uninstall`: the service stops, and its folder, its patch, its service
+  and its link go.
+- None of them restarts the interface; each answers with the status line after it.
+
+Its piece in `pieces` is the version its status line says (`keepawake=0.1.0`, with `+repair` while it needs its
+repair), `none` without it, and `nobuild` on a tablet that is not aarch64 (reMarkable 1 and 2), for which it is
+unavailable. It is unavailable too while this server pins no release.
+
+`GET /ui/api/tablets/<device>/keep-awake` asks the tablet (`keepawake status`) and answers what its status line says,
+never a flag the server keeps:
+
+```json
+{"installed": true, "version": "0.1.0", "repair": false, "switch": "on", "holding": true, "reasons": ["switch", "paprika"], "until": 1766150000}
+```
+
+`PUT` with `{"on": true}` or `{"on": false}` runs `keepawake on` or `off`, which writes only its switch file, and
+answers the line the program says once its service took the change. Both run beside whatever holds the tablet. A
+tablet without the mod answers `installed: false` to the `GET`, and its `PUT` is refused; a dispatcher before 77 is
+told to update.
+
 ## Safe to do now
 
 `GET /ui/api/tablets/<device>/readiness` says whether now is a good time for changes on one of the caller's tablets,

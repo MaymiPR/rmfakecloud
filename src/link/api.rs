@@ -35,6 +35,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/files/folder", post(files_mkdir))
         .route("/ui/api/tablets/{device}/files/rename", post(files_rename))
         .route("/ui/api/tablets/{device}/tailnet/{what}", post(tailnet))
+        .route("/ui/api/tablets/{device}/keep-awake", get(keep_awake).put(keep_awake_set))
         .route("/ui/api/tablets/{device}/os", get(os_state))
         .route("/ui/api/tablets/{device}/os/check/{slot}", post(os_check))
         .route("/ui/api/tablets/{device}/os/done", post(os_done))
@@ -761,6 +762,36 @@ async fn files_rename(State(app): State<S>, admin: Admin, Path(device): Path<Str
     }
 }
 
+/// GET: rmKeepAwake's state, as the tablet's own status line says it: installed, its version, whether it needs its
+/// repair, its switch, whether it holds the tablet awake now, why, and until when. Not installed is an answer.
+async fn keep_awake(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.keep_awake(&device, None).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => failed(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct KeepAwake {
+    on: bool,
+}
+
+/// PUT `{"on": bool}`: rmKeepAwake's switch on or off on the tablet, and its state after the service took the change,
+/// as the GET says it. Refused while the mod is not installed.
+async fn keep_awake_set(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<KeepAwake>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.keep_awake(&device, Some(req.on)).await {
+        Ok(s) if !s.installed => failed(&LinkError::Refused("Keep awake is not installed: install it from Mods first".into())),
+        Ok(s) => Json(s).into_response(),
+        Err(e) => failed(&e),
+    }
+}
+
 /// POST on, off or state: the link's own SSH port on the tablet's tailnet.
 async fn tailnet(State(app): State<S>, admin: Admin, Path((device, what)): Path<(String, String)>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
@@ -1188,7 +1219,10 @@ pub struct Ask {
 /// unknown name counts. The package manager's queue asks it before it runs an action at its time.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn restarts_interface(action: &str) -> bool {
-    !matches!(Action::from_name(action), Some(Action::FetchTemplates | Action::FetchFonts | Action::InstallConverter | Action::RemoveConverter))
+    !matches!(
+        Action::from_name(action),
+        Some(Action::FetchTemplates | Action::FetchFonts | Action::InstallConverter | Action::RemoveConverter | Action::InstallKeepawake | Action::RepairKeepawake | Action::RemoveKeepawake)
+    )
 }
 
 /// POST: one action of the link on one of the caller's tablets, on the owner's press.
@@ -1284,6 +1318,9 @@ pub async fn run_action(app: &S, device: &str, action: &str, ask: &Ask) -> Resul
                 Action::SleepScreen => "done: the sleep screen set".to_string(),
                 Action::SleepScreenReset => "done: the sleep screen is the tablet's own again".to_string(),
                 Action::Unpair => "done: the tablet shows itself as not paired".to_string(),
+                Action::InstallKeepawake => format!("done: rmKeepAwake {}", result["keepAwake"]["version"].as_str().unwrap_or("")),
+                Action::RepairKeepawake => "done: rmKeepAwake repaired".to_string(),
+                Action::RemoveKeepawake => "done: rmKeepAwake removed".to_string(),
                 Action::RebuildHashtable | Action::XoviDebug | Action::VellumReenable | Action::VellumUninstall | Action::VellumUninstallAll => format!("done: exit code {}", result["code"]),
             };
             // what Vellum has changed: the package manager reads it again
