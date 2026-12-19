@@ -15,7 +15,8 @@ def shot(name):
         page.screenshot(path="%s/%s.png" % (shots, name))
 
 def row(name):
-    return page.locator("tr", has_text=name).first
+    # a row of a table, or of My files and the trash, which are kit rows
+    return page.locator("tr, .doc-row", has_text=name).first
 
 def kind(name):
     # the kinds are a dropdown; one that needs setup first says so after its name

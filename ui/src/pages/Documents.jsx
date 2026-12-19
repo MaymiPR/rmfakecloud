@@ -12,7 +12,7 @@ import Reader from "./documents/Reader";
 import HeldLibrary from "./documents/HeldLibrary";
 import { DownloadDialog, MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
 import { guardTouch, pressRow } from "./documents/drag";
-import { Button, Empty, ErrorBox, Group, Label, LinkButton, Loading, Progress, SelectionBar } from "../ui/kit";
+import { Button, Empty, ErrorBox, Group, Label, LinkButton, Loading, Progress, Row, Select, SelectionBar } from "../ui/kit";
 import "./documents/documents.css";
 
 const ACCEPT = ".pdf,.epub,.zip,.rmdoc";
@@ -40,6 +40,13 @@ const filesText = (e) => {
   return n === 0 ? "Empty" : `${n} ${n === 1 ? "file" : "files"}`;
 };
 
+// the orders the list can take, as one choice: what to sort by, and which way
+const ORDERS = [
+  ["name:0", "Name, A to Z"], ["name:1", "Name, Z to A"],
+  ["modified:1", "Changed, newest first"], ["modified:0", "Changed, oldest first"],
+  ["size:1", "Size, largest first"], ["size:0", "Size, smallest first"],
+  ["files:1", "Most files first"], ["files:0", "Fewest files first"],
+].map(([value, label]) => ({ value, label }));
 const sorters = {
   name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
   files: (a, b) => (a.isFolder ? filesIn(a) : 0) - (b.isFolder ? filesIn(b) : 0),
@@ -434,12 +441,12 @@ export default function Documents() {
   const crumbs = [];
   for (let at = here; at; at = at.parent ? index.get(at.parent.id) : null) crumbs.unshift(at.entry);
 
-  const head = (by, label, cls) => (
-    <th className={cls} aria-sort={sort.by === by ? (sort.down ? "descending" : "ascending") : undefined}>
-      <button onClick={() => setSort({ by, down: sort.by === by ? !sort.down : by !== "name" })}>
-        {label}{sort.by === by && <Icon name={sort.down ? "down" : "up"} />}
-      </button>
-    </th>
+  // what a row says under its name: its kind, how many files (a folder) or its size, and when it changed
+  const lineOf = (r) => (
+    <>
+      {[kindOf(r), filesText(r), r.isFolder && !filesIn(r) ? "" : size(sizeOf(r))].filter(Boolean).join(" · ")}
+      {r.lastModified && <> · <Tip text={fullDate(r.lastModified)}><span>{ago(r.lastModified)}</span></Tip></>}
+    </>
   );
 
   const rowMenu = (r) => inTrash
@@ -503,45 +510,30 @@ export default function Documents() {
               : <Empty icon="files" title={folder ? "This folder is empty" : "No documents yet"} action={uploadButton}>Drop PDF or EPUB files here, or upload them. They reach your tablet at its next sync.</Empty>}
         </Group>
       ) : (
-        <div className="k-group docs-list">
-        <table className="ruled" ref={table}>
-          <thead>
-            <tr>
-              <th className="tight">
-                <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? [] : rows.map((r) => r.id))} />
-              </th>
-              {head("name", "Name", "grow")}
-              {head("files", "Files", "hide-small")}
-              {head("size", "Size", "hide-small")}
-              {head("modified", "Changed", "hide-small")}
-              <th className="tight" />
-            </tr>
-          </thead>
-          <tbody>
+        <>
+          <div className="docs-tools">
+            <label className="docs-all">
+              <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? [] : rows.map((r) => r.id))} />
+              <span>{pickedItems.length ? `${pickedItems.length} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? "item" : "items"}`}</span>
+            </label>
+            <Select label="Sort by" value={`${sort.by}:${sort.down ? 1 : 0}`} options={ORDERS}
+              onChange={(v) => { const [by, down] = v.split(":"); setSort({ by, down: down === "1" }); }} />
+          </div>
+          <div className="k-group docs-list" ref={table}>
             {rows.map((r) => (
-              <tr key={r.id} className={`${picked.includes(r.id) ? "picked" : ""} ${dropClass(r.id)} ${inTrash ? "" : "movable"}`} {...pressProps(r)} {...(r.isFolder && !inTrash ? dropInto(r.id, r.name) : {})}>
-                <td className="tight">
-                  <input type="checkbox" aria-label={`Select ${r.name}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} />
-                </td>
-                <td>
-                  {inTrash ? (
-                    <span className={`name-cell${r.isFolder ? " is-folder" : ""}`}><Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span></span>
-                  ) : (
-                    <Link className={`name-cell${r.isFolder ? " is-folder" : ""}`} draggable={false} to={`/documents/${r.id}`}>
-                      <Icon name={iconOf(r)} label={kindOf(r)} /><span>{r.name}</span>
-                      {r.isFolder && <span className="folder-go" aria-hidden="true"><Icon name="right" /></span>}
-                    </Link>
-                  )}
-                </td>
-                <td className="num hide-small">{filesText(r)}</td>
-                <td className="num hide-small">{r.isFolder && !filesIn(r) ? "" : size(sizeOf(r))}</td>
-                <td className="num hide-small"><Tip text={fullDate(r.lastModified)}><span>{ago(r.lastModified)}</span></Tip></td>
-                <td className="tight"><Menu label={`Actions for ${r.name}`} button={<Icon name="more" />} items={rowMenu(r)} /></td>
-              </tr>
+              <Row key={r.id} keep icon={iconOf(r)}
+                className={`doc-row${r.isFolder ? " is-folder" : ""}${picked.includes(r.id) ? " picked" : ""}${dropOn === r.id ? " drop-target" : ""}${inTrash ? "" : " movable"}`}
+                lead={<input type="checkbox" aria-label={`Select ${r.name}`} checked={picked.includes(r.id)} onChange={() => toggle(r.id)} />}
+                title={inTrash
+                  ? <span className="name-cell"><span>{r.name}</span></span>
+                  : <Link className="name-cell" draggable={false} to={`/documents/${r.id}`}><span>{r.name}</span></Link>}
+                sub={lineOf(r)}
+                {...pressProps(r)} {...(r.isFolder && !inTrash ? dropInto(r.id, r.name) : {})}>
+                <Menu label={`Actions for ${r.name}`} button={<Icon name="more" />} items={rowMenu(r)} />
+              </Row>
             ))}
-          </tbody>
-        </table>
-        </div>
+          </div>
+        </>
       )}
 
       {textDocs.length > 0 && (

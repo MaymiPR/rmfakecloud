@@ -50,9 +50,9 @@ check(re.match(r"\d+\.\d+\.\d+", page.inner_text(".top .server-version").strip()
 up = page.locator(".top .server-line .server-dot.up")
 check(up.count() == 1 and "The server is up" in (up.get_attribute("aria-label") or ""), "a green dot before the version says the server is up")
 
-page.wait_for_selector("tr:has-text('paper')", timeout=15000)
+page.wait_for_selector(".doc-row:has-text('paper')", timeout=15000)
 check(True, "document list shows the uploaded document")
-check(page.locator("tr", has_text="Books").count() > 0, "document list shows the folder")
+check(page.locator(".doc-row", has_text="Books").count() > 0, "document list shows the folder")
 cells = page.locator("tr", has_text="Books").locator("td.num")
 held, weight = cells.nth(0).inner_text().strip(), cells.nth(1).inner_text().strip()
 check(re.match(r"^(Empty|\d+ files?)$", held) is not None and (weight == "" if held == "Empty" else weight != ""),
