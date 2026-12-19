@@ -407,6 +407,24 @@ again has none until the app on the tablet asks again. While one holds, **Tools*
 "Kept awake by a Paprika timer until" the time it ends. A tablet that is not linked, or not reachable, is not held, and
 nothing fails.
 
+## Safe to do now
+
+`GET /ui/api/tablets/<device>/readiness` says whether now is a good time for changes on one of the caller's tablets,
+in one plain sentence (`reason`), with what it is made of:
+
+- `busy`: a backup, a put back, a software install or another action that holds the tablet now, from the server's
+  own state. A read of the tablet is not counted: it ends within seconds.
+- `reachable`: one quiet read over the link, kept for 20 seconds, beside whatever holds the tablet and within 30
+  seconds. It runs `status` and, from dispatcher 75, `facts`: one line with the tablet's own battery and whether it
+  charges, its clock, the room under `/home/root` and the interface's starts in the last 10 minutes of this boot. It
+  reads only, takes no lock and writes nothing.
+- `restarts`: those starts and when fewer than 2 are left (`nextOkAt`). A restart begins the count again, as systemd's
+  own limit does, so right after a restart the boot's own start counts as one. `count` is null where the tablet does
+  not say it.
+- `battery`: `{percent, charging}` from `facts`, null from an older dispatcher.
+- `lastSeen`: the tablet's last contact with the cloud. A tablet that is not reached and has no notification socket
+  open is said to be asleep or off the network.
+
 ## Settings
 
 **Settings** (in **Tools**, dispatcher 25) shows the tablet's own settings, `xochitl.conf`, and changes one at a
