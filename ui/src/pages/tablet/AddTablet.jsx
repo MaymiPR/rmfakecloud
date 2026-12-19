@@ -11,7 +11,7 @@ import { Group, Row, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../../ui/i
 import { ANYWAY_TEXT, triedText } from "../../ui/PieceRow";
 import { misfit, nameOf } from "./shared";
 import { Action } from "../../ui/action";
-import { Button, Chips, Fold, Group as KitGroup, LinkButton, PageHead, Progress, Result, Row as KitRow } from "../../ui/kit";
+import { BackLink, Button, Chips, Fold, Group as KitGroup, LinkButton, PageHead, Progress, Result, Row as KitRow } from "../../ui/kit";
 import { tabletPath } from "../../routes";
 import "./add-tablet.css";
 
@@ -39,14 +39,8 @@ export function OtherWays() {
 
   return (
     <div className="page ob">
-      <div className="page-head">
-        <div>
-          <div className="crumbs" role="heading" aria-level="1">
-            <Link to="/settings/devices">Devices</Link>
-            <span><i>/</i> Other ways to connect</span>
-          </div>
-        </div>
-      </div>
+      <BackLink to="/settings/devices">Devices and apps</BackLink>
+      <PageHead title="Pair with a code" />
       <Group>
         <Way name="Pair with a code" desc="For apps and tools, or a tablet that is already set up" open={open === "code"} onToggle={() => toggle("code")}>
           <div className="way-head">
@@ -125,6 +119,42 @@ const WAYS = [
   ["usb", "USB", "Cabled to this server. Root password, once."],
 ];
 const NOT_HERE = "This address is not on your home network: link over Tailscale or USB.";
+
+// Tailscale's approval link is a link here only when it is Tailscale's own login page; anything else shows as text.
+const TAILSCALE_LOGIN = /^https:\/\/login\.tailscale\.com\/[A-Za-z0-9/._~?=&%-]+$/;
+
+// Link over Tailscale. When the tailnet's rules ask the owner to approve this server's login first, that is a step,
+// not a failure: `onApprove` gets Tailscale's approval link, and this waits, asking the server every 2 seconds, until
+// the link goes on by itself once approved, or ends.
+async function linkOverTailscale(id, address, onApprove) {
+  try {
+    let r = await apiService.linkTabletOverTailscale(id, address);
+    while (r && r.waiting) {
+      onApprove(r.approve);
+      await new Promise((go) => setTimeout(go, 2000));
+      r = await apiService.tabletLink("GET", `/${encodeURIComponent(id)}/tailscale`, undefined, true);
+    }
+    return r;
+  } finally {
+    onApprove(null);
+  }
+}
+
+// The box under the Tailscale name while Tailscale waits for the owner's approval: its link, opened in a new tab, and
+// Copy. Nothing is to be done here: the page goes on by itself once it is approved.
+export function ApproveInTailscale({ url }) {
+  const linkable = TAILSCALE_LOGIN.test(url || "");
+  return (
+    <div className="tailscale-approve" role="status">
+      <strong>Approve it in Tailscale, once</strong>
+      <span className="muted">Tailscale asks you to approve this server&apos;s login to the tablet. Open the link and approve it: this goes on by itself.</span>
+      <div className="tailscale-approve-link">
+        {linkable ? <a href={url} target="_blank" rel="noopener noreferrer">{url}</a> : <code>{url}</code>}
+        <Button small onClick={() => copy(url)}>Copy</Button>
+      </div>
+    </div>
+  );
+}
 export function LinkDialog({ device, title, steps, onClose, onLinked }) {
   const [way, setWay] = useState(null);
   const [address, setAddress] = useState("");
@@ -137,12 +167,10 @@ export function LinkDialog({ device, title, steps, onClose, onLinked }) {
   const run = async (work) => {
     setBusy(true);
     setError(null);
-    setApprove(null);
     try {
       await work();
     } catch (e) {
       setError(e.message);
-      if (e.approve) setApprove(e.approve);
     }
     setBusy(false);
   };
@@ -171,7 +199,7 @@ export function LinkDialog({ device, title, steps, onClose, onLinked }) {
     setPassword("");
     done(await apiService.linkTablet(device.id, pw, key.fingerprint));
   });
-  const tailscale = () => run(async () => done(await apiService.linkTabletOverTailscale(device.id, address)));
+  const tailscale = () => run(async () => done(await linkOverTailscale(device.id, address, setApprove)));
   const submit = !way ? null : way === "tailscale" ? tailscale : link;
   const primary = way && ["Link", !address.trim() || (way !== "tailscale" && !password)];
   const footer = <>
@@ -200,6 +228,7 @@ export function LinkDialog({ device, title, steps, onClose, onLinked }) {
           <small>As the Tailscale admin console lists the tablet. Your tailnet's SSH rules must let this server in as root.</small>
         </label>
       )}
+      {way === "tailscale" && approve && <ApproveInTailscale url={approve} />}
       {way && way !== "tailscale" && (
         <>
           <label className="field">
@@ -227,11 +256,7 @@ export function LinkDialog({ device, title, steps, onClose, onLinked }) {
           )}
         </>
       )}
-      {error && (
-        <div className="notice error" role="alert">
-          {approve ? <>{error}: <a href={approve} target="_blank" rel="noopener noreferrer">{approve}</a>. Approve it, then choose Link again.</> : error}
-        </div>
-      )}
+      {error && <div className="notice error" role="alert">{error}</div>}
       </div>
     </Dialog>
   );
@@ -412,6 +437,8 @@ export function AddTabletPage({ first, onDone }) {
   const made = useRef(null);
   const [added, setAdded] = useState(null);
   const [paired, setPaired] = useState(false);
+  // Tailscale's approval link while the link waits for it
+  const [approve, setApprove] = useState(null);
   const busy = useTabletBusy();
   const pick = (w) => { setWay(w); setAddress(w === "usb" ? "10.11.99.1" : ""); };
   const ready = !!address.trim() && (way === "tailscale" || !!password);
@@ -422,21 +449,17 @@ export function AddTabletPage({ first, onDone }) {
     const id = made.current;
     const at = address.trim();
     let info;
-    try {
-      if (way === "tailscale") {
-        report(1);
-        info = await apiService.linkTabletOverTailscale(id, at);
-      } else {
-        const answer = await apiService.probeTablet(id, at);
-        if (!answer.password) throw new Error(NOT_HERE);
-        if (keyOf(expect) && keyOf(expect) !== keyOf(answer.fingerprint)) throw new Error(`Another key answered at ${at} (${answer.fingerprint}). Nothing was sent to it`);
-        report(1);
-        const pw = password;
-        setPassword("");
-        info = await apiService.linkTablet(id, pw, answer.fingerprint);
-      }
-    } catch (e) {
-      throw e.approve ? new Error(`${e.message}: approve it at ${e.approve}, then try again`) : e;
+    if (way === "tailscale") {
+      report(1);
+      info = await linkOverTailscale(id, at, setApprove);
+    } else {
+      const answer = await apiService.probeTablet(id, at);
+      if (!answer.password) throw new Error(NOT_HERE);
+      if (keyOf(expect) && keyOf(expect) !== keyOf(answer.fingerprint)) throw new Error(`Another key answered at ${at} (${answer.fingerprint}). Nothing was sent to it`);
+      report(1);
+      const pw = password;
+      setPassword("");
+      info = await apiService.linkTablet(id, pw, answer.fingerprint);
     }
     if (onDone) onDone();
     // software the patches were not tested on: the tablet's own page offers Pair anyway
@@ -468,7 +491,7 @@ export function AddTabletPage({ first, onDone }) {
   return (
     <div className={`page add-tablet${first ? " first" : ""}`}>
       {!first && <LinkButton to="/settings/devices" variant="quiet" small icon="left">Devices and apps</LinkButton>}
-      <PageHead title={first ? "Add your tablet" : "Add a tablet"} lead={first ? "Three steps, about two minutes. Then it syncs here, and you can back it up and add mods." : "About two minutes."} />
+      <PageHead title={first ? "Add your tablet" : "Add a tablet"} lead={first ? "Three steps. Then it syncs here, and you can back it up and add mods." : undefined} />
       <ol className="add-steps">
         <li>
           <h2>How does this server reach it?</h2>
@@ -478,11 +501,14 @@ export function AddTabletPage({ first, onDone }) {
         <li>
           <h2>Where is it?</h2>
           {way === "tailscale" ? (
-            <label className="field">
-              <span>Its Tailscale name</span>
-              <input type="text" value={address} placeholder="paper-pro-move" spellCheck="false" autoComplete="off" onChange={(e) => setAddress(e.target.value)} />
-              <small>As the Tailscale app lists it. Your tailnet must let this server in as root.</small>
-            </label>
+            <>
+              <label className="field">
+                <span>Its Tailscale name</span>
+                <input type="text" value={address} placeholder="paper-pro-move" spellCheck="false" autoComplete="off" onChange={(e) => setAddress(e.target.value)} />
+                <small>As the Tailscale app lists it. Your tailnet must let this server in as root.</small>
+              </label>
+              {approve && <ApproveInTailscale url={approve} />}
+            </>
           ) : (
             <>
               <label className="field">
@@ -512,18 +538,21 @@ export function AddTabletPage({ first, onDone }) {
         </li>
         <li>
           <h2>Add it</h2>
-          <p className="muted">It restarts its app once. About 2 minutes. Nothing on it is deleted.</p>
+          <p className="muted">It restarts its app once. Nothing on it is deleted.</p>
           <KitGroup>
-            <KitRow title="Then it syncs here." keep>
-              <Action spec={{
-                title: "Add the tablet?",
-                does: way === "tailscale" ? `Links ${address.trim()} over Tailscale and sets its cloud to this server.` : `Links the tablet at ${address.trim()} with its password, once, and sets its cloud to this server.`,
-                tablet: "It restarts its app once. About 2 minutes. Nothing on it is deleted.", restart: true, go: "Add the tablet",
-                steps: ["Reaching it", "Linking", "Setting it up"], run,
-              }}>
-                {(press) => <Button variant="primary" disabled={!ready || busy} onClick={press}>Add the tablet</Button>}
-              </Action>
-            </KitRow>
+            {/* the row is the action's: its progress and its result take the row's whole width */}
+            <Action spec={{
+              title: "Add the tablet?",
+              does: way === "tailscale" ? `Links ${address.trim()} over Tailscale and sets its cloud to this server.` : `Links the tablet at ${address.trim()} with its password, once, and sets its cloud to this server.`,
+              tablet: "It restarts its app once. Nothing on it is deleted.", restart: true, go: "Add the tablet",
+              steps: ["Reaching it", way === "tailscale" && approve ? "Waiting for your approval in Tailscale" : "Linking", "Setting it up"], run,
+            }}>
+              {(press) => (
+                <KitRow title="Then it syncs here." keep>
+                  <Button variant="primary" disabled={!ready || busy} onClick={press}>Add the tablet</Button>
+                </KitRow>
+              )}
+            </Action>
           </KitGroup>
           {waiting && <div className="add-wait"><Progress step={`On ${name}: ${nextStep(added.pairing)}`} detail="This page goes on by itself once it has paired." /></div>}
           {added?.expired && <Result failed title="The code ran out">Open its page to pair again.</Result>}

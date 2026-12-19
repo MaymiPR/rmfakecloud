@@ -546,10 +546,12 @@ impl Manager {
                     // a problem of one stops them all
                     add(&mut plan.problems, one.problems);
                     add(&mut plan.notes, one.notes);
+                    add(&mut plan.also, one.also);
                 }
                 // a package one of them takes away as a leftover dependency, and another removes as asked, is a removal
                 let removed: Vec<String> = plan.steps.iter().map(|s| format!("Vellum also removes {}, ", s.name)).collect();
                 plan.notes.retain(|n| !removed.iter().any(|r| n.starts_with(r.as_str())));
+                plan.also.retain(|a| !plan.steps.iter().any(|s| s.name == *a));
                 Ok(plan)
             }
             "upgrade" if name == "all" => Ok(w.upgrade(None)),

@@ -11,7 +11,8 @@ import { rememberTablet, TAB_OF, TABLET_TABS, tabletPath } from "../routes";
 const nameOf = (d) => (d.named ? d.description : d.product || d.description || d.id);
 
 // `hint`: the line that says whether now is a good time for changes, for a linked tablet
-export default function TabletFrame({ device, section, tabs, hint }) {
+// `label`: the tablet's name when the page already has it, so a rename shows at once
+export default function TabletFrame({ device, section, tabs, hint, label }) {
   const history = useHistory();
   const [list, setList] = useState([]);
   useEffect(() => {
@@ -19,7 +20,7 @@ export default function TabletFrame({ device, section, tabs, hint }) {
   }, []);
   useEffect(() => { if (device) rememberTablet(device); }, [device]);
   const here = list.find((d) => d.id === device);
-  const name = here ? nameOf(here) : "";
+  const name = label || (here ? nameOf(here) : "");
   const shown = TABLET_TABS.filter(([t]) => !tabs || tabs.includes(t));
   // a folder whose tab is not shown (an unlinked tablet's Manage) is part of Overview
   const open = shown.some(([t]) => t === TAB_OF[section]) ? TAB_OF[section] : "";

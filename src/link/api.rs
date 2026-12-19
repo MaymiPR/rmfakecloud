@@ -20,10 +20,11 @@ pub fn routes() -> Router<S> {
     Router::new()
         .route("/ui/api/tablets", get(list).post(create))
         .route("/ui/api/tablets/{device}", delete(unlink))
+        .route("/ui/api/tablets/{device}/forget", post(forget))
         .route("/ui/api/tablets/{device}/probe", post(probe))
         .route("/ui/api/tablets/{device}/link", post(link))
         .route("/ui/api/tablets/{device}/relink", post(relink))
-        .route("/ui/api/tablets/{device}/tailscale", post(tailscale))
+        .route("/ui/api/tablets/{device}/tailscale", get(tailscale_state).post(tailscale))
         .route("/ui/api/tablets/{device}/check", post(check))
         .route("/ui/api/tablets/{device}/other-keys/drop", post(other_keys_drop))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
@@ -283,7 +284,7 @@ fn failed(e: &LinkError) -> Response {
     let code = match e {
         LinkError::NotLinked => StatusCode::NOT_FOUND,
         LinkError::Unreachable | LinkError::Dropped => StatusCode::BAD_GATEWAY,
-        LinkError::Busy | LinkError::HeldBy(_) => StatusCode::CONFLICT,
+        LinkError::Busy | LinkError::HeldBy(_) | LinkError::Answers => StatusCode::CONFLICT,
         _ => StatusCode::BAD_REQUEST,
     };
     (code, Json(json!({"error": e.to_string(), "reach": reach(e)}))).into_response()
@@ -332,9 +333,9 @@ async fn create(State(app): State<S>, admin: Admin) -> Response {
 }
 
 #[derive(Deserialize)]
-struct Probe {
+pub(super) struct Probe {
     #[serde(default)]
-    address: String,
+    pub(super) address: String,
 }
 
 /// First contact: the key that answered (trusted only once the tablet proves itself), what linking writes, and the
@@ -384,27 +385,83 @@ async fn relink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
     }
 }
 
-/// Link over Tailscale: Tailscale SSH lets this server in with no password, when the tailnet's rules allow it.
-async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<Probe>) -> Response {
+/// A link over Tailscale that waits for the owner's approval in Tailscale, by account and device: Tailscale's approval
+/// link, and the link's own task, which goes on by itself once approved.
+type Waiting = (String, tokio::task::JoinHandle<Result<LinkInfo, LinkError>>);
+static APPROVALS: LazyLock<Mutex<HashMap<(String, String), Waiting>>> = LazyLock::new(Default::default);
+
+/// Link over Tailscale: Tailscale SSH lets this server in with no password, when the tailnet's rules allow it. When
+/// the rules ask the owner to approve the login first, the answer comes at once, 202 with Tailscale's approval link,
+/// and the link waits for the approval; `GET` on the same address says how it goes. The approval link is never logged.
+pub(super) async fn tailscale(State(app): State<S>, admin: Admin, Path(device): Path<String>, Json(req): Json<Probe>) -> Response {
     if let Err(r) = own_device(&app, &admin, &device) {
         return r;
+    }
+    let key = (admin.0.uid.clone(), device.clone());
+    {
+        let mut waiting = APPROVALS.lock().unwrap_or_else(|p| p.into_inner());
+        match waiting.get(&key) {
+            // one that waits already: its approval, not a second login
+            Some((url, task)) if !task.is_finished() => return (StatusCode::ACCEPTED, Json(json!({"waiting": true, "approve": url}))).into_response(),
+            Some(_) => {
+                waiting.remove(&key);
+            }
+            None => {}
+        }
     }
     if let Err(e) = super::tries_left(&admin.0.uid, &req.address) {
         return failed(&e);
     }
-    match app.links.link_tailscale_by(&device, &req.address, &admin.0.uid).await {
-        Ok(info) => {
-            audit(&admin, "link over Tailscale", &device, &format!("linked, software {}", info.version));
-            Json(info_of(&app, &device, &info)).into_response()
+    let (said, mut approval) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (links, uid, address, id) = (app.links.clone(), admin.0.uid.clone(), req.address.clone(), device.clone());
+    let mut task = tokio::spawn(async move { links.link_tailscale_by(&id, &address, &uid, &move |url| drop(said.send(url))).await });
+    tokio::select! {
+        ended = &mut task => tailscale_ended(&app, &admin, &device, ended),
+        Some(url) = approval.recv() => {
+            audit(&admin, "link over Tailscale", &device, "waits for the owner's approval in Tailscale");
+            APPROVALS.lock().unwrap_or_else(|p| p.into_inner()).insert(key, (url.clone(), task));
+            (StatusCode::ACCEPTED, Json(json!({"waiting": true, "approve": url}))).into_response()
         }
-        Err(e) => {
-            audit(&admin, "link over Tailscale", &device, if matches!(e, LinkError::TailscaleApproval(_)) { "Tailscale asks for an approval" } else { "not linked" });
-            let mut r = failed(&e);
-            if let LinkError::TailscaleApproval(url) = &e {
-                r = (StatusCode::BAD_REQUEST, Json(json!({"error": "Tailscale wants you to approve this once", "approve": url, "reach": reach(&e)}))).into_response();
-            }
-            r
+    }
+}
+
+/// How a link over Tailscale that waited for the approval goes: still waiting, with its approval link; linked; or why
+/// not. Not found when none waits.
+pub(super) async fn tailscale_state(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    let key = (admin.0.uid.clone(), device.clone());
+    let task = {
+        let mut waiting = APPROVALS.lock().unwrap_or_else(|p| p.into_inner());
+        match waiting.get(&key) {
+            None => return (StatusCode::NOT_FOUND, Json(json!({"error": "nothing waits for an approval in Tailscale for this tablet"}))).into_response(),
+            Some((url, task)) if !task.is_finished() => return Json(json!({"waiting": true, "approve": url})).into_response(),
+            Some(_) => waiting.remove(&key).map(|(_, t)| t),
         }
+    };
+    match task {
+        Some(task) => tailscale_ended(&app, &admin, &device, task.await),
+        None => failed(&LinkError::Failed("the link over Tailscale ended".into())),
+    }
+}
+
+/// The answer of a link over Tailscale that ended.
+fn tailscale_ended(app: &S, admin: &Admin, device: &str, ended: Result<Result<LinkInfo, LinkError>, tokio::task::JoinError>) -> Response {
+    match ended {
+        Ok(Ok(info)) => {
+            audit(admin, "link over Tailscale", device, &format!("linked, software {}", info.version));
+            Json(info_of(app, device, &info)).into_response()
+        }
+        Ok(Err(e @ LinkError::TailscaleApproval(_))) => {
+            audit(admin, "link over Tailscale", device, "the approval in Tailscale did not come in time");
+            (StatusCode::BAD_REQUEST, Json(json!({"error": "The approval in Tailscale did not come in time, so nothing was written: try again", "reach": reach(&e)}))).into_response()
+        }
+        Ok(Err(e)) => {
+            audit(admin, "link over Tailscale", device, "not linked");
+            failed(&e)
+        }
+        Err(_) => failed(&LinkError::Failed("the link over Tailscale stopped".into())),
     }
 }
 
@@ -1396,6 +1453,58 @@ async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) 
     }
 }
 
+#[derive(Deserialize, Default)]
+struct Forget {
+    /// also unpair it here, its separate tick in the dialog
+    #[serde(default)]
+    unpair: bool,
+}
+
+/// Forget this tablet, for the owner's linked tablet that does not answer: the link goes here and, when asked, its
+/// pairing, and nothing is sent to the tablet. Refused while the tablet answers, which is checked now
+/// ([`super::Links::forget_away`]): Unlink and Unpair reach it then. What waits in the queue for it goes too, as it can
+/// no longer run.
+async fn forget(State(app): State<S>, admin: Admin, Path(device): Path<String>, body: Option<Json<Forget>>) -> Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    // the link is one account's: the owner's, through link_of; another administrator is not found, as for every route
+    if !super::valid_device(&device) || app.links.link_of(&device, &admin.0.uid).is_none() {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not one of your linked tablets"}))).into_response();
+    }
+    let uid = admin.0.uid.clone();
+    let unpair = req.unpair && !unpaired(&device);
+    let forgotten = app.links.forget_away(&device, || if unpair { crate::api::unpair_here(&app, &uid, &device).map(|r| r.is_some()) } else { Ok(false) }).await;
+    match forgotten {
+        Ok(unpaired_here) => {
+            remember_gone(&device);
+            let now = chrono::Utc::now();
+            let mut dropped = 0;
+            for e in app.queue.list(&device, now) {
+                if e.state == crate::queue::State::Waiting && app.queue.cancel(&uid, &device, e.id).is_some() {
+                    dropped += 1;
+                }
+            }
+            if app.mods.unqueue(&device).is_some() {
+                dropped += 1;
+            }
+            audit(&admin, "forget", &device, &format!("forgotten here{}, nothing sent to the tablet; {dropped} queued actions dropped", if unpaired_here { " and unpaired" } else { "" }));
+            Json(json!({"forgotten": true, "unpaired": unpaired_here, "queuedDropped": dropped})).into_response()
+        }
+        Err(e) => {
+            if e == LinkError::Answers {
+                // the page shows it as answering, so it offers Unlink and Unpair again
+                remember(&device, Ok(()));
+            }
+            audit(&admin, "forget", &device, &e.to_string());
+            failed(&e)
+        }
+    }
+}
+
+/// A forgotten tablet's last read goes with its link.
+fn remember_gone(device: &str) {
+    READS.lock().unwrap_or_else(|p| p.into_inner()).remove(device);
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1405,6 +1514,99 @@ mod tests {
     }
 
     use super::*;
+
+    /// A link over Tailscale that waits for the approval: its state says so with the approval link, a second press
+    /// gives the same and starts no second login, another account finds none, and once it ends by itself the answer
+    /// is the link, once.
+    #[tokio::test]
+    async fn a_link_over_tailscale_that_waits_says_so_and_ends_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = crate::api::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for uid in ["alice", "bob"] {
+            let mut user = crate::user::User::new(uid, "CHANGE_ME").unwrap();
+            user.is_admin = true;
+            app.st.update_user(&user).unwrap();
+        }
+        let device = app.links.create("alice").unwrap();
+        let info = app.links.info(&device).unwrap();
+        let (approve, approved) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = approved.await;
+            Ok(LinkInfo { linked: true, ..info })
+        });
+        APPROVALS.lock().unwrap().insert(("alice".into(), device.clone()), ("https://login.tailscale.com/a/CHANGE_ME".into(), task));
+        let admin = |uid: &str| Admin(crate::api::Web { uid: uid.into(), browser_id: "b".into(), admin: true, sync15: true });
+        let said = |r: Response| async move { (r.status(), serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()) };
+        let look = |by: &str| tailscale_state(State(app.clone()), admin(by), Path(device.clone()));
+        let waiting = json!({"waiting": true, "approve": "https://login.tailscale.com/a/CHANGE_ME"});
+        assert_eq!(said(look("alice").await).await, (StatusCode::OK, waiting.clone()));
+        // a second press: the same approval; the address is one no login could reach
+        let pressed = tailscale(State(app.clone()), admin("alice"), Path(device.clone()), Json(Probe { address: "192.0.2.1".into() })).await;
+        assert_eq!(said(pressed).await, (StatusCode::ACCEPTED, waiting.clone()));
+        assert_eq!(look("bob").await.status(), StatusCode::NOT_FOUND, "another account finds nothing");
+        // approved: it ends by itself, and the answer is the link
+        approve.send(()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let ended = loop {
+            let (code, body) = said(look("alice").await).await;
+            if body["waiting"] != true {
+                break (code, body);
+            }
+            assert!(std::time::Instant::now() < until);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(ended.0 == StatusCode::OK && ended.1["linked"] == true, "{:?}", ended);
+        assert_eq!(look("alice").await.status(), StatusCode::NOT_FOUND, "said once");
+    }
+
+    /// Forget this tablet takes only the owner's linked tablet: another administrator is not found and nothing goes.
+    /// With Unpair ticked its pairing goes too, without telling the tablet; without it the pairing stays. What waited in
+    /// the queue for it goes, and its backups stay.
+    #[tokio::test]
+    async fn forget_takes_the_owner_s_tablet_that_does_not_answer_off_this_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::Config::for_tests();
+        cfg.data_dir = dir.path().to_path_buf();
+        let app = crate::api::App::new(std::sync::Arc::new(cfg)).unwrap();
+        for uid in ["alice", "bob"] {
+            let mut user = crate::user::User::new(uid, "CHANGE_ME").unwrap();
+            user.is_admin = true;
+            app.st.update_user(&user).unwrap();
+        }
+        // nothing answers at the tablets' address
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+        for id in ["tablet1", "tablet2"] {
+            app.db.device_paired("alice", id, "reMarkable").unwrap();
+            std::fs::create_dir_all(dir.path().join("tablets").join(id).join("backups")).unwrap();
+            std::fs::write(dir.path().join("tablets").join(id).join("backups/a-backup"), b"kept").unwrap();
+            app.links.save(id, &LinkInfo { linked: true, address: gone.clone(), account: "alice".into(), cloud_uid: "alice".into(), ..Default::default() }).unwrap();
+        }
+        let now = chrono::Utc::now();
+        app.queue.add("alice", "tablet1", "restart", json!({}), "back", "", now).unwrap();
+        let admin = |uid: &str| Admin(crate::api::Web { uid: uid.into(), browser_id: "b".into(), admin: true, sync15: true });
+        let said = |r: Response| async move { serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()).unwrap() };
+        let ask = |by: &str, id: &str, unpair: bool| forget(State(app.clone()), admin(by), Path(id.into()), Some(Json(Forget { unpair })));
+        let answer = ask("bob", "tablet1", true).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+        assert!(app.links.info("tablet1").is_some() && app.db.has_device("alice", "tablet1").unwrap(), "another administrator forgets nothing");
+        // with Unpair ticked
+        let answer = ask("alice", "tablet1", true).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = said(answer).await;
+        assert_eq!(body, json!({"forgotten": true, "unpaired": true, "queuedDropped": 1}));
+        assert!(app.links.info("tablet1").is_none(), "the link is gone");
+        assert!(!app.db.has_device("alice", "tablet1").unwrap() && app.st.get_user("alice").unwrap().revoked_devices.contains_key("tablet1"), "unpaired: its tokens no longer work");
+        assert!(app.queue.list("tablet1", now).iter().all(|e| e.state != crate::queue::State::Waiting), "nothing waits for it");
+        assert!(dir.path().join("tablets/tablet1/backups").is_dir(), "its backups stay");
+        assert_eq!(ask("alice", "tablet1", true).await.status(), StatusCode::NOT_FOUND, "once forgotten it is not found");
+        // without Unpair, the pairing stays
+        let body = said(ask("alice", "tablet2", false).await).await;
+        assert_eq!(body, json!({"forgotten": true, "unpaired": false, "queuedDropped": 0}));
+        assert!(app.links.info("tablet2").is_none() && app.db.has_device("alice", "tablet2").unwrap(), "only the link went");
+        assert!(!app.st.get_user("alice").unwrap().revoked_devices.contains_key("tablet2"));
+    }
 
     /// Each upload route to a tablet holds its own cap, and refuses at once a body whose stated length is over it: a
     /// route's body limit would not hold a handler that streams the raw body.

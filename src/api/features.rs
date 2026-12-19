@@ -160,39 +160,12 @@ async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -
     if id.is_empty() || id.len() > MAX_DEVICE_ID {
         return status(StatusCode::BAD_REQUEST);
     }
-    let recorded = match app.db.has_device(&web.uid, &id) {
-        Ok(r) => r,
-        Err(e) => return err500(e),
-    };
-    let linked_here = app.links.info(&id).is_some_and(|i| i.cloud_uid == web.uid);
-    let revoked = app.st.modify_user(&web.uid, |user| {
-        if !(recorded || linked_here || user.revoked_devices.contains_key(&id)) {
-            return Ok(false);
-        }
-        user.revoke_device(&id);
-        Ok(true)
-    });
-    match revoked {
-        Ok(true) => {}
-        Ok(false) => return status(StatusCode::NOT_FOUND),
-        Err(e) => return err500(e),
-    }
-    // what the device has open now ends with it: its notifications websocket and its MQTT sessions
-    let closed = app.hub.close_device(&web.uid, &id) + app.mqtt.close_device(&web.uid, &id);
-    if closed > 0 {
-        tracing::info!("device {id}: {closed} open connections closed at its unpair");
-    }
-    let removed = match app.db.remove_device(&web.uid, &id) {
-        Ok(removed) => removed,
-        Err(e) => return err500(e),
-    };
-    // the tablet's Home cloud token goes only with a device of this account
     let linked = app.links.info(&id).filter(|i| i.linked);
-    if removed || linked.as_ref().is_some_and(|i| i.cloud_uid == web.uid) {
-        app.links.drop_cloud_token(&id);
-    }
-    app.events.publish(&web.uid, "device.unpaired", json!({ "device": id }));
-    tracing::info!(target: "audit", "device {id} of {} unpaired from the web: its tokens no longer work", web.uid);
+    let removed = match unpair_here(&app, &web.uid, &id) {
+        Ok(Some(removed)) => removed,
+        Ok(None) => return status(StatusCode::NOT_FOUND),
+        Err(e) => return err500(e),
+    };
     // only the admin's own linked tablet is told, the link's one way to it
     if !(web.admin && removed && linked.is_some()) {
         return Json(json!({ "tablet": "next-sync" })).into_response();
@@ -207,6 +180,42 @@ async fn remove_device(State(app): State<S>, web: Web, Path(id): Path<String>) -
             Json(json!({ "tablet": "not-told", "reason": e.to_string() })).into_response()
         }
     }
+}
+
+/// Unpairs device `id` of account `uid` on this server, without telling the device: its tokens are revoked, what it
+/// has open is closed, its record and the tablet's Home cloud token go. `None` when it is not a device of the account
+/// (see [`remove_device`]), else whether its record was there. Forget this tablet runs it for a tablet that does not
+/// answer.
+pub(crate) fn unpair_here(app: &S, uid: &str, id: &str) -> Result<Option<bool>, String> {
+    let recorded = app.db.has_device(uid, id).map_err(|e| e.to_string())?;
+    let linked_here = app.links.info(id).is_some_and(|i| i.cloud_uid == uid);
+    let revoked = app
+        .st
+        .modify_user(uid, |user| {
+            if !(recorded || linked_here || user.revoked_devices.contains_key(id)) {
+                return Ok(false);
+            }
+            user.revoke_device(id);
+            Ok(true)
+        })
+        .map_err(|e| e.to_string())?;
+    if !revoked {
+        return Ok(None);
+    }
+    // what the device has open now ends with it: its notifications websocket and its MQTT sessions
+    let closed = app.hub.close_device(uid, id) + app.mqtt.close_device(uid, id);
+    if closed > 0 {
+        tracing::info!("device {id}: {closed} open connections closed at its unpair");
+    }
+    let removed = app.db.remove_device(uid, id).map_err(|e| e.to_string())?;
+    // the tablet's Home cloud token goes only with a device of this account
+    let linked = app.links.info(id).filter(|i| i.linked);
+    if removed || linked.as_ref().is_some_and(|i| i.cloud_uid == uid) {
+        app.links.drop_cloud_token(id);
+    }
+    app.events.publish(uid, "device.unpaired", json!({ "device": id }));
+    tracing::info!(target: "audit", "device {id} of {uid} unpaired from the web: its tokens no longer work");
+    Ok(Some(removed))
 }
 
 async fn archive_list(State(app): State<S>, web: Web) -> Response {

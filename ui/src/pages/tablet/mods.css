@@ -3,11 +3,9 @@
 
 .mods-page .mods-gap { margin-bottom: var(--s-3); }
 .mods-page .k-notice { margin-bottom: var(--s-3); }
-.mods-h { font-size: var(--fs-lg); margin: var(--s-6) 0 var(--s-3); }
 
-/* search and the one select; then the views, the developer and the fit switch */
+/* search, the order and Settings; then the views; then what narrows the list: kind, developer, fit, kept up */
 .mods-tools { display: flex; gap: var(--s-3); align-items: center; flex-wrap: wrap; margin-bottom: var(--s-3); }
-.mods-tools.spread { justify-content: space-between; }
 .mods-find { flex: 1; min-width: 180px; }
 .mods-find input { width: 100%; }
 .mods-fit { display: flex; align-items: center; gap: var(--s-2); color: var(--c-faint); font-size: var(--fs-sm); }

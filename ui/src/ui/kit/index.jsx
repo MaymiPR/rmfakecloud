@@ -1,6 +1,6 @@
 // The component set of docs/design/spec.html (Components): one of each, with its states. Pages build from these
 // instead of their own markup, so every page looks and behaves alike. The rules for when to use each are in the spec.
-import { Fragment, useId, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../Icon";
 import Brand, { isBrand } from "../Brand";
@@ -101,20 +101,38 @@ export function Folds({ items, open: shown, onOpen }) {
   const [own, setOwn] = useState(() => (named || needs || {}).id || null);
   const open = shown !== undefined ? shown : own;
   const pick = (id) => { const next = open === id ? null : id; setOwn(next); onOpen?.(next); };
+  return <div className="k-folds">{items.map((i) => <FoldGroup key={i.id} item={i} open={open === i.id} onPick={() => pick(i.id)} />)}</div>;
+}
+
+// One group of Folds. While it is closed, a run inside it still shows on its head: Working while a row's progress
+// runs, then that run's result (Done or Failed) until the group is opened and the result is seen.
+function FoldGroup({ item: i, open, onPick }) {
+  const rows = useRef(null);
+  const [run, setRun] = useState(null);
+  useEffect(() => {
+    const el = rows.current;
+    if (!el) return undefined;
+    const read = () => setRun((was) => (el.querySelector(".k-progress") ? "busy"
+      : el.querySelector(".k-result.failed") && was ? "failed" : el.querySelector(".k-result") && was ? "done" : was === "busy" ? null : was));
+    read();
+    const watch = new MutationObserver(read);
+    watch.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    return () => watch.disconnect();
+  }, []);
+  useEffect(() => { if (open) setRun((r) => (r === "busy" ? r : null)); }, [open]);
+  const shownRun = !open && run;
+  const word = shownRun === "busy" ? "Working" : shownRun === "failed" ? "Failed" : shownRun === "done" ? "Done" : i.word;
+  const mood = shownRun === "busy" ? "busy" : shownRun === "failed" ? "bad" : shownRun === "done" ? "ok" : i.mood;
   return (
-    <div className="k-folds">
-      {items.map((i) => (
-        <section key={i.id} id={i.id} className={cx("k-group k-foldg", open === i.id && "open")}>
-          <button type="button" className="k-row k-foldg-head" aria-expanded={open === i.id} aria-controls={`${i.id}-rows`} onClick={() => pick(i.id)}>
-            {i.icon && <RowIcon name={i.icon} />}
-            <div className="main"><div className="t">{i.title}</div>{i.sub && <div className="s">{i.sub}</div>}</div>
-            <div className="m">{i.word ? <Status mood={i.mood}>{i.word}</Status> : null}</div>
-            <span className="k-chev"><Icon name="chev" /></span>
-          </button>
-          <div className="k-foldg-rows" id={`${i.id}-rows`} hidden={open !== i.id}>{i.children}</div>
-        </section>
-      ))}
-    </div>
+    <section id={i.id} className={cx("k-group k-foldg", open && "open")} data-run={shownRun || undefined}>
+      <button type="button" className="k-row k-foldg-head" aria-expanded={open} aria-controls={`${i.id}-rows`} onClick={onPick}>
+        {i.icon && <RowIcon name={i.icon} />}
+        <div className="main"><div className="t">{i.title}</div>{i.sub && <div className="s">{i.sub}</div>}</div>
+        <div className="m" aria-live="polite">{word ? <Status mood={mood}>{word}</Status> : null}</div>
+        <span className="k-chev"><Icon name="chev" /></span>
+      </button>
+      <div className="k-foldg-rows" id={`${i.id}-rows`} hidden={!open} ref={rows}>{i.children}</div>
+    </section>
   );
 }
 
