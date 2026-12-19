@@ -3182,7 +3182,7 @@ impl Links {
     /// Forgets here a tablet that does not answer, without sending it anything. It holds the tablet, so no action
     /// starts meanwhile, and is refused while the tablet answers ([`LinkError::Answers`]): Unlink and Unpair reach it
     /// then. `first` runs once the tablet is known not to answer and before the link goes, for the account's part
-    /// (Unpair, when asked). The link's key, its info and its keep-awake switch go; the backups and the timeline stay,
+    /// (Unpair, when asked). The link's key and its info go; the backups and the timeline stay,
     /// with the forget in it. The tablet keeps its own side: this server's key, the patches and its device token.
     pub async fn forget_away<T>(&self, device: &str, first: impl FnOnce() -> Result<T, String>) -> Result<T, LinkError> {
         let _held = self.hold_after_reads(device, "Forget").await?;

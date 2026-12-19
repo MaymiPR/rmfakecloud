@@ -141,13 +141,14 @@ dialog's **Unpair it too** is ticked, takes it off this server without sending i
   and its Tailscale address for at most 10 seconds. When the tablet answers with its pinned host key, Forget is
   refused (409) and **Unlink** and **Unpair** apply, as they reach it. Nothing is signed in to and nothing is sent: the
   connection ends after the key exchange. Another host key at its address is another device, so it is forgotten.
-- **What goes here:** the link (its key, its address and pinned host key, its token for the Home cloud page, the
-  **Keep awake** switch), the actions waiting in the queue for it, and the last read. With **Unpair it too**, the
+- **What goes here:** the link (its key, its address and pinned host key, its token for the Home cloud page), the
+  actions waiting in the queue for it, and the last read. With **Unpair it too**, the
   pairing goes as **Unpair** takes it: its device token and every user token made from it are revoked, and what it has
   open is closed.
 - **What stays here:** its backups, and its timeline, with the forget in it, as the tablet's record.
 - **What stays on the tablet:** this server's key in its `authorized_keys`, the dispatcher, the cloud patches and,
-  without **Unpair it too**, its device token, so it still syncs if it comes back. To take them off, link it again
+  without **Unpair it too**, its device token, which still works: whoever has the tablet can still read and change the
+  account's documents here until it is unpaired. The dialog says so next to the tick. To take them off, link it again
   (**Add a tablet**) and remove the old key under **Other link keys**, or reset it to its factory settings.
 
 ## Actions
