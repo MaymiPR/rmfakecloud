@@ -12,19 +12,16 @@
 .mods-find input { width: 100%; }
 .mods-fit { display: flex; align-items: center; gap: var(--s-2); color: var(--c-faint); font-size: var(--fs-sm); }
 
-/* one mod: its box and star, then the kit's row; chosen and open are marked */
-.mods-row { display: flex; align-items: center; padding-left: var(--s-4); }
+/* one mod, the kit's Row: chosen and open are marked; the line stays one line where there is room */
 .mods-row.sel { background: var(--c-accent-soft); }
 .mods-row.open { box-shadow: inset 3px 0 0 var(--c-accent); }
-.mods-lead { display: flex; align-items: center; gap: var(--s-2); flex: none; }
-.mods-row .mods-item { flex: 1; min-width: 0; padding-left: var(--s-3); }
-.mods-row .mods-item .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mods-row .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mods-nobox { display: inline-block; width: 18px; }
 .mods-name { border: 0; background: none; padding: 0; font: inherit; font-weight: var(--fw-strong); color: inherit; cursor: pointer; text-align: left; }
 .mods-name:hover { color: var(--c-accent); }
 @media (max-width: 480px) {
-  .mods-row .mods-item { flex-wrap: wrap; }
-  .mods-row .mods-item .s { white-space: normal; }
+  .mods-row { flex-wrap: wrap; }
+  .mods-row .s { white-space: normal; }
 }
 
 /* the preview */

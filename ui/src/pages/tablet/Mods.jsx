@@ -245,23 +245,22 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
   );
 }
 
-// One mod in the list: its box and star on the left, then the kit's Row with its name (which opens the preview), one
-// line and its tags.
+// One mod in the list: the kit's Row with its box and star first, its name (which opens the preview), one line and
+// its tags.
 function ModRow({ r, chosen, onChoose, starred, onStar, open, onOpen }) {
   const can = installable(r) || removable(r);
   return (
-    <div className={`mods-row${chosen ? " sel" : ""}${open ? " open" : ""}`}>
-      <span className="mods-lead">
+    <Row keep className={`mods-row${chosen ? " sel" : ""}${open ? " open" : ""}`}
+      lead={<>
         {can ? <Check checked={chosen} onChange={() => onChoose(r.name)} label={`Choose ${shown(r)}`} /> : <span className="mods-nobox" />}
         <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />
-      </span>
-      <Row keep className="mods-item" title={<button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>} sub={r.description}
-        meta={<>
-          {r.state === "update" ? <Tag kind="accent">Update</Tag> : onTablet(r) ? <Tag>Installed</Tag> : null}
-          {isOld(r) && <Tag kind="warn">Not kept up</Tag>}
-          {!r.fits && !onTablet(r) && <Tag kind="bad">Does not fit</Tag>}
-        </>} />
-    </div>
+      </>}
+      title={<button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>} sub={r.description}
+      meta={<>
+        {r.state === "update" ? <Tag kind="accent">Update</Tag> : onTablet(r) ? <Tag>Installed</Tag> : null}
+        {isOld(r) && <Tag kind="warn">Not kept up</Tag>}
+        {!r.fits && !onTablet(r) && <Tag kind="bad">Does not fit</Tag>}
+      </>} />
   );
 }
 
