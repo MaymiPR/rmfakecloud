@@ -13,6 +13,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export default function Design() {
   const [on, setOn] = useState(true);
   const [checked, setChecked] = useState(false);
+  // the demo that waits on a tablet asks the server about one, so it is in the page only once asked for
+  const [waiting, setWaiting] = useState(false);
   const [star, setStar] = useState(true);
   const [chips, setChips] = useState(["all"]);
   const [keep, setKeep] = useState("10");
@@ -137,6 +139,14 @@ export default function Design() {
           kind: "unpair", danger: true, title: "Unpair the demo tablet?", does: "A demo: nothing is unpaired.",
           tablet: "Nothing on a tablet changes", go: "Unpair", run: async () => ({ done: "Unpaired the demo" }),
         }} /></div>
+        <div data-wait-on>{waiting
+          ? <Action label="Restart the demo" small spec={{
+            title: "Restart the demo tablet's interface?", does: "A demo: the server's queue is asked for a tablet named demo.",
+            tablet: "Restarts its interface", restart: true, go: "Restart",
+            waitOn: { device: "demo", action: "restart", args: {} },
+            run: async () => ({ done: "Restarted the demo" }),
+          }} />
+          : <Button small variant="quiet" onClick={() => setWaiting(true)}>Show the action that waits on a tablet</Button>}</div>
         <div data-waits><Action label="Sync the demo" small spec={{
           title: "Sync the demo tablet?", does: "A demo: nothing syncs.", go: "Sync",
           blocked: { why: "The demo tablet is away. Press again when it is back." },
