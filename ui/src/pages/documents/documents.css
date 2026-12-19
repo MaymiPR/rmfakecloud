@@ -5,12 +5,24 @@
 .docs .docs-search input { width: 100%; }
 .docs > .crumbs { margin: 0 0 var(--s-3); font-size: var(--fs-md); }
 .docs-busy { margin-bottom: var(--s-3); }
+/* above the list: Select all with the count, and the order */
+.docs-tools { display: flex; align-items: center; gap: var(--s-3); flex-wrap: wrap; margin-bottom: var(--s-2); }
+.docs-all { display: flex; align-items: center; gap: var(--s-2); flex: 1; min-width: 0; color: var(--c-muted); font-size: var(--fs-sm); }
+/* the list: kit rows, a document on the kit's paper thumb, a folder on its folder thumb */
 .docs-list { overflow: visible; }
-.docs-list .ruled { width: 100%; border: 0; margin: 0; }
-.docs-list .ruled th { font-size: var(--fs-xs); color: var(--c-faint); }
-.docs-list .ruled td { height: var(--h-row); border-top: 1px solid var(--c-line); }
-.docs-list .ruled tbody tr:hover { background: var(--c-hover); }
-.docs-list .ruled tr.picked { background: var(--c-accent-soft); }
+.docs-list .doc-row:hover { background: var(--c-hover); }
+.docs-list .doc-row.picked { background: var(--c-accent-soft); }
+.docs-list .doc-row.drop-target { background: var(--c-accent-soft); box-shadow: inset 0 0 0 2px var(--c-accent); }
+.docs-list .doc-row .t { min-width: 0; }
+.docs-list .doc-row .name-cell { display: block; color: var(--c-text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docs-list .doc-row .name-cell span { white-space: inherit; }
+.docs-list .doc-row.is-folder .name-cell { font-weight: var(--fw-strong); }
+.docs-list a.name-cell:hover span { text-decoration: underline; }
+/* rows are moved by pressing and holding them: nothing in a row is selected as text, a long press opens no menu of
+   the browser's, and the link inside is not dragged by the browser */
+.docs-list .doc-row.movable, .docs-list .doc-row.movable * { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.docs-list .doc-row.movable a, .docs-list .doc-row.movable svg { -webkit-user-drag: none; }
+.docs-list .doc-row.carried { opacity: 0.4; transition: opacity 120ms ease-out; }
 .docs .text-hits { margin-top: var(--s-6); }
 .docs .text-hits ul { background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-md); list-style: none; padding: 0; margin: 0; }
 .docs .text-hits li { padding: var(--s-3) var(--s-4); }
@@ -21,3 +33,9 @@
   .docs .docs-search { flex-basis: 100%; max-width: none; }
 }
 .docs-act:not(:empty) { margin-bottom: var(--s-3); }
+/* the held library's notice, and the dialogs' lists of places and formats */
+.held-library { margin-bottom: var(--s-3); }
+.held-library .held-acts { display: flex; gap: var(--s-2); flex-wrap: wrap; }
+.doc-places, .doc-formats { margin-top: var(--s-1); max-height: 50vh; overflow: auto; }
+.doc-places .k-row { cursor: pointer; min-height: 44px; }
+.doc-formats .k-row { min-height: var(--h-row); }

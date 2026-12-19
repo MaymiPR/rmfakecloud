@@ -91,7 +91,7 @@ export function pressRow(event, row, opts) {
     over = id;
     clearTimeout(openTimer);
     opts.onOver(id, opts.items);
-    if (id !== null && opts.onOpen && document.querySelector(`tr[data-drop="${CSS.escape(id)}"]`)) {
+    if (id !== null && opts.onOpen && document.querySelector(`[data-row][data-drop="${CSS.escape(id)}"]`)) {
       openTimer = setTimeout(() => { if (over === id) { over = null; opts.onOver(null, opts.items); opts.onOpen(id); } }, OPEN_MS);
     }
   };
