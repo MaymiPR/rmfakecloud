@@ -30,16 +30,15 @@ password is never shown again and never written to the log. The Paprika page ope
 ## The app on the reMarkable
 
 The app needs a reMarkable in developer mode with [xovi](https://github.com/asivery/xovi). It opens from AppLoad, or
-from its own sidebar entry without AppLoad ([below](#the-sidebar-entry)). The Paprika page walks through putting it
-there with AppLoad, on its page **The app on the reMarkable**:
-
-![The guide for the app on the Paprika page](../screenshots/paprika-guide.png)
+from its own sidebar entry without AppLoad ([below](#the-sidebar-entry)). On a tablet linked to this server, the app
+is an extra: the tablet's **Tools** installs, updates and repairs it. Without a linked tablet, the Paprika page's fold
+**Without a linked tablet** walks through putting it there by hand:
 
 1. **Download rMPaprika** saves the app's zip from the release of
    [rMPaprika](https://github.com/MaymiPR/rMPaprika/releases) this server is made for, so the app and the server
    cannot drift apart. The step links the release's page, with its notes and checksums.
 2. **Download config.qml** saves the app's settings file. It holds this server's address followed by `/paprika`, and
-   a token made for the app. The token is shown once; the server keeps a fingerprint of it, not the token.
+   a key made for the app. The key is shown once; the server keeps a fingerprint of it, not the key.
 3. Give the reMarkable's address (`10.11.99.1` over the USB cable), open a terminal in the folder the two files are
    in, and run the commands shown. They use [tar](https://man.freebsd.org/cgi/man.cgi?query=bsdtar),
    [ssh](https://man.openbsd.org/ssh) and [scp](https://man.openbsd.org/scp) and ask for the reMarkable's SSH
@@ -73,10 +72,8 @@ last two. Restart xovi (`/home/root/xovi/start`) to load the entry. To remove it
 ssh root@10.11.99.1 "rm /home/root/xovi/exthome/qt-resource-rebuilder/rmpaprika-sidebar-3.29.qmd && /home/root/xovi/start"
 ```
 
-A step is marked done when the server has seen it: a token was made, the app asked. Once the app has asked, the guide
-is one line that says when, and **Steps** opens its steps in a dialog.
-
-**Make a new token** replaces the token: the app then needs the new `config.qml`. The file's `tickedLast` and
+**Make a new key** replaces the key, after a question: the app then needs the new `config.qml`, which downloads with
+it. For a linked tablet, **Repair** on the Paprika page writes it there. The file's `tickedLast` and
 `scrolling` are the starting values of the two choices on the app's own settings screen (ticked items go to the
 bottom; long lists scroll instead of pages); a choice made in the app wins.
 
@@ -87,19 +84,20 @@ pen was removed when it sends a written line; everything else in it keeps workin
 
 ## The Paprika page
 
-![The Paprika page: the status, the login and the folder rows](../screenshots/paprika.png)
+![The Paprika page: the status, the app on the tablet and how often](../screenshots/paprika.png)
 
-The page opens with how the sync with Paprika is doing, then the login in one box named **Settings**. **The app on
-the reMarkable** and **Advanced** are folder rows that each open a page. A setting says itself in one line.
+One page: how the sync with Paprika is doing, then **The app on the tablet**, **How often** and **Account**.
 
 | Part | What it does |
 |---|---|
-| Status | A dot before the page's name: filled while it runs, a ring when Paprika asked for a pause, a square when the last check failed (its words are in its tooltip). Below it: why a check failed, or until when Paprika asked for a pause; when Paprika was last asked; whether the app is open; how many items the pantry and each list hold; changes on their way to Paprika. **Check now** asks Paprika at once |
-| The app on the reMarkable | The guide above: the app, `config.qml` with a token, and the commands that put both on the reMarkable. Its row says whether the app has asked |
-| Account | The Paprika login. **Change the login** signs in again; another account replaces the lists of this one |
-| Advanced, while the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or **On refresh**: only when the app's refresh button is tapped |
-| Advanced, while the app is closed | The same while nobody looks: every 15 minutes unless set otherwise, or never. The app asks Paprika when it opens |
-| Advanced, the monitor and Disconnect | An address called after every good check, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example), checked like every integration's address (see `RM_OUTBOUND_ALLOW` in [the settings](../CONFIGURATION.md)); **Disconnect** |
+| Status | The account, when Paprika was last read, how many items the pantry and each list hold, and changes on their way to Paprika, with a dot and a word: **Works**, **The app is open**, or why not. A failed check, or a pause Paprika asked for, shows at the top of the page. **Check now** asks Paprika at once |
+| The app on each linked tablet | Its state in a word (**Installed**, **Update waits**, **Not installed**, **App stopped**). When its key no longer works, **Repair** writes its `config.qml` again; that restarts the tablet's app once and asks first. Otherwise **Open Tools** goes to the tablet's extras |
+| Without a linked tablet | The steps above, folded; open at first when no tablet is linked and no key was made |
+| Make a new key | A new `config.qml`, after a question; the old key stops at once |
+| How often, while the app is open | How often Paprika is asked whether something changed: every minute unless set otherwise, or **Only on refresh**: only when the app's refresh button is tapped |
+| How often, while the app is closed | The same while nobody looks: every 15 minutes unless set otherwise, or never. The app asks Paprika when it opens |
+| How often, an address after every good check | At most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example), checked like every integration's address (see `RM_OUTBOUND_ALLOW` in [the settings](../CONFIGURATION.md)) |
+| Account | **Change the login** signs in again; another account replaces the lists of this one. **Disconnect** asks first |
 
 ## How it treats Paprika
 
