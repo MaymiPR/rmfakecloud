@@ -118,6 +118,9 @@ link once it is made, or why not. Under the Tailscale name a box says **Approve 
 which opens in a new tab, and **Copy**; the page asks every 2 seconds and goes on by itself once it is approved. The
 link is the one Tailscale's own answer gives, and the page shows it as a link only when it starts with
 `https://login.tailscale.com/`, else as plain text. The server never follows it and never writes it into its log.
+Once the login is let in, before it reads or writes anything, the server looks again that the account is still an
+administrator and the tablet still its own: an unpair in the meantime writes nothing. The audit line that names the
+account is written when the link ends, whether or not the page is still open.
 
 A name must resolve on this server to a `100.64.0.0/10` address (the node's address in `fd7a:115c:a1e0::/48` beside it
 is set aside). `100.64.0.0/10` is also the shared address space carriers use, so that address is taken only when this
