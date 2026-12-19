@@ -6,6 +6,17 @@
 page.goto(base + "/design")
 page.wait_for_selector("h1:has-text('Components')", timeout=15000)
 check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+# a list with its preview: the pane shows the chosen item's facts and plan; the selection bar shows only while
+# something is chosen, and Clear empties it
+split = page.locator("[data-split]")
+check(split.locator(".k-pane").count() == 0 and split.locator(".k-selbar").count() == 0, "a list with nothing chosen has no pane and no selection bar")
+split.get_by_role("button", name="Preview").first.click()
+check(split.locator(".k-pane .k-facts dt").first.inner_text() == "Version" and split.locator(".k-pane .k-plan li").count() == 3, "the pane shows the item's facts and its plan")
+split.get_by_role("checkbox", name="Choose Bookmarks").check()
+split.get_by_role("checkbox", name="Choose Calendar pages").check()
+check(split.locator(".k-selbar b").inner_text() == "2 chosen", "the selection bar counts what is chosen")
+split.locator(".k-selbar").get_by_role("button", name="Clear").click()
+check(split.locator(".k-selbar").count() == 0 and split.get_by_role("checkbox", name="Choose Bookmarks").is_checked() is False, "Clear empties the choice and the bar goes")
 page.locator("[data-action]").get_by_role("button", name="Back up now").click()
 check(page.locator("dialog .k-what").first.inner_text().startswith("No restart"), "an action asks first and says what the tablet will do")
 page.locator("dialog").get_by_role("button", name="Back up", exact=True).click()
