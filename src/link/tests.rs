@@ -1160,7 +1160,7 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
         assert_eq!((st.code.as_str(), st.restarted, st.patches.len()), ("ijklmnop", 2, 0));
         st.failing = false;
     }
-    assert!(!links.paired("abcdefgh", "RM03A0000000000"), "the code before is not this link's any more");
+    assert!(!links.paired("abcdefgh", "RM03A0000000000", ACCOUNT), "the code before is not this link's any more");
     // once the code ran out, Pair does it all again
     let mut old = links.info(&id).unwrap();
     old.pair_at = "2020-01-01T00:00:00Z".into();
@@ -1171,14 +1171,17 @@ async fn a_tablet_linked_before_pairing_is_paired_and_its_link_joins_the_device(
     assert_eq!(state.lock().unwrap().restarted, 4);
 
     // the tablet pairs with that code: the link is the device's now, and its key keeps its first tag
-    assert!(!links.paired("zzzzzzzz", "RM03A0000000000"), "another code is not this link's");
-    assert!(links.paired("abcdefgh", "RM03A0000000000"));
+    assert!(!links.paired("zzzzzzzz", "RM03A0000000000", ACCOUNT), "another code is not this link's");
+    assert!(links.paired("abcdefgh", "RM03A0000000000", ACCOUNT));
     assert!(links.info(&id).is_none());
     let joined = links.info("RM03A0000000000").unwrap();
     assert!(joined.linked && joined.owner.is_empty() && joined.pair_code.is_empty());
+    // the account that paired it is kept: the link is that account's, and no other's
+    assert_eq!(joined.account, ACCOUNT);
+    assert!(links.link_of("RM03A0000000000", ACCOUNT).is_some() && links.link_of("RM03A0000000000", "someone-else").is_none());
     assert!(links.key_line("RM03A0000000000").unwrap().ends_with(&format!("rmfakecloud-link-{id}")));
     assert!(links.check("RM03A0000000000").await.unwrap().linked, "the same key still works");
-    assert!(!links.paired("abcdefgh", "RM03B0000000000"), "a code joins once");
+    assert!(!links.paired("abcdefgh", "RM03B0000000000", ACCOUNT), "a code joins once");
 }
 
 #[tokio::test]
@@ -1197,7 +1200,7 @@ async fn a_tablet_added_again_takes_the_place_of_its_link_before() {
     let mut info = links.info(&id).unwrap();
     info.pair_code = "abcdefgh".into();
     links.save(&id, &info).unwrap();
-    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.paired("abcdefgh", DEVICE, ACCOUNT));
     assert!(links.info(&id).is_none() && links.key_line(DEVICE).unwrap() != before);
     // the old link's key is still on the tablet, beside one this server never made
     assert_eq!(links.info(DEVICE).unwrap().replaced, vec![DEVICE.to_string()]);
@@ -4391,7 +4394,7 @@ async fn a_tablets_backups_stay_through_unlink_and_a_new_link() {
     let mut info = links.info(&id).unwrap();
     info.pair_code = "abcdefgh".into();
     links.save(&id, &info).unwrap();
-    assert!(links.paired("abcdefgh", DEVICE));
+    assert!(links.paired("abcdefgh", DEVICE, ACCOUNT));
     assert!(links.info(&id).is_none() && links.check(DEVICE).await.unwrap().linked, "the new link works");
     assert_eq!(links.backup_list(DEVICE, ACCOUNT)["backups"][0]["name"], name.as_str());
     // only Delete removes it; then nothing is left of a tablet that is not linked
@@ -5592,6 +5595,25 @@ fn a_changed_software_waits_for_the_owner_until_the_patches_and_proxy_are_set_up
     // nothing installed: nothing to set up again
     i.installed.clear();
     assert!(redo_left(&i).is_empty());
+}
+
+#[tokio::test]
+async fn the_timeline_says_the_link_and_each_action_with_its_cause() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    let cloud = Input { cloud_url: "https://cloud.example.com/".into(), uid: "admin".into(), ..Input::default() };
+    links.run(DEVICE, Action::InstallPatches, &cloud).await.unwrap();
+    // refused before the tablet is reached: nothing happened to it, so no event
+    assert!(links.run(DEVICE, Action::InstallPatches, &Input::default()).await.is_err());
+    let t = links.timeline(DEVICE);
+    let said: Vec<(&str, &str, &str)> = t.iter().map(|e| (e.kind.as_str(), e.title.as_str(), e.mood.as_str())).collect();
+    assert_eq!(said, [("link", "Linked to this server", "ok"), ("install", "Patches installed", "ok")], "{t:?}");
+    // the tablet's key and tokens never go into it
+    let text = std::fs::read_to_string(links.timeline_file(DEVICE)).unwrap();
+    assert!(!text.contains("token:") && !text.contains("PRIVATE KEY"));
 }
 
 #[tokio::test]

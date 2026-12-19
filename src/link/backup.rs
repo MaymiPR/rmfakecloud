@@ -635,6 +635,7 @@ impl Links {
             .unwrap_or_else(|_| Err(LinkError::Failed("it did not end in time".into())));
             drop(_held);
             tracing::info!(target: "audit", "tablet link: {kind} of device {device}: {}", if ended.is_ok() { "ok" } else { "failed" });
+            links.note_job(&device, kind, &ended);
             if let Some(j) = links.jobs.lock().unwrap().get_mut(&device) {
                 j.done = bytes.load(Ordering::Relaxed);
                 (j.cancellable, j.abort) = (false, None);

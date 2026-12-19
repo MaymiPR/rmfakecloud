@@ -53,6 +53,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/replaced", get(replaced_list))
         .route("/ui/api/tablets/{device}/replaced/finish", post(swap_finish))
         .route("/ui/api/tablets/{device}/replaced/{name}/restore", post(replaced_restore))
+        .merge(super::timeline::routes())
         .merge(super::health::routes())
         .merge(super::readiness::routes())
 }
