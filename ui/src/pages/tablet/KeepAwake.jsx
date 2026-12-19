@@ -46,10 +46,9 @@ export default function KeepAwake({ device, link, busy, name }) {
     }
   };
 
-  // this server's pin for the piece: empty while Keep awake has no release here
-  const piece = link?.pieces?.keepawake;
-  const unreleased = (piece && !piece.pinned) || NOT_RELEASED.test(failed);
-  if (unreleased && !s?.installed) return <Row icon="sun" title="Keep awake" sub={`${WHAT} Keep awake is not released yet.`} />;
+  // the link's piece: unavailable while this server has no release of it, or the tablet has no build of it
+  const unavailable = link?.pieces?.keepawake?.state === "unavailable" || NOT_RELEASED.test(failed);
+  if (unavailable && !s?.installed) return <Row icon="sun" title="Keep awake" sub={`${WHAT} Keep awake is not released for this tablet yet.`} />;
   if (failed) {
     return (
       <Row icon="sun" title="Keep awake" sub={`Could not read it: ${failed}`}>

@@ -347,9 +347,9 @@ asked.get_by_role("button", name="Install").click()
 awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
 check([u for m, u, _ in awake_calls if m == "POST"] == [device + "/actions/install-keepawake"], "confirmed, Install runs install-keepawake once and the switch shows: %s" % awake_calls[-2:])
 awake_now.update({"installed": False, "version": ""})
-mine.setdefault("pieces", {})["keepawake"] = {"state": "none", "installed": "", "pinned": ""}
+mine.setdefault("pieces", {})["keepawake"] = {"state": "unavailable", "installed": "", "pinned": "0.1.0"}
 tab = folder("Tools")
-awake.get_by_text("Keep awake is not released yet.").wait_for(timeout=15000)
+awake.get_by_text("Keep awake is not released for this tablet yet.").wait_for(timeout=15000)
 check(awake.get_by_role("button").count() == 0, "with no release on this server, Keep awake says so and offers nothing")
 mine["pieces"].pop("keepawake")
 awake_now.update({"installed": True, "version": "0.1.0", "repair": True})
