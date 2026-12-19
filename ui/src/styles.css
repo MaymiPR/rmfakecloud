@@ -2560,6 +2560,17 @@ h1 .ig-dot {
   max-width: 360px;
   margin: 0 0 12px;
 }
+/* a wide dialog, and the controls before a state row's name */
+dialog.sheet.wide {
+  width: min(40rem, calc(100vw - 2rem));
+}
+.state-lead {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: none;
+  min-width: 3.5rem;
+}
 .mods-open {
   font: inherit;
   font-weight: 600;
