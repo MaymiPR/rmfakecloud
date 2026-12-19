@@ -117,8 +117,8 @@ export default function Design() {
 
       <Label>Kinds to add</Label>
       <Kinds label="Kinds of connection" items={[
-        { to: "/design", icon: "vault", name: "Obsidian", sub: "Notes to the tablet and back." },
-        { to: "/design", icon: "recipe", name: "Paprika", sub: "Recipes and timers." },
+        { to: "/design", icon: "rmobsidian", name: "Obsidian", sub: "Notes to the tablet and back." },
+        { to: "/design", icon: "rmpaprika", name: "Paprika", sub: "Recipes and timers." },
         { to: "/design", icon: "nas", name: "A NAS share", sub: "Files from your network." },
       ]} />
 

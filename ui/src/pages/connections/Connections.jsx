@@ -14,8 +14,8 @@ import { Back, Copy } from "./parts";
 // The kinds, in the order Add a connection offers them: icon, name, one line, and for the ones set up once per account
 // the page they open.
 const KINDS = [
-  { id: "obsidian", icon: "vault", name: "Obsidian", sub: "Notes and notebooks, both ways", own: "/connections/obsidian" },
-  { id: "paprika", icon: "recipe", name: "Paprika", sub: "Pantry and grocery lists", own: "/connections/paprika" },
+  { id: "obsidian", icon: "rmobsidian", name: "Obsidian", sub: "Notes and notebooks, both ways", own: "/connections/obsidian" },
+  { id: "paprika", icon: "rmpaprika", name: "Paprika", sub: "Pantry and grocery lists", own: "/connections/paprika" },
   { id: "smb", icon: "nas", name: "NAS (SMB)", sub: "Books and papers from a shared folder" },
   { id: "dropbox", icon: "cloud", name: "Dropbox", sub: "Files in the tablet's menu" },
   { id: "google", icon: "cloud", name: "Google Drive", sub: "Files in the tablet's menu" },
@@ -266,11 +266,11 @@ function List() {
         <>
           <Group className="cn-list">
             {obsidian?.connected && (
-              <Row icon="vault" title="Obsidian" sub={`Vault ${obsidian.vault?.database || ""}`} to="/connections/obsidian" data-kind="obsidian"
+              <Row icon="rmobsidian" title="Obsidian" sub={`Vault ${obsidian.vault?.database || ""}`} to="/connections/obsidian" data-kind="obsidian"
                 meta={<>{updates(waiting.obsidian)}<StateWord state={obsidianState(obsidian)} /></>} />
             )}
             {paprika?.connected && (
-              <Row icon="recipe" title="Paprika" sub={paprika.email} to="/connections/paprika" data-kind="paprika"
+              <Row icon="rmpaprika" title="Paprika" sub={paprika.email} to="/connections/paprika" data-kind="paprika"
                 meta={<>{updates(waiting.paprika)}<StateWord state={paprikaState(paprika)} /></>} />
             )}
             {mods?.added && (

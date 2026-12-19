@@ -52,7 +52,7 @@ page.wait_for_selector("tr:has-text('guest')", timeout=15000)
 # on a phone a row that opens a page keeps its chevron on its own line, beside its words
 page.set_viewport_size({"width": 375, "height": 812})
 page.goto(base + "/settings")
-nav_row = page.locator("a.k-row", has_text="Your account")
+nav_row = page.locator("a.k-row", has=page.locator(".t", has_text=re.compile("^Your account$")))
 nav_row.wait_for(timeout=15000)
 row_box, chev_box = nav_row.bounding_box(), nav_row.locator(".k-chev").bounding_box()
 check(chev_box["y"] < row_box["y"] + row_box["height"] / 2 and chev_box["x"] > row_box["x"] + row_box["width"] - 60,
@@ -121,7 +121,7 @@ page.wait_for_selector("text=No templates added yet", timeout=15000)
 page.locator("input[type=file][accept='.template']").set_input_files([good, broken])
 page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
 # back: the folder row counts it
-page.locator(".folder-head").get_by_role("button", name="Fonts and templates").click()
+page.locator(".folder-head").get_by_role("button", name="Drawing pages").click()
 page.wait_for_selector("button.ob-nav:has-text('1 template')", timeout=15000)
 page.locator("button.ob-nav", has_text="Page templates").click()
 page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
@@ -168,7 +168,7 @@ check(names == ["E2E %02d" % i for i in range(1, 14)], "the whole list is sorted
 page.get_by_label("Filter the templates").fill("07")
 check(page.locator("tbody tr").count() == 1 and "1 of 13" in page.locator("thead").inner_text(), "a long list has a filter box")
 page.evaluate("async () => { for (let i = 1; i <= 13; i++) await fetch('/ui/api/templates/' + encodeURIComponent('E2E ' + String(i).padStart(2, '0')), {method: 'DELETE'}); }")
-page.locator(".folder-head").get_by_role("button", name="Fonts and templates").click()
+page.locator(".folder-head").get_by_role("button", name="Drawing pages").click()
 page.wait_for_selector("button.ob-nav:has-text('0 templates')", timeout=15000)
 # the fonts, in their own folder: none of the owner's own on a new server; a font of reMarkable Sans is added
 # and says which face it sets, another font is refused, and a font is removed. A free font renamed as the owner's

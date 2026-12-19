@@ -3,6 +3,7 @@
 import { Fragment, useId } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../Icon";
+import Brand, { isBrand } from "../Brand";
 import Select from "../Select";
 import "./kit.css";
 
@@ -46,18 +47,23 @@ export function PageHead({ title, lead, children }) {
 // folder row: the whole row opens a page and ends in a chevron. With `onClick` and no `to` the whole row is a button.
 // `lead`: controls before the icon and title (the check box and star of a list to choose from), only on a row that is
 // neither a link nor a button, since a control can not sit inside one.
+// A row's icon: a kit icon in its tile, or one of the owner's projects' own icons (Brand) in its place.
+const RowIcon = ({ name }) => (isBrand(name)
+  ? <span className="ri brand"><Brand name={name} /></span>
+  : <span className="ri"><Icon name={name} /></span>);
+
 export function Row({ lead, icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
   const inner = (
     <>
       {lead && <span className="lead">{lead}</span>}
-      {icon && <span className="ri"><Icon name={icon} /></span>}
+      {icon && <RowIcon name={icon} />}
       <div className="main">
         {who && <div className="who">{who}</div>}
         <div className="t">{title}</div>
         {sub && <div className="s">{sub}</div>}
       </div>
-      {meta && <div className="m">{meta}</div>}
       {children && <div className="x">{children}</div>}
+      {meta && <div className="m">{meta}</div>}
       {(to || onClick) && <span className="k-chev"><Icon name="chev" /></span>}
     </>
   );
@@ -75,7 +81,7 @@ export function Fold({ icon, title, sub, meta, open, children }) {
   return (
     <details className="k-fold" open={open}>
       <summary className="k-row">
-        {icon && <span className="ri"><Icon name={icon} /></span>}
+        {icon && <RowIcon name={icon} />}
         <div className="main"><div className="t">{title}</div>{sub && <div className="s">{sub}</div>}</div>
         {meta && <div className="m">{meta}</div>}
         <span className="k-chev"><Icon name="chev" /></span>
@@ -120,7 +126,7 @@ export function Field({ label, help, error, multiline, mono, id, className, ...i
 export const Kinds = ({ items, label }) => (
   <ul className="k-kinds" aria-label={label}>
     {items.map((k) => (
-      <li key={k.to}><Link className="k-kind" to={k.to}><span className="ri"><Icon name={k.icon} /></span><b>{k.name}</b><span className="s">{k.sub}</span></Link></li>
+      <li key={k.to}><Link className="k-kind" to={k.to}><RowIcon name={k.icon} /><b>{k.name}</b><span className="s">{k.sub}</span></Link></li>
     ))}
   </ul>
 );
@@ -288,7 +294,7 @@ export function What({ icon = "tablet", warn, children }) {
 export function Empty({ icon, title, children, action }) {
   return (
     <div className="k-empty">
-      <div className="big"><Icon name={icon || "folder"} /></div>
+      <div className={cx("big", isBrand(icon) && "brand")}>{isBrand(icon) ? <Brand name={icon} size={44} /> : <Icon name={icon || "folder"} />}</div>
       <h3>{title}</h3>
       {children && <p>{children}</p>}
       {action}
