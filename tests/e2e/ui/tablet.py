@@ -309,6 +309,47 @@ check(tbuttons("Home cloud patches") == ["Reinstall"] and tmarks("Home cloud pat
 check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync now"] and TOOLS_ROW("Health check").get_by_role("button", name="Check now").count() == 1,
       "the Tools tab opens on the health check, then Syncing with Sync now and Reconnect for after a software update")
 check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three groups: %s" % tab.locator(".k-label").all_text_contents())
+# Keep awake: the tablet's own mod. Installed, a switch shows the tablet's answer and what holds it; a press sends the
+# switch and shows the line the tablet gives back. Not installed, the row says what it does and opens the Mods tab;
+# after a software update, Repair asks first and restarts nothing
+awake_now = {"installed": True, "version": "0.1.0", "repair": False, "switch": "off", "holding": True, "reasons": ["paprika"], "until": 1766150000}
+awake_calls = []
+def answer_awake(r):
+    sent = r.request.post_data_json if r.request.method == "PUT" else None
+    awake_calls.append((r.request.method, r.request.url.split("/ui/api/tablets/")[1], sent))
+    if r.request.method == "PUT":
+        awake_now.update({"switch": "on" if sent["on"] else "off", "reasons": ["switch", "paprika"] if sent["on"] else ["paprika"]})
+    if r.request.method == "POST":
+        awake_now["repair"] = False
+        r.fulfill(status=200, content_type="application/json", body="{}")
+        return
+    r.fulfill(status=200, content_type="application/json", body=json.dumps(awake_now))
+page.route("**/ui/api/tablets/*/keep-awake", answer_awake)
+page.route("**/ui/api/tablets/*/actions/repair-keepawake", answer_awake)
+tab = folder("Tools")
+awake = TOOLS_ROW("Keep awake")
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=15000)
+check("Held by a Paprika timer until " in awake.inner_text() and "stays unlocked and uses battery while this is on" in awake.inner_text() and not awake.get_by_role("switch").is_checked(),
+      "Keep awake shows the tablet's own state: off, held by a Paprika timer, with the battery line: %s" % awake.inner_text())
+awake.get_by_role("switch", name="Keep awake").click()
+page.wait_for_function("() => { const s = document.querySelector('.tools-tab input[role=switch][aria-label=\"Keep awake\"]'); return s && s.checked && !s.disabled; }", timeout=10000)
+check(awake_calls[-1] == ("PUT", device + "/keep-awake", {"on": True}) and "On." in awake.inner_text(), "the switch sends on, and shows the tablet's answer: %s" % awake_calls[-1:])
+awake_now.update({"installed": False, "version": "", "switch": "off", "holding": False, "reasons": [], "until": 0})
+tab = folder("Tools")
+awake.get_by_role("link", name="Install").wait_for(timeout=15000)
+check("Install Keep awake to use this" in awake.inner_text() and awake.get_by_role("switch").count() == 0 and awake.get_by_role("link", name="Install").get_attribute("href") == "/tablet/%s/mods?add=rmkeepawake" % device,
+      "without the mod, Keep awake says what it does and opens the Mods tab to install it")
+awake_now.update({"installed": True, "version": "0.1.0", "repair": True})
+tab = folder("Tools")
+awake.get_by_role("button", name="Repair").click()
+asked = page.locator("dialog[open]")
+check("No restart" in asked.inner_text() and not any(m == "POST" for m, _, _ in awake_calls), "Repair asks first, says it restarts nothing, and sends nothing yet")
+asked.get_by_role("button", name="Repair").click()
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
+check([u for m, u, _ in awake_calls if m == "POST"] == [device + "/actions/repair-keepawake"], "confirmed, Repair runs repair-keepawake once and the switch is back: %s" % awake_calls[-2:])
+page.unroute("**/ui/api/tablets/*/keep-awake")
+page.unroute("**/ui/api/tablets/*/actions/repair-keepawake")
+tab = folder("Tools")
 check("command" not in tab.inner_text().lower(), "the Tools tab never says command")
 # Sync now: the server tells the tablet to sync, with no dialog; an asleep one is said so
 synced = []

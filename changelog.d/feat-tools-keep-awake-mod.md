@@ -1,0 +1,6 @@
+### Improved
+
+- A tablet's Tools tab has a Keep awake row for the tablet's own Keep awake mod (rmKeepAwake). Installed, its switch
+  shows what the tablet says, with what holds it awake, such as a Paprika timer and until when. Not installed, the row
+  says what it does and opens the Mods tab to install it. After a software update that took its service away, Repair
+  asks first and restarts nothing.
