@@ -370,8 +370,11 @@ page.unroute("**/actions/install-*")
 for k in ("obsidian", "paprika", "converter"):
     del mine["pieces"][k]
 del mine["system"]
+# a row of the Software tab by its title, as the kit draws it
+krow = lambda title: page.locator(".tablet-section .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(title))))
 folder("Software")
-check(marks("Software") == ["Tested"], "software the patches were checked on says Tested: %s" % marks("Software"))
+krow("3.29.1.0").wait_for(timeout=15000)
+check("Running now" in krow("3.29.1.0").inner_text(), "before its system is read, Software says what runs now")
 # a software update since: not tested, and templates fetched before may have changed
 mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
 mine["pieces"]["patches"] = {"state": "none", "installed": "", "pinned": "66f8b58b"}
@@ -544,35 +547,36 @@ page.locator("dialog[open]").get_by_role("button", name="Close").click()
 page.unroute("**/actions/vellum-uninstall*")
 shot("tablet-tools")
 osgroup = folder("Software")
-switch = osgroup.get_by_role("switch", name="Automatic updates")
-check(marks("Update") == ["None waiting"] and switch.is_checked(), "Software shows the update state and automatic updates as a switch, on")
-# Turn off: only on this press, once confirmed with what it changes; the request names the action again. The
-# switch moves at once and holds until a read says the same; a failure puts it back and says why
+upd = krow("Install updates by itself")
+upd.wait_for(timeout=15000)
+check(upd.locator(".k-status").inner_text().strip() == "On" and upd.get_by_role("button", name="Turn off").count() == 1 and osgroup.get_by_role("switch").count() == 0,
+      "Software says automatic updates are on, with Turn off as a button: a change that restarts is never a switch")
+# Turn off: only on this press, once confirmed with what the tablet will do; the request names the action again
 asked_updates = []
 held_updates = []
 page.route("**/actions/updates-*", lambda r: (asked_updates.append(r.request.url), held_updates.append(r)))
-switch.click()
+upd.get_by_role("button", name="Turn off").click()
 confirm_text = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check(asked_updates == [] and "interface restarts" in confirm_text and "copy" in confirm_text and switch.is_checked(), "Turn off asks first, saying the interface restarts and a copy is kept; declined, the switch stays")
-switch.click()
-page.locator("dialog[open]").get_by_role("button", name="Turn off and restart").click()
-page.wait_for_timeout(300)
-check(len(asked_updates) == 1 and not switch.is_checked() and asked_updates[0].endswith("/actions/updates-off?confirmed=updates-off"), "confirmed, the switch is off at once while the tablet works: %s" % asked_updates)
+check(asked_updates == [] and "Restarts its app once" in confirm_text and "copy of its settings" in confirm_text, "Turn off asks first, saying the app restarts and a copy is kept; declined, nothing is sent: %s" % confirm_text)
+upd.get_by_role("button", name="Turn off").click()
+page.locator("dialog[open]").get_by_role("button", name="Turn off").click()
+upd.get_by_text("Changing the setting").first.wait_for(timeout=15000)
+check(len(asked_updates) == 1 and asked_updates[0].endswith("/actions/updates-off?confirmed=updates-off"), "confirmed, its progress shows in place while the tablet works: %s" % asked_updates)
 shot("tablet-os")
 mine["system"].update({"autoupdate": "off", "engine": "inactive"})
 held_updates[0].fulfill(status=200, content_type="application/json", body=json.dumps({"autoupdate": "off", "engine": "inactive", "backup": "/home/root/.homecloud/backup/xochitl.conf.x", "restarted": True, "mods": True}))
-page.get_by_text("Automatic updates are off").wait_for(timeout=15000)
-page.wait_for_timeout(500)
-check(not switch.is_checked(), "the tablet's answer keeps it off")
+upd.get_by_text("It waits for you to install updates").wait_for(timeout=15000)
+upd.locator(".k-status", has_text="Off").wait_for(timeout=15000)
+# a failure says what failed, and offers Try again
 held_updates.clear()
-switch.click()
-page.locator("dialog[open]").get_by_role("button", name="Turn on and restart").click()
+page.reload()
+krow("Install updates by itself").get_by_role("button", name="Turn on").click()
+page.locator("dialog[open]").get_by_role("button", name="Turn on").click()
 page.wait_for_timeout(300)
-check(switch.is_checked(), "turned on, it moves at once too")
 held_updates[0].fulfill(status=502, content_type="application/json", body=json.dumps({"error": "the tablet is not reachable"}))
-page.get_by_text("Automatic updates stay off").wait_for(timeout=15000)
-check(not switch.is_checked(), "a failure puts the switch back and says why")
+krow("Install updates by itself").get_by_text("Could not turn on: the tablet is not reachable").wait_for(timeout=15000)
+check(krow("Install updates by itself").get_by_role("button", name="Try again").count() == 1, "a failure says why and offers Try again")
 page.unroute("**/actions/updates-*")
 mine["system"].update({"autoupdate": "on", "engine": "active"})
 # Tools, Settings: one setting at a time, secrets hidden, each change asked first; or put back from a copy
@@ -663,6 +667,8 @@ def answer_replaced(r):
     r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 page.route("**/ui/api/tablets/*/replaced**", answer_replaced)
 front()
+# the tabs once drawn, not the page's first paint
+page.locator(".tablet-tabs a").nth(4).wait_for(timeout=15000)
 check(page.locator(".tablet-tabs a").all_inner_texts() == ["Overview", "Mods", "Backups", "Software", "Tools"], "a linked tablet has five tabs: %s" % page.locator(".tablet-tabs a").all_inner_texts())
 bk = folder("Backups")
 check(page.locator(".tablet-tabs a.on").inner_text() == "Backups", "backups have a tab of their own")
@@ -820,9 +826,9 @@ sheet.get_by_role("button", name="home/").wait_for(timeout=15000)
 check(sheet.get_by_role("button", name="Upload").is_disabled() and "Read only here" in sheet.inner_text() and sheet.get_by_role("button", name="Delete").count() == 0, "outside /home/root it is read only, and says so")
 sheet.get_by_role("button", name="Close").click()
 page.unroute("**/ui/api/tablets/*/files**")
-# OS, as reManager has it: the two slot cards, the other slot checked before it boots next, reMarkable's versions
-# with one Install press that names every step it runs, one progress bar with Cancel until the tablet has the
-# image, and Reboot as a press of its own; each change asks first, and the request names it again
+# Software: what runs now and the way back, a newer version with one Install press, its progress in place with
+# Cancel until the tablet has it, and Reboot as a press of its own. Install, switching back and Reboot run only on a
+# press, each with its own dialog saying what the tablet will do; the request names the action again.
 os_calls = []
 slots = {"os": "3.29.1.0", "running": 3, "next": 3, "other": 2, "pending": False, "install": "none", "job": None, "bootable": [3], "switch": "supported", "versions": {"3": "3.29.1.0"}}
 def answer_os(r):
@@ -831,8 +837,8 @@ def answer_os(r):
     if "/os/check/" in url:
         body = {"slot": 2, "sound": True, "fsck": "ok", "version": "3.28.0.2"}
     elif "/os/switch/" in url:
-        slots["next"] = 2
-        body = {"next": 2}
+        slots["next"] = int(url.split("/os/switch/")[1].split("?")[0])
+        body = {"next": slots["next"]}
     elif url.endswith("/os/images"):
         body = {"model": "chiappa", "host": "images.example.com", "images": [
             {"version": "3.30.0.1", "size": 524288000, "older": False, "confirm": None},
@@ -857,14 +863,13 @@ def answer_os(r):
     else:
         body = slots
     r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-page.route("**/ui/api/tablets/*/os**", answer_os)
-# whether the installed mods fit a version, as Mods answers it: demo fits no 3.30
+# whether the installed mods work on a version, as Mods answers it: demo does not on 3.30
 def answer_fit(r):
     version = r.request.url.rsplit("/", 1)[1]
     state = "none" if version == "3.30.0.1" else "works"
     r.fulfill(status=200, content_type="application/json", body=json.dumps({"os": version, "now": "3.29.1.0", "rows": [{"name": "demo", "installed": "1.0", "state": state, "version": "", "why": ""}]}))
 page.route("**/ui/api/mods/tablets/*/check-os/*", answer_fit)
-# the rows show at once, saying the tablet is being read, while the first read waits
+# grey rows in the shape of what is coming, while the first read waits
 held = []
 def answer_slow(r):
     if held is not None and r.request.url.endswith("/os"):
@@ -875,120 +880,131 @@ page.unroute("**/ui/api/tablets/*/os**")
 page.route("**/ui/api/tablets/*/os**", answer_slow)
 page.reload()
 osgroup = folder("Software")
-osgroup.get_by_text("Reading the tablet…").wait_for(timeout=15000)
+osgroup.get_by_role("status", name="Reading the tablet").wait_for(timeout=15000)
 waiting, held = held, None
 for r in waiting:
     answer_os(r)
-slotrow = lambda name: osgroup.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
-card = lambda letter: slotrow("Slots").get_by_role("button", name=re.compile("^Slot %s:" % letter))
-card("B").wait_for(timeout=15000)
-check(card("B").get_attribute("aria-label") == "Slot B: 3.29.1.0, running, next boot" and card("B").is_disabled()
-      and card("A").get_attribute("aria-label") == "Slot A: version not read, standby" and card("A").is_enabled(),
-      "the cards name each slot's version and whether it runs, boots next or stands by; the one that boots next is not chosen")
-# the other slot is checked first, and a sound slot never seen running, nor installed here, is not booted
-card("A").click()
-page.get_by_text("it was not seen running here").wait_for(timeout=15000)
-check(any("/os/check/2" in u for m, u in os_calls) and not any("/os/switch/" in u for m, u in os_calls), "a slot not seen working is checked, then not switched to")
-# a model whose bootloader the link does not know: said so, and no card is chosen
+dialog = lambda: page.locator("dialog[open]").last
+way = osgroup.locator(".k-row", has_text="Your way back")
+# whether the mods work comes from its own request after the versions show: wait for it, not the first paint
+krow("3.29.1.0").get_by_text("Your mods work on it").wait_for(timeout=15000)
+check("Running now" in krow("3.29.1.0").inner_text() and "Your mods work on it" in krow("3.29.1.0").inner_text()
+      and "Not read" in way.inner_text() and way.get_by_role("button", name="Switch back").count() == 1,
+      "what runs now says whether the mods work on it, and the way back offers Switch back: %s" % osgroup.inner_text())
+# the way back is checked first, and a sound one never seen running here, nor installed here, is not started
+way.get_by_role("button", name="Switch back").click()
+dialog().get_by_role("button", name="Switch back").click()
+way.get_by_text("was not seen running here").wait_for(timeout=15000)
+check(any("/os/check/2" in u for m, u in os_calls) and not any("/os/switch/" in u for m, u in os_calls) and way.get_by_role("button", name="Try again").count() == 1,
+      "a way back not seen working is checked, then not switched to, and the failure stays with Try again")
+# a model whose bootloader the link does not know: said so, with no Switch back
 slots["switch"] = "unsupported"
 page.reload()
-slotrow("Slots").get_by_text("Switching slots is not supported on this model.").wait_for(timeout=15000)
-check(card("A").is_disabled(), "a model the link cannot check offers no switch, and says so")
+way.get_by_text("goes back only right after an install").wait_for(timeout=15000)
+check(way.get_by_role("button").count() == 0, "a model the link can not check offers no switch, and says so")
 slots["switch"] = "supported"
 slots["bootable"] = [2, 3]
 page.reload()
-card("A").click()
-page.locator("dialog[open]").get_by_role("button", name="Switch boot slot").wait_for(timeout=15000)
-confirm_text = page.locator("dialog[open]").inner_text()
-page.locator("dialog[open]").get_by_role("button", name="Switch boot slot").click()
-page.get_by_text("Slot A boots at the next restart").wait_for(timeout=15000)
-check("starts 3.28.0.2 from slot A" in confirm_text and "Nothing restarts now" in confirm_text and any(u.endswith("/os/switch/2?confirmed=os-switch") for m, u in os_calls),
-      "choosing slot A names its version, says nothing restarts, and is sent confirmed: %s" % os_calls)
-# while a restart waits: Reboot is offered, the versions are not, and choosing the running slot undoes the switch
-slotrow("Reboot to start slot A").wait_for(timeout=15000)
-check(slotrow("Software versions").count() == 0 and card("B").is_enabled() and card("A").is_disabled(), "a waiting restart hides the versions and offers going back")
-slots["next"] = 3
+way.get_by_role("button", name="Switch back").click()
+switch_text = dialog().inner_text()
+dialog().get_by_role("button", name="Switch back").click()
+way.get_by_text("starts at the next reboot").first.wait_for(timeout=15000)
+check("Nothing restarts now" in switch_text and "No restart now" in switch_text and any(u.endswith("/os/switch/2?confirmed=os-switch") for m, u in os_calls),
+      "Switch back says nothing restarts now, and is sent confirmed: %s %s" % (switch_text, os_calls))
+# while a reboot waits: Reboot is offered, a newer version is not, and Stay undoes the switch
+krow("Reboot into your way back").wait_for(timeout=15000)
+check(osgroup.get_by_text("Newer version").count() == 0 and way.get_by_role("button", name="Stay on 3.29.1.0").count() == 1, "a waiting reboot hides the newer version and offers staying")
+way.get_by_role("button", name="Stay on 3.29.1.0").click()
+dialog().get_by_role("button", name="Stay").click()
+way.get_by_role("button", name="Switch back").wait_for(timeout=15000)
+check(any(u.endswith("/os/switch/3?confirmed=os-switch") for m, u in os_calls), "Stay sets what runs now to start next again: %s" % os_calls)
 page.reload()
-# reMarkable's versions, newest first, each with whether the installed mods fit it
-versions = osgroup.locator(".os-versions")
-versions.get_by_role("button", name=re.compile("^Install 3.29.0.9")).wait_for(timeout=15000)
-check("Install anyway 3.30.0.1 · Newest" in versions.inner_text() and "Mods that do not fit it: demo" in versions.inner_text()
-      and "Install 3.29.1.0 · Runs now" in versions.inner_text() and "The installed mods fit it" in versions.inner_text()
-      and "Mods fit" in card("B").inner_text(),
-      "the list marks the newest, the one that runs now, and the mods that do not fit: %s" % versions.inner_text())
-# one press names every step it runs, and the mods that do not fit; Cancel sends nothing
-versions.get_by_role("button", name=re.compile("^Install anyway 3.30.0.1")).click()
-first = page.locator("dialog[open]").last.inner_text()
-check(page.locator("dialog[open]").last.get_by_role("button", name="Install anyway").count() == 1, "a version the mods do not fit is installed anyway, by that name")
-page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
+# the newest version, with whether the mods work on it
+newest = krow("3.30.0.1")
+newest.get_by_text("0 of 1 mods work on it").wait_for(timeout=15000)
+check("500 MB" in newest.inner_text() and "0 of 1 mods work on it" in newest.inner_text(), "the newer version says its size and how many mods work on it: %s" % newest.inner_text())
+# one dialog says what it does and what the tablet will do; Cancel sends nothing
+newest.get_by_role("button", name="Install").click()
+first = dialog().inner_text()
+check(dialog().get_by_role("button", name="Install anyway").count() == 1, "a version the mods do not work on is installed anyway, by that name")
+dialog().get_by_role("button", name="Cancel").click()
 page.wait_for_timeout(300)
-check(all(w in first for w in ["One press runs these steps", "downloads 3.30.0.1 (500 MB) from images.example.com", "reMarkable's checksum", "writes slot A", "Cancel works during steps 1 to 3", "Nothing switches or restarts by itself", "Not every installed mod fits 3.30.0.1: demo"])
-      and not any(m == "BODY" for m, u in os_calls), "the confirmation names every step and sends nothing when cancelled: %s" % first)
-# an older version is confirmed again, by the server's words
-versions.get_by_role("button", name=re.compile("^Install 3.29.0.9")).click()
-page.locator("dialog[open]").last.get_by_role("button", name="Install", exact=True).click()
-second = page.locator("dialog[open]").last.inner_text()
-page.locator("dialog[open]").last.get_by_role("button", name="Install the older version").click()
+check(all(w in first for w in ["Install 3.30.0.1?", "next to 3.29.1.0", "images.example.com", "1 of your mods do not work on it yet: demo", "Keeps working while it installs", "no restart"])
+      and not any(m == "BODY" for m, u in os_calls), "the dialog says what installing does and sends nothing when cancelled: %s" % first)
+# another version, from the fold: an older one says so, and is sent with the server's words
+osgroup.get_by_text("Choose a version").click()
+osgroup.get_by_role("button", name="Version").click()
+page.get_by_role("option", name=re.compile("^3.29.0.9")).click()
+osgroup.locator("details").get_by_role("button", name="Install", exact=True).click()
+second = dialog().inner_text()
+dialog().get_by_role("button", name="Install the older version").click()
 page.wait_for_timeout(500)
 sent = [json.loads(u) for m, u in os_calls if m == "BODY"]
-check("an older version" in second and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
-      "an older version is confirmed again, and the press is sent with its words: %s" % sent)
-# one bar: the download is its first half; Cancel stops it
-slotrow("Installing into slot A").get_by_text("Step 1 of 3: downloading from reMarkable, 50% of 500 MB").wait_for(timeout=15000)
-slotrow("Installing into slot A").get_by_role("button", name="Cancel").click()
-slotrow("Software versions").get_by_text("The last install was cancelled before the tablet had the image.").wait_for(timeout=15000)
+check("older than 3.29.1.0" in second and sent == [{"version": "3.29.0.9", "confirm": "3.29.0.9 chiappa images.example.com", "confirmed": "os-install"}],
+      "an older version says so, and the press is sent with its words: %s" % sent)
+# progress in place: the download is the first half; Cancel stops it until the tablet has it
+osgroup.get_by_text("Downloading from reMarkable").first.wait_for(timeout=15000)
+check("25%" in osgroup.locator(".k-progress").inner_text(), "half the download is a quarter of the install: %s" % osgroup.locator(".k-progress").inner_text())
+osgroup.get_by_role("button", name="Cancel").click()
+osgroup.get_by_text("The last install was cancelled before the tablet had it.").wait_for(timeout=15000)
 check(any(m == "POST" and u.endswith("/os/install/cancel") for m, u in os_calls), "Cancel stops it: %s" % os_calls)
-# once the tablet has the whole image, nothing stops it
 slots["job"] = {"kind": "os-install", "done": 524288000, "total": 524288000, "ended": "", "error": "", "step": 2, "steps": 3, "step_name": "send", "cancellable": False}
 page.reload()
-slotrow("Installing into slot A").get_by_text("Step 2 of 3: sending to the tablet, 100% of 500 MB").wait_for(timeout=15000)
-check(slotrow("Installing into slot A").get_by_role("button", name="Cancel").count() == 0, "no Cancel once the tablet has the image")
+osgroup.get_by_text("Sending to the tablet").first.wait_for(timeout=15000)
+check(osgroup.get_by_role("button", name="Cancel").count() == 0, "no Cancel once the tablet has it")
 slots.update({"job": dict(slots["job"], ended="started"), "install": "running"})
 page.reload()
-slotrow("Installing into slot A").get_by_text("Step 3 of 3: the tablet's updater writes slot A.").wait_for(timeout=15000)
-# ended: read once, then Reboot to finish the install, a press of its own
+osgroup.locator(".k-steps li.now", has_text="Writing to standby").wait_for(timeout=15000)
+# ended: read once, then Reboot, a press of its own
 slots["install"] = "done"
-page.get_by_text("Installed into slot A. Reboot to finish the install.").wait_for(timeout=15000)
+page.get_by_text("is ready. Reboot to start it.").wait_for(timeout=15000)
 slots["job"] = None
-slotrow("Reboot to finish the install").get_by_role("button", name="Reboot").click()
-# the confirmation's text, once its dialog shows it whole
-page.locator("dialog[open] .sheet-text").last.wait_for(timeout=15000)
-reboot_text = page.locator("dialog[open]").last.inner_text()
-page.locator("dialog[open]").last.get_by_role("button", name="Reboot").click()
+krow("Reboot into 3.28.0.2").get_by_role("button", name="Reboot").click()
+reboot_text = dialog().inner_text()
+dialog().get_by_role("button", name="Reboot").click()
 page.wait_for_timeout(500)
-check(any(u.endswith("/os/done") for m, u in os_calls) and "checks slot A once more" in reboot_text and "boots 3.28.0.2 from slot A" in reboot_text and "switches back to slot B" in reboot_text and any(m == "POST" and u.endswith("/os/reboot/2?confirmed=os-reboot") for m, u in os_calls),
-      "an install that ended is read once, and Reboot asks first and is sent confirmed: %s" % reboot_text)
-# the battery is said next to Install; while another action holds the tablet the page says which, and waits
+check(any(u.endswith("/os/done") for m, u in os_calls) and "Reboot" in reboot_text and "goes back to 3.29.1.0 by itself" in reboot_text and "Reconnect" in reboot_text
+      and any(m == "POST" and u.endswith("/os/reboot/2?confirmed=os-reboot") for m, u in os_calls),
+      "an install that ended is read once, and Reboot asks first, saying what the tablet will do, and is sent confirmed: %s" % reboot_text)
+# when the tablet can not take it now, the dialog says why and offers nothing to run later
 slots.update({"pending": False, "next": 3, "install": "none", "job": None, "battery": {"percent": 39, "charging": False}, "heldBy": "a backup"})
 page.reload()
-slotrow("Waiting for the tablet").wait_for(timeout=15000)
-check("A backup runs on this tablet now" in slotrow("Waiting for the tablet").inner_text() and slotrow("Software versions").get_by_role("button", name="From a file").is_disabled()
-      and "Battery 39%: plug in the charger, or wait until 50%, to install." in slotrow("Software versions").inner_text(),
-      "a held tablet is named, Install waits, and the battery is said: %s" % slotrow("Software versions").inner_text())
-# a read holding it is not shown: Install waits for it by itself
-slots.update({"battery": {"percent": 76, "charging": True}, "heldBy": "a read of the slots"})
+osgroup.get_by_text("A backup runs on").wait_for(timeout=15000)
+krow("3.30.0.1").get_by_role("button", name="Install").click()
+held_text = dialog().inner_text()
+check("A backup runs on it now" in held_text and "runs only on a press" in held_text and dialog().get_by_role("button", name="Close").count() == 1
+      and dialog().get_by_role("button", name=re.compile("Install|Run")).count() == 0,
+      "a held tablet is named in the dialog, which offers only Close: %s" % held_text)
+dialog().get_by_role("button", name="Close").click()
+slots["heldBy"] = "a read of the slots"
 page.reload()
-slotrow("Software versions").get_by_text("Battery 76%, charging.").wait_for(timeout=15000)
-check(slotrow("Waiting for the tablet").count() == 0, "a read of the tablet is not shown as holding it")
+krow("3.30.0.1").get_by_role("button", name="Install").click()
+dialog().get_by_text("Its battery is at 39%").wait_for(timeout=15000)
+battery_text = dialog().inner_text()
+check("Its battery is at 39%. Plug in the charger" in battery_text and osgroup.get_by_text("wait until it ends").count() == 0,
+      "a low battery is said in the dialog; a read of the tablet is not shown as holding it: %s" % battery_text)
+dialog().get_by_role("button", name="Close").click()
+slots["battery"] = {"percent": 76, "charging": True}
+page.reload()
+krow("3.30.0.1").get_by_text("Battery 76%, charging.").wait_for(timeout=15000)
 del slots["heldBy"], slots["battery"]
-# From a file: the same steps from the send on
+# From a file: only a reMarkable image's name; an older one says so and is sent only once confirmed
 page.reload()
-slotrow("Software versions").get_by_role("button", name="From a file").wait_for(timeout=15000)
+osgroup.get_by_text("Choose a version").click()
 osgroup.get_by_label("Software image").set_input_files({"name": "update.swu", "mimeType": "application/octet-stream", "buffer": b"x"})
 page.get_by_text("is not a reMarkable image").wait_for(timeout=15000)
-# an image older than the running one is asked for a second time, on its own, and sent only then
 osgroup.get_by_label("Software image").set_input_files({"name": "remarkable-production-image-3.29.0.9-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
-page.locator("dialog[open]").get_by_role("button", name="Install into slot A").click()
-older_text = page.locator("dialog[open]").last.inner_text()
-page.locator("dialog[open]").last.get_by_role("button", name="Cancel").click()
-check("Install an older version?" in older_text and "older than 3.29.1.0" in older_text and not any(m == "PUT" for m, u in os_calls),
-      "an older image is asked for again on its own, and not sent when declined: %s" % older_text)
+osgroup.get_by_role("button", name="Install 3.29.0.9").click()
+older_text = dialog().inner_text()
+dialog().get_by_role("button", name="Cancel").click()
+check("older than 3.29.1.0" in older_text and not any(m == "PUT" for m, u in os_calls), "an older image says so, and is not sent when declined: %s" % older_text)
 osgroup.get_by_label("Software image").set_input_files({"name": "remarkable-production-image-3.30.0.1-chiappa-public.swu", "mimeType": "application/octet-stream", "buffer": b"image"})
-confirm_text = page.locator("dialog[open]").inner_text()
-page.locator("dialog[open]").get_by_role("button", name="Install into slot A").click()
-slotrow("Installing into slot A").wait_for(timeout=15000)
-check("Install 3.30.0.1 into slot A?" in confirm_text and "cannot be stopped once it writes" in confirm_text and "link the tablet again" in confirm_text and "downgrade" not in "".join(u for m, u in os_calls) and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
-      "an image is installed only once confirmed, with its version and that it cannot be stopped: %s" % os_calls)
+osgroup.get_by_role("button", name="Install 3.30.0.1").click()
+file_text = dialog().inner_text()
+dialog().get_by_role("button", name="Install anyway").click()
+osgroup.get_by_text("Writing to standby").first.wait_for(timeout=15000)
+check("from your computer" in file_text and "downgrade" not in "".join(u for m, u in os_calls) and any(m == "PUT" and "/os/image?name=remarkable-production-image-3.30.0.1-chiappa-public.swu&confirmed=os-install" in u for m, u in os_calls),
+      "an image is installed only once confirmed, and sent with its name: %s" % os_calls)
 page.unroute("**/ui/api/tablets/*/os**")
 page.unroute("**/ui/api/mods/tablets/*/check-os/*")
 # Over Tailscale: asked first, saying what it starts; then the server says the address it reaches
@@ -1038,17 +1054,17 @@ page.unroute("**/ui/api/tablets/*/tailnet/*")
 # switched on the tablet itself: its switch stops the update service at once and writes its settings later; the
 # live read shows Off from the service, with no refresh
 osgroup = folder("Software")
-switch = osgroup.get_by_role("switch", name="Automatic updates")
 reads.clear()
 mine["system"]["engine"] = "inactive"
 page.wait_for_timeout(16000)
-check(len(reads) >= 1 and not switch.is_checked(), "a switch turned off on the tablet shows within one live read, without a refresh")
+check(len(reads) >= 1 and krow("Install updates by itself").locator(".k-status").inner_text().strip() == "Off", "updates turned off on the tablet show within one live read, without a refresh")
 mine["system"]["engine"] = "active"
 mine["system"].update({"pending": "1", "next": "/dev/mmcblk0p2", "autoupdate": "off", "engine": "inactive", "mods": "no", "vellumos": "3.28.0.1", "hashtabos": "3.28.0.1"})
 mine["reach"] = "unreachable"
 page.reload()
-page.get_by_text("Installs at the next restart.").wait_for(timeout=15000)
-check(marks("Update") == ["Waiting"] and "The next start uses mmcblk0p2." in osgroup.inner_text() and not switch.is_checked(), "a waiting update, the other slot and automatic updates off are said as they are")
+krow("Waiting on the tablet").get_by_text("It installs at the next restart.").wait_for(timeout=15000)
+check(krow("Waiting on the tablet").locator(".k-status").inner_text().strip() == "An update" and "is away" in osgroup.inner_text(),
+      "an update waiting and a tablet away are said as they are: %s" % osgroup.inner_text())
 interface = folder("Interface")
 check(marks("Mods") == ["Not running"] and marks("Hash table") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in interface.inner_text() and marks("Vellum") == ["Upgrade"], "mods not running, a hash table built for another software and Vellum set up on another are said, in yellow and red")
 front()
@@ -1083,8 +1099,8 @@ check(marks("Hash table") == ["Missing"] and page.locator(".ob-row", has_text="H
 mine["reach"] = "ok"
 del mine["system"]
 osgroup = folder("Software")
-page.locator(".ob-row", has_text="Software").get_by_text("3.29.1.0").wait_for(timeout=15000)
-check(osgroup.locator(".ob-row").count() == 1 and osgroup.get_by_role("switch").count() == 0, "with nothing read yet, Software shows the software only")
+krow("3.29.1.0").wait_for(timeout=15000)
+check(osgroup.locator(".k-row").count() == 1 and osgroup.get_by_role("button").count() == 0, "with nothing read yet, Software shows the software only")
 folder("Cloud")
 page.locator(".ob-row", has_text="Cloud proxy").get_by_role("button", name="Reconnect").click()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect and restart").click()
