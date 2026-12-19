@@ -1,7 +1,13 @@
 /* The Tools tab: kit rows in a reading column; tokens only. */
 .tools-tab { max-width: 760px; }
 .tools-tab > .k-notice { margin-bottom: var(--s-3); }
-.tools-tab .tablet-health { margin-bottom: var(--s-2); }
+.tools-tab .tablet-health { margin-bottom: var(--s-5); }
+/* the groups as folders that open in place, one at a time; a closed one is one line */
+.tools-folder { border: 1px solid var(--c-line); border-radius: var(--r-md); background: var(--c-surface); overflow: hidden; }
+.tools-folder + .tools-folder { margin-top: var(--s-2); }
+.tools-folder.open > .tools-folder-head { background: var(--c-raised); }
+.tools-folder.open > .tools-folder-head .k-chev { transform: rotate(90deg); }
+.tools-folder-rows > .k-group { border: 0; border-top: 1px solid var(--c-line); border-radius: 0; }
 .tools-tab [id^="tools-"] { scroll-margin-top: var(--s-6); }
 .tools-needs .t { color: var(--c-text); font-weight: var(--fw-strong); }
 .tools-updateall .t { color: var(--c-muted); font-size: var(--fs-sm); }

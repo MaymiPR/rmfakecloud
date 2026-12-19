@@ -292,7 +292,33 @@ page.get_by_role("button", name="Back").click()
 page.get_by_text("15 to 16.").wait_for(timeout=15000)
 check(page.locator(".ob-row", has_text="Link software").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update of the link's software, with one Update button")
 # the Tools tab: the older Cloud, Interface and Tools folders open it; rows in the kit, each its title, state and buttons
-TOOLS_ROW = lambda title: page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(title))))
+# its groups are folders that open in place, one at a time: a row is reached by opening its folder first, each time it
+# is used, as a person would after a reload or after opening another folder
+OPEN_FOLDER_OF = """t => { for (const r of document.querySelectorAll('.tools-tab .tools-folder-rows .k-row')) {
+  const n = r.querySelector('.t');
+  if (n && n.textContent.trim() === t) {
+    const head = r.closest('.tools-folder').querySelector(':scope > .tools-folder-head');
+    if (head.getAttribute('aria-expanded') !== 'true') head.click();
+    return true;
+  } }
+  return !!document.querySelector('.tools-tab .k-row') && [...document.querySelectorAll('.tools-tab .k-row .t')].some((n) => n.textContent.trim() === t); }"""
+def open_folder(name):
+    head = page.locator(".tools-folder-head", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(name))))
+    head.wait_for(timeout=15000)
+    if head.get_attribute("aria-expanded") != "true":
+        head.click()
+    return page.locator(".tools-folder", has=head)
+class ToolsRow:
+    def __init__(self, title):
+        self.title = title
+    def __getattr__(self, name):
+        try:
+            page.wait_for_function(OPEN_FOLDER_OF, arg=self.title, timeout=5000)
+        except Exception:
+            pass  # not on the page: the check that follows says so
+        return getattr(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(self.title)))), name)
+TOOLS_ROW = ToolsRow
+FOLDERS = lambda: [t.strip() for t in page.locator(".tools-folder-head .t").all_inner_texts()]
 tmarks = lambda title: [t.strip() for t in TOOLS_ROW(title).locator(".k-status").all_inner_texts()]
 tbuttons = lambda title: [b.strip() for b in TOOLS_ROW(title).get_by_role("button").all_inner_texts()]
 tab = folder("Tools")
@@ -308,7 +334,19 @@ patchrow = TOOLS_ROW("Home cloud patches")
 check(tbuttons("Home cloud patches") == ["Reinstall"] and tmarks("Home cloud patches") == ["Installed"] and patchrow.locator(".k-dot.ok").count() == 1, "installed at the pinned version: Installed in green, with a quiet Reinstall")
 check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync now"] and TOOLS_ROW("Health check").get_by_role("button", name="Check now").count() == 1,
       "the Tools tab opens on the health check, then Syncing with Sync now and Reconnect for after a software update")
-check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three groups: %s" % tab.locator(".k-label").all_text_contents())
+check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three folders: %s" % FOLDERS())
+# a folder: one line while closed, saying whether it needs you; opening one closes the others
+tab = folder("Tools")
+heads = page.locator(".tools-folder-head")
+check(heads.first.get_attribute("aria-expanded") == "true" and heads.first.locator(".k-status").inner_text().strip() == "Needs you" and [h.get_attribute("aria-expanded") for h in heads.all()[1:]] == ["false", "false"],
+      "the folder that needs you is open by itself, its head says so, and the others are closed")
+check(page.locator(".tools-folder").nth(1).locator(".tools-folder-rows").is_hidden() and page.locator(".tools-folder").nth(1).locator(".tools-folder-head .s").inner_text().strip() != "",
+      "a closed folder shows one line and none of its rows")
+open_folder("On the tablet")
+check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "true"] and TOOLS_ROW("Files").is_visible(), "opening one folder closes the others")
+open_folder("On the tablet")
+check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "false"], "pressing an open folder's head closes it")
+check(page.locator(".tablet-health").is_visible() and page.locator(".tablet-health, .tools-folder").first.evaluate("e => e.classList.contains('tablet-health')"), "the health check stays above the folders, never in one")
 # Keep awake: the tablet's own mod. Installed, a switch shows the tablet's answer and what holds it; a press sends the
 # switch and shows the line the tablet gives back. Not installed, the row says what it does and Install asks first;
 # with no release on this server it says so and offers nothing; after a software update, Repair asks first. Neither
@@ -740,7 +778,7 @@ page.unroute("**/ui/api/devices/*")
 # installer, whose button names what goes
 tab = folder("Tools")
 check(all(TOOLS_ROW(n).count() == 1 for n in ["After a software update", "For a bug report", "Mod installer", "Before a software update"]), "When something is off has each tool where the tablet has the mods")
-check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off"], "the Tools tab's four groups, in order: %s" % tab.locator(".k-label").all_text_contents())
+check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off"], "the Tools tab's four folders, in order: %s" % FOLDERS())
 removed = []
 page.route("**/actions/vellum-uninstall*", lambda r: (removed.append(r.request.url.split("/actions/")[1]), r.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "output": "removed"}))))
 TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
@@ -763,20 +801,22 @@ healthy = []
 page.route("**/ui/api/tablets/*/health", lambda r: (healthy.append(r.request.method), r.fulfill(status=200, content_type="application/json", body=json.dumps({"checkedAt": "2026-12-18T10:00:00Z", "problems": [
     {"id": "hashtable-old", "title": "The hash table is for other software", "cause": "It was built for 3.28.0.1; the tablet runs 3.29.1.0.", "fix": {"action": "rebuild-hashtable", "label": "Rebuild"}}]}))))
 tab = folder("Tools")
-check(tab.locator(".tablet-health, .k-label").first.evaluate("e => e.classList.contains('tablet-health')"), "the Tools tab opens on the health check")
+check(tab.locator(".tablet-health, .tools-folder").first.evaluate("e => e.classList.contains('tablet-health')"), "the Tools tab opens on the health check")
 tab.locator(".tablet-health").get_by_role("button", name="Check now").click()
 fixes = tab.locator(".tablet-health").get_by_role("button", name="Rebuild")
 fixes.wait_for(timeout=10000)
 fixes.click()
 page.wait_for_timeout(800)
-check(page.locator("dialog[open]").count() == 0 and healthy == ["POST"] and page.locator("#tools-off").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }"),
-      "a health fix on the Tools tab brings its row into view and runs nothing: %s" % healthy)
+check(page.locator("dialog[open]").count() == 0 and healthy == ["POST"] and page.locator("#tools-off").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }")
+      and page.locator("#tools-off > .tools-folder-head").get_attribute("aria-expanded") == "true",
+      "a health fix on the Tools tab opens its folder, brings it into view and runs nothing: %s" % healthy)
 page.unroute("**/ui/api/tablets/*/health")
 shot("tablet-tools")
 # on a phone, 375 px: every row fits, nothing runs off the side
 page.set_viewport_size({"width": 375, "height": 812})
 tab = folder("Tools")
 TOOLS_ROW("Mod installer").wait_for(timeout=15000)
+check(all(h.bounding_box()["height"] < 100 for h in page.locator(".tools-folder-head").all()), "at 375 px each closed folder is still one line, with its state")
 wide = page.evaluate("() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.tools-tab .k-row')].map((r) => Math.ceil(r.getBoundingClientRect().right))].filter((w) => w > 375)")
 check(wide == [], "at 375 px the Tools tab fits the screen: %s" % wide)
 shot("tablet-tools-375")

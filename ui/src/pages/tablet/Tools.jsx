@@ -15,9 +15,26 @@ import TabletFiles from "../../ui/TabletFiles";
 import { tabletWork } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { ANYWAY_TEXT, pieceMark, triedText } from "../../ui/PieceRow";
-import { Button, Check, Group, Label, LinkButton, Notice, Row, Status } from "../../ui/kit";
+import Icon from "../../ui/Icon";
+import { Button, Check, Group, LinkButton, Notice, Row, Status } from "../../ui/kit";
 import { CONFIG, interfaceRows, misfit, rustTool, tabletView } from "./shared";
 import "./tools.css";
+
+// One group of Tools as a folder that opens in place, one open at a time. Closed, it says in one line what is in it
+// and whether it needs the person. Its rows stay mounted while it is closed, so a dialog or a read keeps its state.
+function Folder({ id, icon, title, line, needs, open, onToggle, children }) {
+  return (
+    <section id={id} className={open ? "tools-folder open" : "tools-folder"}>
+      <button type="button" className="k-row tools-folder-head" aria-expanded={open} aria-controls={`${id}-rows`} onClick={onToggle}>
+        <span className="ri"><Icon name={icon} /></span>
+        <div className="main"><div className="t">{title}</div><div className="s">{line}</div></div>
+        {needs && <div className="m"><Status mood="warn">Needs you</Status></div>}
+        <span className="k-chev"><Icon name="chev" /></span>
+      </button>
+      <div id={`${id}-rows`} className="tools-folder-rows" hidden={!open}><Group>{children}</Group></div>
+    </section>
+  );
+}
 
 // a row's tone as the kit's mood
 const MOOD = { good: "ok", warn: "warn", bad: "bad", unknown: "none" };
@@ -189,10 +206,13 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
   // a health fix is never run from the check: it brings the section with its row into view, or opens Overview for
   // Link again
   const history = useHistory();
+  // one folder open at a time; until the person opens or closes one, the first that needs them is open
+  const [chosen, setChosen] = useState(undefined);
   const goFix = (place) => {
     if (!place) { history.push(tabletPath(id)); return; }
-    const at = document.getElementById(place === "cloud" ? "tools-link" : "tools-off") || document.getElementById("tools-extras");
-    at?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const to = place === "cloud" ? "tools-link" : document.getElementById("tools-off") ? "tools-off" : "tools-extras";
+    setChosen(to);
+    setTimeout(() => document.getElementById(to)?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   };
 
   const iface = interfaceRows(link);
@@ -202,6 +222,20 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
   const vellumRow = iface.find((r) => r.name === "Vellum");
   const unreachable = link.reach === "unreachable";
 
+  // each folder's line and whether it needs the person, from the rows inside it
+  const patchesPiece = link.pieces?.patches;
+  const linkNeeds = !!changed || patchesPiece?.state === "changed" || !!patchesPiece?.repair;
+  const linkLine = changed ? "Reconnect: the link to this server is gone"
+    : [`Syncing ${sync[1].toLowerCase()}`, patchesPiece && pieceMark(patchesPiece)[1] && `patches ${pieceMark(patchesPiece)[1].toLowerCase()}`].filter(Boolean).join(", ");
+  const added = offered.filter((p) => pieces[p.field] && pieces[p.field].state && pieces[p.field].state !== "none").length;
+  const extrasNeeds = updatable.length > 0 || offered.some((p) => pieces[p.field]?.repair);
+  const extrasLine = !offered.length ? "None offered here" : [`${added} added`, updatable.length && `${updatable.length} to update`].filter(Boolean).join(", ");
+  const offWhat = [ui?.word === "Stopped" && "its app is stopped", table && table.tone === "bad" && "the mods' index", vellumRow?.word === "Upgrade" && "the mod installer"].filter(Boolean);
+  const showOff = current && (sys.mods || sys.xovi === "yes" || sys.qrr === "yes" || vellum);
+  const folders = [["tools-link", linkNeeds], ["tools-extras", extrasNeeds], ["tools-tablet", false], ["tools-off", showOff && offWhat.length > 0]];
+  const opened = chosen !== undefined ? chosen : (folders.find(([, needs]) => needs) || [null])[0];
+  const fold = (fid) => ({ id: fid, open: opened === fid, onToggle: () => setChosen(opened === fid ? null : fid) });
+
   return (
     <div className="tools-tab">
       {!current && <Notice kind="warn">The link software on {name} is older than this server&apos;s. Update it on Overview; until then the actions here wait.</Notice>}
@@ -209,8 +243,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
 
       {current && <Health device={device} busy={busy} onGo={goFix} />}
 
-      <div id="tools-link"><Label>Link to this server</Label></div>
-      <Group>
+      <Folder {...fold("tools-link")} icon="cloud" title="Link to this server" line={linkLine} needs={linkNeeds}>
         <Row icon="cloud" title="Syncing" sub={state.title} meta={<Mark tone={sync[0]}>{sync[1]}</Mark>}>
           <Action confirm={false} spec={{ title: "Sync now", go: "Sync now", steps: ["Asking it to sync"], run: () => apiService.syncDevice(id).then(() => ({ done: `${name} syncs now` })) }}>
             {(press) => <Button small disabled={busy} onClick={press}>Sync now</Button>}
@@ -231,10 +264,9 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         {link.pieces?.proxy?.tool && (
           <Row icon="link" title="Cloud proxy" sub={[link.pieces.proxy.installed && `Version ${link.pieces.proxy.installed}.`, rustTool(link.pieces.proxy, "rmfakecloud-proxy repair")].filter(Boolean).join(" ")} meta={<Mark tone={pieceMark(link.pieces.proxy)[0]}>{pieceMark(link.pieces.proxy)[1]}</Mark>} />
         )}
-      </Group>
+      </Folder>
 
-      <div id="tools-extras"><Label>Extras from this server</Label></div>
-      <Group>
+      <Folder {...fold("tools-extras")} icon="box" title="Extras from this server" line={extrasLine} needs={extrasNeeds}>
         {offered.map((p) => {
           const piece = pieces[p.field];
           const untried = p.tried && link.tested === false;
@@ -259,10 +291,9 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
             </Action>
           </Row>
         )}
-      </Group>
+      </Folder>
 
-      <Label>On the tablet</Label>
-      <Group>
+      <Folder {...fold("tools-tablet")} icon="tablet" title="On the tablet" line="Keep awake, sleep screen, its settings, files, screen share">
         {current && <KeepAwake device={device} link={link} busy={busy} name={name} />}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
@@ -292,12 +323,11 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
         <Row icon="screen" title="Screen share" sub="See its screen in this browser.">
           <LinkButton small to="/screenshare">Open</LinkButton>
         </Row>
-      </Group>
+      </Folder>
 
-      {current && (sys.mods || sys.xovi === "yes" || sys.qrr === "yes" || vellum) && (
+      {showOff && (
         <>
-          <div id="tools-off"><Label>When something is off</Label></div>
-          <Group>
+          <Folder {...fold("tools-off")} icon="wrench" title="When something is off" line={offWhat.length ? `Look at ${offWhat.join(", ")}` : "Nothing needs you"} needs={offWhat.length > 0}>
             {ui && (
               <Row title="Restart its app" sub={ui.word === "Stopped" ? "Its app is stopped: restart it to bring it back." : "The first thing to try. About 20 seconds."} meta={<Mark tone={ui.tone}>{ui.word}</Mark>}>
                 <Action spec={{ title: `Restart ${name}'s app?`, does: "Its app starts again, with the mods.", tablet: "The screen goes blank for about 20 seconds.", restart: true, go: "Restart", run: () => then(act(id, "restart").then(() => ({ done: "Its app restarted" }))), waitOn: { device: id, action: "restart", args: {} } }}>
@@ -355,7 +385,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
                 </Action>
               </Row>
             )}
-          </Group>
+          </Folder>
         </>
       )}
 
