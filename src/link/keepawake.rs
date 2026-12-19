@@ -55,22 +55,37 @@ pub async fn fetch() -> Result<Vec<u8>, String> {
         return Err("Keep awake is not released yet".into());
     }
     let url = format!("https://github.com/MaymiPR/rmKeepAwake/releases/download/v{VERSION}/rmkeepawake-{VERSION}-aarch64");
+    // read at most LARGEST bytes: a larger answer is refused as it comes, never held whole
     let got = async {
         let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(120)).build()?;
-        let body = http.get(&url).send().await?.error_for_status()?.bytes().await?;
-        Ok::<_, reqwest::Error>(body)
+        let mut answer = http.get(&url).send().await?.error_for_status()?;
+        if answer.content_length().is_some_and(|n| n > LARGEST as u64) {
+            return Ok(None);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = answer.chunk().await? {
+            if body.len() + chunk.len() > LARGEST {
+                return Ok(None);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok::<_, reqwest::Error>(Some(body))
     }
     .await
     .map_err(|e| {
         tracing::warn!("rmkeepawake {VERSION}: {e}");
         "this server could not download Keep awake from github.com: try again later".to_string()
     })?;
-    if got.len() > LARGEST || sha256(&got) != SHA256 {
+    let Some(got) = got else {
+        tracing::warn!("rmkeepawake {VERSION}: the download is larger than {LARGEST} bytes");
+        return Err("the downloaded Keep awake is larger than any release of it, so it was not used".into());
+    };
+    if sha256(&got) != SHA256 {
         tracing::warn!("rmkeepawake {VERSION}: the download does not match its pinned sha256");
         return Err("the downloaded Keep awake does not match its pinned checksum, so it was not used".into());
     }
-    *FETCHED.lock().unwrap() = Some(got.to_vec());
-    Ok(got.to_vec())
+    *FETCHED.lock().unwrap() = Some(got.clone());
+    Ok(got)
 }
 
 /// The program as if it had been fetched before: the tests, which reach no network.
