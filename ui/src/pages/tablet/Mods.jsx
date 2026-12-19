@@ -8,6 +8,7 @@ import { useTabletBusy } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
 import { Button, Chips, Check, Empty, ErrorBox, Facts, Group, LinkButton, Loading, Notice, Plan, Row, Select, SelectionBar, Split, Star, Status, Switch, Tag, What } from "../../ui/kit";
 import "./mods.css";
+import UpdateEverything from "./UpdateEverything";
 
 // A tablet's Mods tab (docs/design/spec.html, Mods): Vellum's mods for this tablet in one clean list, each with its
 // star and a box to choose it on the left; a click opens its preview beside the list (a sheet on a narrow screen).
@@ -437,6 +438,8 @@ export default function Mods() {
               </Row>
             </Group>
           )}
+          {/* the same plan as the Overview's: Vellum's packages, this server's extras and the software, in one run */}
+          <UpdateEverything device={{ id: device }} name={o?.tablets?.find((t) => t.device === device)?.name || tablet.model} />
           <Split pane={preview || null} paneLabel="Preview" onClose={() => setOpen(null)}>
             {rows.length === 0 ? (
               <Group><Empty icon="search" title="No mod matches" action={<Button onClick={() => { setView("all"); setSearch(""); setDeveloper(""); setFitOnly(true); }}>Clear the filters</Button>}>

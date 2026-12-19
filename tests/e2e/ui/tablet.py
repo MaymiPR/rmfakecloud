@@ -1506,6 +1506,7 @@ mod_names = lambda: page.locator(".mods-row .mods-name").all_inner_texts()
 plan_text = lambda: " | ".join(page.locator("dialog .k-plan li").evaluate_all("ls => ls.map(l => [...l.children].map(c => c.textContent).join(' '))"))
 # the list: Vellum's mods only, what does not fit hidden until asked for, the most used first
 check(mod_names() == ["appload", "tailscale", "tripletap", "xovi"], "the list holds Vellum's mods that fit, the most used first, and no piece of this server: %s" % mod_names())
+check("Everything is up to date" in page.locator(".update-everything").inner_text(), "the Mods tab has Update everything, the Overview's plan for this tablet")
 appload_row = page.locator(".mods-row", has_text="appload for the tablet")
 check(appload_row.evaluate("e => !!e.firstElementChild.querySelector('.k-check') && !!e.firstElementChild.querySelector('.k-star')"), "the box and the star sit to the left of the name")
 check(page.locator(".mods-row", has_text="tailscale").locator(".k-tag").inner_text() == "Update" and page.locator(".mods-row", has_text="xovi for").locator(".k-tag").inner_text() == "Installed",
