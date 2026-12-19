@@ -1554,14 +1554,20 @@ def answer_mods(r):
         body = {"steps": [{"verb": "upgrade", "name": "tailscale", "from": "1.0-r0", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": False}
     elif "/remove/" in u:
         body = {"steps": [{"verb": "remove", "name": "xovi", "from": "2.0-r0"}, {"verb": "remove", "name": "tripletap", "from": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
-    elif "/packages/appload/readme" in u:
+    elif u.endswith("/packages/appload/readme"):
         mods_previews.append("readme")
-        body = {"html": "<h3>appload</h3><p>Opens apps.</p>", "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}
+        body = {"html": '<h3>appload</h3><p>Opens apps.</p><p><img src="/ui/api/mods/tablets/%s/packages/appload/readme/pictures/0" alt=""></p>' % device,
+                "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}
+    elif "/pictures/" in u:
+        mods_previews.append("picture")
+        r.fulfill(status=200, content_type="image/png", body=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="))
+        return
     elif "/packages/" in u:
         mods_previews.append(u.rsplit("/", 1)[1])
         body = {"name": "appload", "maintainer": "Example Keeper", "donate": "https://example.com/give",
                 "readme": {"shown": True, "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}, "changelog": {"shown": False, "link": "https://example.com/CHANGES"},
-                "versions": [{"version": "2.0-r0", "os": "3.28 or later", "models": [], "notModels": [], "size": 1, "built": 1, "fits": True, "why": ""}]}
+                "versions": [{"version": "2.0-r0", "os": "3.28 or later", "models": [], "notModels": [], "size": 1, "built": 1, "fits": True, "why": ""},
+                             {"version": "1.0-r0", "os": "before 3.20", "models": ["reMarkable 2"], "notModels": [], "size": 1, "built": 1, "fits": False, "why": "needs software before 3.20"}]}
     elif u.startswith("/tablets/"):
         body = mods_tab
     else:
@@ -1606,7 +1612,7 @@ check(mod_names() == ["tripletap", "xovi"], "Developer narrows the list to one d
 page.get_by_role("button", name="Developer").click()
 page.get_by_role("option", name="Any developer").click()
 # this server's own extras are a view of their own, chosen and installed in the same plan, with no preview
-page.get_by_role("button", name=re.compile("^Extras")).click()
+page.get_by_role("button", name=re.compile("^Home cloud")).click()
 tap_row = page.locator(".mods-row", has_text="Triple-tap")
 check("Needs repair" in tap_row.inner_text() and "repair it on the Tools tab" in tap_row.inner_text() and tap_row.get_by_role("button").count() == 0,
       "an extra a software update broke says Needs repair and points to Tools, with no button of its own: %s" % tap_row.inner_text())
@@ -1667,11 +1673,20 @@ pane.get_by_text("Kept in Vellum by").wait_for(timeout=15000)
 about = pane.inner_text()
 check("Works on 3.29.1.0" in about and "Example Keeper" in about and "xovi, installed with it" in about and pane.get_by_role("button", name="Install").count() == 1,
       "the preview says it works on this tablet, who keeps it, what it needs, and offers Install: %s" % about)
+check("Every model" in about and "3.28 or later" in about and "MIT" in about and "Launchers" in about,
+      "a mod's page says the models and software it is for, its licence and its kind, as reManager does: %s" % about)
+pane.locator(".mods-pics img").first.wait_for(timeout=15000)
+page.wait_for_function("() => document.querySelector('.mods-pics img')?.naturalWidth > 0", timeout=15000)
+check(pane.locator(".mods-pics img").count() == 1 and "picture" in mods_previews, "the README's pictures show at the top of its page, through this server: %s" % mods_previews)
+pane.get_by_role("tab", name="Versions").click()
+versions = pane.locator(".mods-versions").inner_text()
+check("2.0-r0" in versions and "1.0-r0" in versions and "reMarkable 2" in versions and "needs software before 3.20" in versions,
+      "Versions lists each with its models, software and whether it fits: %s" % versions)
 pane.get_by_role("tab", name="Readme").click()
 pane.locator(".mods-readme").wait_for(timeout=15000)
-check("Opens apps." in pane.locator(".mods-readme").inner_text() and mods_previews == ["appload", "readme"], "the README is read through this server: %s" % mods_previews)
+check("Opens apps." in pane.locator(".mods-readme").inner_text() and mods_previews[:2] == ["appload", "readme"], "the README is read through this server: %s" % mods_previews)
 pane.get_by_role("tab", name="Changes").click()
-check(pane.get_by_role("link", name="example.com").get_attribute("href") == "https://example.com/CHANGES" and mods_previews == ["appload", "readme"], "a changelog kept elsewhere is only a link")
+check(pane.get_by_role("link", name="example.com").get_attribute("href") == "https://example.com/CHANGES" and "changelog" not in mods_previews, "a changelog kept elsewhere is only a link")
 page.remove_listener("request", note_elsewhere)
 check(elsewhere == [], "the browser asked no other host: %s" % elsewhere)
 shot("mods-tab")
