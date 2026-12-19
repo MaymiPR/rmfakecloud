@@ -177,28 +177,6 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
     return { done: `Updated ${order.map((p) => p.name).join(", ")}` };
   })());
 
-  // Keep awake: the owner's switch, as the server keeps it; while on, its line says when the tablet is not awake now,
-  // as the server's last poke says. After a press it waits a few seconds for the first poke
-  const [awake, setAwake] = useState(null);
-  const awakeRead = link.keepAwake;
-  useEffect(() => { setAwake((a) => (a?.waiting ? a : awakeRead ?? null)); }, [awakeRead]);
-  const switchAwake = async (on) => {
-    setAwake((a) => ({ ...a, on, awake: false, error: "", waiting: on }));
-    try {
-      let now = await apiService.setKeepAwake(id, on);
-      for (let i = 0; on && i < 10 && !now.awake && !now.error; i++) {
-        await new Promise((r) => setTimeout(r, 1000));
-        now = await apiService.keepAwake(id);
-      }
-      setAwake(now);
-      if (on && !now.awake) toast.error(`${name} is not kept awake yet: ${now.error || "it does not answer"}`);
-    } catch (e) {
-      setAwake(awakeRead ?? null);
-      toast.error(`Keep awake stays ${on ? "off" : "on"}: ${reason(e)}`);
-    }
-  };
-  const heldUntil = awake?.heldUntil > Date.now() / 1000 ? new Date(awake.heldUntil * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-
   // a health fix is never run from the check: it brings the section with its row into view, or opens Overview for
   // Link again
   const history = useHistory();
@@ -276,12 +254,6 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
 
       <Label>On the tablet</Label>
       <Group>
-        {current && (
-          <Row icon="sun" title="Keep awake"
-            sub={awake?.on && !awake.awake && !awake.waiting ? `Not awake now: ${awake.error || "it does not answer."}` : heldUntil ? `Kept awake by a Paprika timer until ${heldUntil}.` : "It never sleeps. Uses more battery, and skips the sleep screen and passcode."}>
-            <Switch label="Keep awake" checked={!!awake?.on} disabled={!!awake?.waiting} onChange={switchAwake} />
-          </Row>
-        )}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
             <Action spec={{ title: "Use its own sleep screen?", does: "Your picture goes; the tablet's own comes back.", tablet: restarts(name), restart: true, go: "Use its own", run: () => then(act(id, "sleep-screen-reset").then(() => ({ done: "Its own sleep screen again" }))) }}>

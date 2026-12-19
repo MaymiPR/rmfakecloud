@@ -135,11 +135,7 @@ Crossing off an ingredient or highlighting a step on the reMarkable is kept on t
 For cooking, the server finds the durations in each step ("12 min", "1 hour 20 minutes", "5 to 7 minutes"; a range
 starts a timer at its shorter end) and the ingredients each step names. Timers started on the reMarkable are kept in
 `timers.json`, at most 20, and never sent to Paprika. A running timer keeps when it ends and a paused one how long is
-left, so a restart of the app, the reMarkable or the server does not lose one. While a timer runs, the tablets linked
-for the account do not go to sleep: the server keeps them awake as the tablet's **Keep awake** does, until the
-last running timer ends, is paused or removed, at most 4 hours from when it began (see
-[Keep awake](../remarkable/tablet-link.md#keep-awake)). The timers' answers carry `awake`, when that ends in seconds
-since 1970, or 0 when no tablet is held.
+left, so a restart of the app, the reMarkable or the server does not lose one.
 
 Scale & Convert on the reMarkable asks the server for a recipe scaled (`2`, `1/2`, `0.5` or `50%`, from 1/20 to
 100 times) and in US or metric units. The server multiplies each ingredient's quantity, converts the unit at its

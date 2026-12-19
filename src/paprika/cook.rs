@@ -266,11 +266,6 @@ impl Timers {
         json!({"ok": true, "version": self.version, "timers": timers})
     }
 
-    /// When the last running timer that has not ended yet ends, in milliseconds, or None without one.
-    pub fn latest_end(&self, t: i64) -> Option<i64> {
-        self.kept.timers.iter().filter_map(|x| x.end).filter(|e| *e > t).max()
-    }
-
     /// A change asked for by the app: `add` (paused, as Paprika makes them), `start`, `pause`, `remove`, or `set` (a
     /// new length, paused). Err with what is wrong.
     pub fn change(&mut self, what: &str, body: &Value, t: i64) -> Result<(), String> {
