@@ -278,9 +278,11 @@ function ModRow({ r, chosen, onChoose, starred, onStar, open, onOpen }) {
         {can ? <Check checked={chosen} onChange={() => onChoose(r.name)} label={`Choose ${shown(r)}`} /> : <span className="mods-nobox" />}
         {isItem(r) ? <span className="mods-nobox" /> : <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />}
       </>}
-      title={isItem(r) ? shown(r) : <button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>} sub={r.description}
+      title={isItem(r) ? shown(r) : <button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>}
+      sub={r.repair ? `${r.description} A software update took its files: repair it on the Tools tab.` : r.description}
       meta={<>
         {r.state === "unavailable" && <Tag>Not available here</Tag>}
+        {r.repair && <Tag kind="warn">Needs repair</Tag>}
         {r.state === "update" ? <Tag kind="accent">Update</Tag> : onTablet(r) ? <Tag>Installed</Tag> : null}
         {isOld(r) && <Tag kind="warn">Not kept up</Tag>}
         {!r.fits && !onTablet(r) && <Tag kind="bad">Does not fit</Tag>}

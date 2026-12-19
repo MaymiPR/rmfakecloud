@@ -154,6 +154,8 @@ pub fn rows(pieces: &BTreeMap<&'static str, crate::link::pieces::Piece>) -> Vec<
                 "chosen": false,
                 "kept": false,
                 "removable": it.remove.is_some(),
+                // a software update took its system files: its Repair, on the Tools tab, puts them back
+                "repair": p.is_some_and(|p| p.repair),
                 "license": "",
                 "url": "",
                 "size": 0,

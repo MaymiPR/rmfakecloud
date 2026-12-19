@@ -1469,6 +1469,7 @@ mods_tab = {"device": device, "model": "Paper Pro Move", "os": "3.29.1.0", "osve
             "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"),
                      {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert"},
                      {**mods_row("homecloud-keepawake", "none"), "source": "homecloud", "title": "Keep awake"},
+                     {**mods_row("homecloud-tripletap", "installed", "1.0.0"), "source": "homecloud", "title": "Triple-tap", "repair": True},
                      {**mods_row("old-mod", "none"), "fits": False, "why": "needs software before 3.29", "status": "unmaintained"}], "starred": []}
 mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
 mods_ran, mods_offers, link_ran, mods_stars, mods_queued, mods_previews = [], [], [], [], [], []
@@ -1555,7 +1556,10 @@ page.get_by_role("button", name="Developer").click()
 page.get_by_role("option", name="Any developer").click()
 # this server's own extras are a view of their own, chosen and installed in the same plan, with no preview
 page.get_by_role("button", name=re.compile("^Extras")).click()
-check(page.locator(".mods-row").count() == 2 and page.get_by_label("Choose Convert").count() == 1 and page.get_by_label("Choose Keep awake").count() == 1
+tap_row = page.locator(".mods-row", has_text="Triple-tap")
+check("Needs repair" in tap_row.inner_text() and "repair it on the Tools tab" in tap_row.inner_text() and tap_row.get_by_role("button").count() == 0,
+      "an extra a software update broke says Needs repair and points to Tools, with no button of its own: %s" % tap_row.inner_text())
+check(page.locator(".mods-row").count() == 3 and page.get_by_label("Choose Convert").count() == 1 and page.get_by_label("Choose Keep awake").count() == 1
       and page.get_by_role("button", name="Preview Convert").count() == 0,
       "Extras lists this server's own pieces, choosable, with no preview: %s" % page.locator(".mods-row").all_inner_texts())
 page.get_by_label("Choose Convert").check()

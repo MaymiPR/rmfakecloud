@@ -905,7 +905,14 @@ fn keep_awake_is_offered_alone_with_its_battery_line_and_no_restart() {
     let it = sel.items[0];
     assert!(!it.restarts && it.note == Some("The tablet stays unlocked and uses battery while this is on."));
     let row = items::rows(&st).into_iter().find(|r| r["name"] == "homecloud-keepawake").unwrap();
-    assert_eq!((row["title"].as_str(), row["state"].as_str()), (Some("Keep awake"), Some("none")));
+    assert_eq!((row["title"].as_str(), row["state"].as_str(), row["repair"].as_bool()), (Some("Keep awake"), Some("none"), Some(false)));
+    // a software update took its files: the row says so
+    let mut k = st["keepawake"].clone();
+    k.state = "current";
+    k.repair = true;
+    st.insert("keepawake", k);
+    let row = items::rows(&st).into_iter().find(|r| r["name"] == "homecloud-keepawake").unwrap();
+    assert_eq!((row["state"].as_str(), row["repair"].as_bool()), (Some("installed"), Some(true)));
 }
 
 #[test]
