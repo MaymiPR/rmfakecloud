@@ -237,6 +237,15 @@ check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") i
 mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
 held_action = []
 page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [mine]})))
+# this tablet is linked here only on the page, so its update plan is answered here too: nothing to update, until a step
+# says otherwise (the server answers 404 for a tablet it does not have linked)
+
+
+def plan_none(r):
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"plan": {"id": "none", "steps": [], "breaks": [], "notes": []}, "run": None}))
+
+
+page.route("**/ui/api/tablets/*/update-plan**", plan_none)
 page.route("**/actions/reapply", lambda r: held_action.append(r) if r.request.method == "POST" else r.continue_())
 # the tablet's page reads the tablet as it opens, quietly: what changed on the tablet shows without Check link
 reads = []
@@ -454,6 +463,64 @@ check(any("before=2026-01-01T12%3A00%3A49Z" in q for q in older_asks) and happen
       and "2020" in happened.locator(".k-tl li.day").last.inner_text(),
       "Show older asks for the events before the oldest shown, labels their day with its year, and goes once none are left: %s" % older_asks)
 page.unroute("**/ui/api/tablets/*/events*")
+# Update everything: one row with what the tablet can update; its dialog lists every step of the plan, read-only, with
+# the software left to its own press; the press runs that plan by its id and the result says how the run ended
+plan = {"id": "p1a2b3", "notes": [], "breaks": [], "steps": [
+    {"kind": "backup", "title": "Back up the tablet", "ownPress": False},
+    {"kind": "mods", "title": "Update 1 package", "packages": [{"verb": "upgrade", "name": "appload", "from": "0.5", "to": "0.6"}], "ownPress": False},
+    {"kind": "extra", "action": "install-patches", "title": "Update Patches", "from": "1", "to": "2", "ownPress": False},
+    {"kind": "software", "title": "Install software 3.30.0.1 (512 MB)", "from": "3.29.1.0", "to": "3.30.0.1", "ownPress": True}]}
+plan_asks = []
+plan_run = {"fail": False}
+
+
+def answer_plan(r):
+    plan_asks.append((r.request.method, r.request.url))
+    if r.request.method == "POST":
+        return r.fulfill(status=202, content_type="application/json", body=json.dumps({"run": None}))
+    run = None
+    if any(m == "POST" for m, _ in plan_asks) and not plan_run.get("lost"):
+        last = "failed" if plan_run["fail"] else "done"
+        run = {"planId": plan["id"], "ended": True, "steps": [["Back up the tablet", "done", "Backed up."], ["Update 1 package", "done", "Updated."],
+               ["Update Patches", last, "the tablet does not answer" if plan_run["fail"] else "Updated."], [plan["steps"][3]["title"], "pressed", ""]]}
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"plan": plan, "run": run}))
+
+
+page.route("**/ui/api/tablets/*/update-plan**", answer_plan)
+page.reload()
+updates = page.locator(".update-everything")
+updates.wait_for(timeout=15000)
+check("1 package, 1 extra, software 3.30.0.1 on its own press" in updates.inner_text(), "Update everything says what the tablet can update: %s" % updates.inner_text())
+updates.get_by_role("button", name="Update everything").click()
+dialog = page.locator("dialog[open]")
+lines = dialog.locator(".k-plan li").evaluate_all("els => els.map(e => Array.from(e.children).map(c => c.textContent).join(' '))")
+check(lines == ["Back up The tablet's documents and settings, first", "Update appload 0.5 → 0.6", "Update Patches 1 → 2",
+                "Not here Install software 3.30.0.1 (512 MB): its own press on the Software tab"]
+      and "Its app may stop and start again while Vellum works, and restarts once at the end" in dialog.inner_text() and dialog.get_by_role("link", name="Software").count() == 1
+      and dialog.locator("input[type=checkbox]").count() == 0,
+      "its dialog lists each step read-only, says the restart and leaves the software to its own tab: %s" % lines)
+dialog.get_by_role("button", name="Update everything").click()
+updates.get_by_text("Updated").wait_for(timeout=15000)
+posts = [u for m, u in plan_asks if m == "POST"]
+check(posts == [posts[0]] and posts[0].endswith("/update-plan/p1a2b3/run") and "3 steps done" in updates.inner_text(),
+      "the press runs that plan by its id once, and its result says how it ended: %s" % posts)
+plan_asks.clear()
+plan_run["fail"] = True
+page.reload()
+updates.get_by_role("button", name="Update everything").click()
+page.locator("dialog[open]").get_by_role("button", name="Update everything").click()
+updates.locator(".k-result.failed").wait_for(timeout=15000)
+check("Update Patches: the tablet does not answer" in updates.inner_text() and updates.get_by_role("button", name="Try again").count() == 1,
+      "a run that stopped says which step failed and why: %s" % updates.inner_text())
+# a run the server lost (it restarted mid-run) ends the wait and says so, instead of showing its step for good
+plan_asks.clear()
+plan_run["lost"] = True
+page.reload()
+updates.get_by_role("button", name="Update everything").click()
+page.locator("dialog[open]").get_by_role("button", name="Update everything").click()
+updates.locator(".k-result.failed").wait_for(timeout=45000)
+check("the server lost the run" in updates.inner_text(), "a run the server lost says so: %s" % updates.inner_text())
+page.unroute("**/ui/api/tablets/*/update-plan**", answer_plan)
 page.reload()
 page.locator(".tablet-health").wait_for(timeout=15000)
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
@@ -1536,3 +1603,4 @@ shot("mods-tab-375")
 page.locator(".k-pane").get_by_role("button", name="Close").click()
 page.set_viewport_size({"width": 1280, "height": 800})
 page.unroute("**/ui/api/mods**")
+page.unroute("**/ui/api/tablets/*/update-plan**", plan_none)
