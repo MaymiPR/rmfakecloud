@@ -5,6 +5,7 @@ import { Button, Fold, Group, Label, Loading, Notice, Progress, Row, Select, Sta
 import { tabletWork } from "../../ui/tabletBusy";
 import useWhileVisible from "../../ui/useWhileVisible";
 import { toast, reason } from "../../ui/toast";
+import "./software.css";
 
 // The Software tab: what runs now and the tablet's way back, a newer version to install, reMarkable's own updates,
 // and other versions in a fold. Software, a switch to the way back and a reboot run only on a press, each with its own
@@ -20,6 +21,20 @@ const older = (a, b) => {
   return false;
 };
 const OLDER = "Documents written since may not open in it.";
+
+// One of the tablet's two systems as a card: what runs now, outlined, beside your way back. Its own action goes
+// inside it, and shows its progress and result there.
+function Slot({ now, label, version, line, fit, children }) {
+  return (
+    <section className={now ? "sw-slot now" : "sw-slot"} aria-label={label}>
+      <div className="k">{label}</div>
+      <div className="v">{version}</div>
+      {line && <div className="s">{line}</div>}
+      {fit && <div className="sw-fit">{fit}</div>}
+      {children && <div className="sw-act">{children}</div>}
+    </section>
+  );
+}
 const AFTER = "After the reboot, Reconnect puts the link to this server back.";
 const mb = (bytes) => `${Math.round(bytes / 1048576)} MB`;
 // how far an install is, in percent: the download is the first half, the send the second
@@ -100,9 +115,9 @@ export function Software({ device, link, busy, name, onLinks }) {
 
   if (!system) {
     return (
-      <Group>
-        <Row icon="disk" title={link.version || "Not read yet"} sub={away ? "Away: what it runs is read when it is back." : "Running now"} />
-      </Group>
+      <div className="sw-slots">
+        <Slot now label="Running now" version={link.version || "Not read yet"} line={away ? "Away: what it runs is read when it is back." : ""} />
+      </div>
     );
   }
 
@@ -115,11 +130,14 @@ export function Software({ device, link, busy, name, onLinks }) {
   if (!slots) return <>{top}<Loading rows={2} label="Reading the tablet" /></>;
   if (slots.error || !slots.running) {
     return (
-      <>
+      <div className="sw-tab">
         {top}
-        <Group><Row icon="disk" title={link.version} sub="Running now. This model's way back is not read here." /></Group>
+        <div className="sw-slots">
+          <Slot now label="Running now" version={link.version} />
+          <Slot label="Your way back" version="Not read" line="This model's way back is not read here." />
+        </div>
         <Updates device={id} link={link} busy={busy} onLinks={onLinks} />
-      </>
+      </div>
     );
   }
 
@@ -212,12 +230,13 @@ export function Software({ device, link, busy, name, onLinks }) {
     : { at: 2, pct: undefined, detail: "Leave it charging and awake." });
 
   return (
-    <>
+    <div className="sw-tab">
       {top}
-      <Group>
-        <Row icon="disk" title={slots.os} who="Running now" sub={fitLine(slots.os) || undefined} />
-        <Row icon="refresh" who="Your way back" title={back || "Not read"}
-          sub={slots.pending ? "The new version waits in standby. Reboot to start it."
+      <div className="sw-slots">
+        <Slot now label="Running now" version={slots.os}
+          fit={fitLine(slots.os) ? <Status mood={fits[slots.os]?.misfits.length ? "warn" : "ok"}>{fitLine(slots.os)}</Status> : null} />
+        <Slot label="Your way back" version={back || "Not read"}
+          line={slots.pending ? "The new version waits in standby. Reboot to start it."
             : switched ? "Starts at the next reboot."
               : slots.switch === "unsupported" ? "This model goes back only right after an install."
                 : back ? "Kept in standby. Switch to it any time." : "Read when you switch to it."}>
@@ -245,8 +264,10 @@ export function Software({ device, link, busy, name, onLinks }) {
               run: switchTo(slots.running),
             }} />
           )}
-        </Row>
-        {waiting && !installing && (
+        </Slot>
+      </div>
+      {waiting && !installing && (
+        <Group>
           <Row icon="power" title={`Reboot into ${nextName}`} sub={slots.pending ? "The install is done." : "You switched back."}>
             <Action label="Reboot" small variant="primary" spec={{
               kind: "reboot",
@@ -262,8 +283,8 @@ export function Software({ device, link, busy, name, onLinks }) {
               run: reboot,
             }} />
           </Row>
-        )}
-      </Group>
+        </Group>
+      )}
       {holder && <p style={HINT}>{`${holder[0].toUpperCase()}${holder.slice(1)} runs on ${name} now. Install, switching and reboot wait until it ends.`}</p>}
 
       {!waiting && (
@@ -328,7 +349,7 @@ export function Software({ device, link, busy, name, onLinks }) {
           </Group>
         </>
       )}
-    </>
+    </div>
   );
 }
 

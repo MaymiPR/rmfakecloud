@@ -409,9 +409,11 @@ for k in ("obsidian", "paprika", "converter"):
 del mine["system"]
 # a row of the Software tab by its title, as the kit draws it
 krow = lambda title: page.locator(".tablet-section .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(title))))
+# the tablet's two systems, as cards: what runs now and your way back
+slot = lambda label: page.locator(".tablet-section .sw-slot[aria-label='%s']" % label)
 folder("Software")
-krow("3.29.1.0").wait_for(timeout=15000)
-check("Running now" in krow("3.29.1.0").inner_text(), "before its system is read, Software says what runs now")
+slot("Running now").wait_for(timeout=15000)
+check(slot("Running now").locator(".v").inner_text() == "3.29.1.0", "before its system is read, Software says what runs now")
 # a software update since: not tested, and templates fetched before may have changed
 mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
 mine["pieces"]["patches"] = {"state": "none", "installed": "", "pinned": "66f8b58b"}
@@ -1086,12 +1088,20 @@ waiting, held = held, None
 for r in waiting:
     answer_os(r)
 dialog = lambda: page.locator("dialog[open]").last
-way = osgroup.locator(".k-row", has_text="Your way back")
+way = slot("Your way back")
 # whether the mods work comes from its own request after the versions show: wait for it, not the first paint
-krow("3.29.1.0").get_by_text("Your mods work on it").wait_for(timeout=15000)
-check("Running now" in krow("3.29.1.0").inner_text() and "Your mods work on it" in krow("3.29.1.0").inner_text()
+slot("Running now").get_by_text("Your mods work on it").wait_for(timeout=15000)
+check(slot("Running now").locator(".v").inner_text() == "3.29.1.0" and "Your mods work on it" in slot("Running now").inner_text()
       and "Not read" in way.inner_text() and way.get_by_role("button", name="Switch back").count() == 1,
       "what runs now says whether the mods work on it, and the way back offers Switch back: %s" % osgroup.inner_text())
+# as the prototype draws them: side by side at half a screen, one above the other on a phone
+for width, side in ((800, True), (375, False)):
+    page.set_viewport_size({"width": width, "height": 800})
+    page.wait_for_timeout(200)
+    a, b = slot("Running now").bounding_box(), way.bounding_box()
+    check((abs(a["y"] - b["y"]) < 2) == side and page.evaluate("document.documentElement.scrollWidth") <= width,
+          "at %d px the two systems are %s, and nothing runs off the side" % (width, "side by side" if side else "one above the other"))
+page.set_viewport_size({"width": 1280, "height": 800})
 # the way back is checked first, and a sound one never seen running here, nor installed here, is not started
 way.get_by_role("button", name="Switch back").click()
 dialog().get_by_role("button", name="Switch back").click()
@@ -1356,8 +1366,8 @@ check(tmarks("Mods stopped loading") == ["Missing"] and TOOLS_ROW("Mods stopped 
 mine["reach"] = "ok"
 del mine["system"]
 osgroup = folder("Software")
-krow("3.29.1.0").wait_for(timeout=15000)
-check(osgroup.locator(".k-row").count() == 1 and osgroup.get_by_role("button").count() == 0, "with nothing read yet, Software shows the software only")
+slot("Running now").wait_for(timeout=15000)
+check(osgroup.locator(".sw-slot").count() == 1 and osgroup.locator(".k-row").count() == 0 and osgroup.get_by_role("button").count() == 0, "with nothing read yet, Software shows the software only")
 tab = folder("Tools")
 TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").click()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
