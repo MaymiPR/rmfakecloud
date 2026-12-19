@@ -56,7 +56,7 @@
   <div class="group"><div class="row" data-host><span class="ri" id="ic-backup"></span><div class="main"><div class="t">Back up now</div><div class="s">Switch the prototype state to see the blocked case.</div></div><div class="x" id="act-demo"></div></div></div>
   <ol>
     <li><b>Ask</b> in a dialog: the question as the title ("Restart its app?"), one line on what it does, and a grey line on what the tablet will do (restarts or not, and how long). The main button repeats the verb.</li>
-    <li><b>Safe to do now?</b> If the tablet can not do it now (away, restarted too often, battery low), the grey line says why and when, and the button becomes "Run when it is back" or "Run it at 14:32". It is queued on the server, shown where the button was, with Cancel. Never a disabled button with no reason.</li>
+    <li><b>Safe to do now?</b> If the tablet can not do it now (away, restarted too often, battery low), the grey line says why and when, and the button becomes "Run when it is back" or "Run it at 14:32". It is queued on the server, shown where the button was, with Cancel. Never a disabled button with no reason. In the web ui an action names what the server's queue runs for it (<code>waitOn</code>); the kit reads the tablet's readiness, says why, and queues it, confirmed by the dialog itself. A press-only action only says why.</li>
     <li><b>Progress in place</b>, where the button was: the step in words, a bar, the steps below when there are several. The page stays usable.</li>
     <li><b>A result line that stays</b> until the page is left: what happened and the next step if there is one. A failure says what failed in plain words and offers Try again; its toast stays until closed.</li>
   </ol>
