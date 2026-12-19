@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Redirect, useLocation, useParams } from "react-router-dom";
 import apiService from "./services/api.service";
+import { useAuthState } from "./common/useAuthContext";
 
 // A tablet's five tabs; the empty one is Overview.
 export const TABLET_TABS = [["", "Overview"], ["mods", "Mods"], ["backups", "Backups"], ["software", "Software"], ["tools", "Tools"]];
@@ -36,18 +37,21 @@ export function DeviceMoved() {
 
 // The tablet shown last on this browser, else the first one paired; with none, the place to add one. `then` is the
 // rest of the address after the tablet ("mods/discover").
+// With no tablet yet, an admin's first page is Welcome, the steps to add one; anyone else goes to Devices.
 export function ToTablet({ then = "" }) {
   const l = useLocation();
+  const { state: { user } } = useAuthState();
+  const admin = !!user && !!user.Roles && user.Roles[0] === "Admin";
   const [to, setTo] = useState(null);
   useEffect(() => {
     apiService.listDevices()
       .then((list) => {
         const ids = (list || []).map((d) => d.id);
         const id = ids.includes(lastTablet()) ? lastTablet() : ids[0];
-        setTo(id ? tabletPath(id, then) : "/settings/devices");
+        setTo(id ? tabletPath(id, then) : admin ? "/welcome" : "/settings/devices");
       })
       .catch(() => setTo("/settings/devices"));
-  }, [then]);
+  }, [then, admin]);
   if (!to) return <div className="page" />;
   return <Redirect to={{ pathname: to, search: l.search, hash: l.hash }} />;
 }

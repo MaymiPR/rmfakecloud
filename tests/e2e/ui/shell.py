@@ -212,3 +212,12 @@ page.get_by_text("1 thing needs you").wait_for(timeout=15000)
 fix_href = page.locator(".gl .k-row", has_text="Stopped syncing").get_by_role("link", name="Reconnect").get_attribute("href")
 check(page.get_by_text("Not this tablet").count() == 0 and fix_href.endswith("/cloud"), "Glance lists only this tablet's needs, each fix opening the page that asks for it: %s" % fix_href)
 page.unroute("**/ui/api/needs")
+# Welcome: an admin with no tablet yet lands on the steps to add one, with what they get, and no way back to a list
+page.route("**/ui/api/devices", lambda r: r.fulfill(status=200, content_type="application/json", body="[]"))
+page.goto(base + "/tablet")
+page.wait_for_url("**/welcome", timeout=15000)
+page.get_by_role("heading", name="Add your tablet").wait_for(timeout=15000)
+check(page.locator(".add-tablet.first .add-steps").count() == 1 and page.get_by_role("link", name="Devices and apps").count() == 0
+      and "back it up and add mods" in page.locator(".add-tablet").inner_text(),
+      "an admin with no tablet starts on Welcome: the three steps to add one, and what they get")
+page.unroute("**/ui/api/devices")

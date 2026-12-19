@@ -30,6 +30,7 @@ import ScreenShare from "./pages/ScreenShare";
 import Design from "./pages/Design";
 import Settings from "./pages/settings/Settings";
 import Glance from "./pages/tablet/Glance";
+import { AddTabletPage } from "./pages/tablet/AddTablet";
 import { DeviceMoved, ModsMoved, Moved, ToTablet } from "./routes";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
@@ -48,6 +49,11 @@ function Private({ component: Component, roles, bare, ...rest }) {
       return bare ? <Component {...props} /> : <Shell><Component {...props} /></Shell>;
     }} />
   );
+}
+
+// The first run: an admin with no tablet yet gets the steps to add one, with what they get
+function Welcome() {
+  return <AddTabletPage first />;
 }
 
 function NotFound() {
@@ -72,6 +78,7 @@ export default function App() {
           <Redirect exact from="/" to="/tablet" />
           {/* Tablet: its five tabs; Mods has pages of its own */}
           <Private path="/glance" bare component={Glance} />
+          <Private path="/welcome" roles={["Admin"]} component={Welcome} />
           <Private exact path="/tablet" component={ToTablet} />
           <Private path="/tablet/:deviceId/mods/:page?" component={TabletMods} />
           <Private path="/mods/:page?" component={ModsMoved} />
