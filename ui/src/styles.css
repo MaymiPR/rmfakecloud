@@ -2984,3 +2984,9 @@ dialog.find-box li .s,
   margin-top: var(--s-4);
   font-size: var(--fs-xs);
 }
+
+/* Devices and apps: the list under its head; the way to pair with a code under it */
+.devices-other {
+  margin-top: var(--s-4);
+  font-size: var(--fs-sm);
+}

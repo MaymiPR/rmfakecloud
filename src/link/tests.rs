@@ -5654,7 +5654,8 @@ async fn keep_awake_is_the_tablet_s_own_mod_installed_switched_and_removed_as_it
     if !super::keepawake::pinned() {
         let err = links.run(DEVICE, Action::InstallKeepawake, &Input::default()).await.unwrap_err();
         assert_eq!(err, LinkError::Refused("Keep awake is not released yet".into()));
-        assert!(!state.lock().unwrap().keepawake_sent);
+        let st = state.lock().unwrap();
+        assert!(!st.keepawake_sent && st.keepawake.is_empty(), "an empty pin sends nothing to the tablet");
     }
     super::keepawake::preload(b"made up program");
     let restarted = state.lock().unwrap().restarted;
