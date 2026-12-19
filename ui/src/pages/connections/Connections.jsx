@@ -7,7 +7,7 @@ import apiService from "../../services/api.service";
 import { Action } from "../../ui/action";
 import { toast, reason } from "../../ui/toast";
 import { useAuthState } from "../../common/useAuthContext";
-import { Check, Empty, ErrorBox, Field, Fold, Group, Kinds, LinkButton, Loading, Notice, PageHead, Row, SetupSteps, Status, Tag } from "../../ui/kit";
+import { Button, Check, Empty, ErrorBox, Field, Fold, Group, Kinds, LinkButton, Loading, Notice, PageHead, Row, SetupSteps, Status, Tag } from "../../ui/kit";
 import { modsState, obsidianState, paprikaState } from "./integrationStates";
 import { Back, Copy } from "./parts";
 
@@ -470,14 +470,21 @@ function Setup() {
   }
   const { parts, nameField } = kindFields({ kind, form, set, put });
   return page(`Connect ${k.name}`, `${k.sub}.`, (
-    <SetupSteps steps={[...parts.map(([title, body]) => ({ title, body })), { title: kind === "smb" ? "Name it, test and save" : "Name it and save", body: <>
+    <SetupSteps steps={[...parts.map(([title, body]) => ({ title, body })), { title: kind === "smb" ? "Name it and test" : "Name it and save", body: <>
       {nameField}
+        {kind === "smb" && <p className="muted">It saves only when the test works.</p>}
         <div className="cn-buttons">
-          {kind === "smb" && <NasTest form={form} />}
-          <Action label="Save" variant="primary" confirm={false} spec={{
-            title: `Save ${k.name}`, go: "Save", steps: ["Saving"], ...plain,
-            run: async () => {
+          <Action label={kind === "smb" ? "Test and save" : "Save"} variant="primary" confirm={false} spec={{
+            title: `Save ${k.name}`, go: "Save", steps: kind === "smb" ? ["Reaching the NAS", "Opening the share", "Saving"] : ["Saving"], ...plain,
+            failed: (e) => (kind === "smb" ? `Can not connect: ${reason(e)}` : reason(e)),
+            run: async (report) => {
               named(form);
+              if (kind === "smb") {
+                report(0);
+                const t = await apiService.smbTest({ ...form, provider: "smb", id: "" });
+                if (!t.ok) throw new Error(t.message);
+                report(2);
+              }
               await apiService.createintegration(toSave(form, kind));
               history.push("/connections");
               return { done: `Added "${form.name.trim()}"` };
@@ -501,18 +508,19 @@ function Item() {
     apiService.listintegration().then((l) => setItem((l || []).find((i) => i.ID === id) || null)).catch((e) => setFailed(reason(e)));
   }, [id]);
   useEffect(load, [load]);
-  useEffect(() => {
+  const retest = useCallback(() => {
     if (item && item.Provider === "smb") apiService.smbCheck(item.ID).then(setCheck).catch((e) => setCheck({ ok: false, message: reason(e) }));
   }, [item]);
+  useEffect(retest, [retest]);
   if (failed) return <div className="page narrow"><Back /><ErrorBox what="this connection" why={`${failed}. It is safe.`} onRetry={load} /></div>;
   if (item === undefined) return <div className="page narrow"><Back /><Loading rows={3} /></div>;
   if (item === null) {
     return <div className="page narrow"><Back /><Group><Empty icon="plug" title="This connection is gone" action={<LinkButton to="/connections">See your connections</LinkButton>}>It was removed, or belongs to another account.</Empty></Group></div>;
   }
-  return <ItemPage key={item.ID} item={item} check={check} onSaved={load} history={history} />;
+  return <ItemPage key={item.ID} item={item} check={check} onSaved={load} onRetest={retest} history={history} />;
 }
 
-function ItemPage({ item, check, onSaved, history }) {
+function ItemPage({ item, check, onSaved, onRetest, history }) {
   const k = kindOf(item.Provider);
   const cloud = CLOUD.includes(item.Provider);
   const { form, set, put, edits } = useForm(blank(item));
@@ -522,7 +530,7 @@ function ItemPage({ item, check, onSaved, history }) {
       <Back />
       <PageHead title={item.Name} lead={`${k.name}, in the tablet's menu.`} />
       {item.Provider === "smb" && check && !check.ok && (
-        <Notice kind="bad"><b>Can not connect.</b> {check.message}</Notice>
+        <Notice kind="bad" action={<Button small onClick={onRetest}>Test again</Button>}><b>Can not connect.</b> {check.message}</Notice>
       )}
       {cloud && (
         <Group>

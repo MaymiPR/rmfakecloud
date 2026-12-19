@@ -129,6 +129,29 @@ pinned host key and sends its newer dispatcher over that key (from dispatcher 45
 take one, so the link dialog opens to link it with the password. A key the tablet no longer takes, or a host key
 that changed, links from the start.
 
+### Forget this tablet
+
+**Forget this tablet** is for a linked tablet that does not answer: lost, sold or wiped. **Manage** shows it while
+the last read did not reach the tablet. `POST /ui/api/tablets/<device>/forget`, with `{"unpair": true}` when the
+dialog's **Unpair it too** is ticked (it starts ticked each time the dialog opens), takes it off this server without
+sending it anything:
+
+- **Who:** only the administrator whose tablet it is (the account the link belongs to); for another account the
+  tablet is not found.
+- **Refused while it answers:** the server holds the tablet, so no action starts meanwhile, then tries its address
+  and its Tailscale address for at most 10 seconds. When the tablet answers with its pinned host key, Forget is
+  refused (409) and **Unlink** and **Unpair** apply, as they reach it. Nothing is signed in to and nothing is sent: the
+  connection ends after the key exchange. Another host key at its address is another device, so it is forgotten.
+- **What goes here:** the link (its key, its address and pinned host key, its token for the Home cloud page), the
+  actions waiting in the queue for it, and the last read. With **Unpair it too**, the
+  pairing goes as **Unpair** takes it: its device token and every user token made from it are revoked, and what it has
+  open is closed.
+- **What stays here:** its backups, and its timeline, with the forget in it, as the tablet's record.
+- **What stays on the tablet:** this server's key in its `authorized_keys`, the dispatcher, the cloud patches and,
+  without **Unpair it too**, its device token, which still works: whoever has the tablet can still read and change the
+  account's documents here until it is unpaired. The dialog says so next to the tick. To take them off, link it again
+  (**Add a tablet**) and remove the old key under **Other link keys**, or reset it to its factory settings.
+
 ## Actions
 
 A linked tablet's page (**Tablet**, its **Overview** tab) is a header line (its name, model and software, and the link's state) and five
@@ -138,11 +161,10 @@ the patches with **Reinstall patches**, the cloud proxy, then each integration's
 mods, each with **Restart**, the mods with **Stop**, the hash table with **Rebuild**, AppLoad, Vellum, the sleep
 screen with **Choose**, and the **Extras** with **Choose**), **Software**
 (what runs now and **Your way back**, a newer version with **Install**, **Install updates by itself** with
-**Turn off** or **Turn on**, a waiting update, and **Other versions** in a fold), **Tools** (the **Keep awake**
-switch, **Settings**,
+**Turn off** or **Turn on**, a waiting update, and **Other versions** in a fold), **Tools** (**Settings**,
 **Files**, **Check software**, the system partition mods with **Re-enable**, xovi-extensions with **Debug**,
-Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**,
-**Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
+Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**, **Forget this
+tablet** while it does not answer, **Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
 its name with at most one line, then its action, then its state in one column at the right, so the states line
 up. Each state is a word with its
 colour, the same on every page: green when it is there and right, yellow for an update or something to do, red
@@ -189,8 +211,8 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Install triple-tap** (Interface, **Extras**) | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
 | **Install updates by itself** (Software, **Turn off** or **Turn on**) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed, and its progress shows in place of the button; a failure says why and offers **Try again** |
 | **Unpair** (Manage) | Not only a link action: the server revokes the device's token and every user token made from it, so the tablet's next request is refused and no sync brings the device back; only pairing again does. For a tablet linked here it then keeps a copy of `/home/root/.config/remarkable/xochitl.conf` (the five newest stay) and, when the file holds a `devicetoken` or `usertoken` line, stops the interface under the guard, takes those two lines away without reading their values and starts the interface again, so the tablet shows itself as not paired. A tablet that is not linked, or not reached, shows as disconnected at its next sync. The link and the tablet's backups stay |
-| **Keep awake** (Tools, a switch) | Keeps the tablet from going to sleep while it is on (see [Keep awake](#keep-awake)) |
 | **Unlink** | Takes the key off the tablet (see below) |
+| **Forget this tablet** (Manage, while it does not answer) | Forgets the link here, and its pairing when asked, without sending the tablet anything (see [Forget this tablet](#forget-this-tablet)) |
 | **Other link keys** (Manage, **Remove**) | Shown when the tablet holds link keys (`rmfakecloud-link-<id>` lines) that no link of this server has: an old link's that was forgotten here, or another server's. **Remove**, once confirmed, takes off those the tablet names at that moment; another server still linked to the tablet with one loses its link and must link again. This server's own key and every key that is not a link key's stay. Keys of links replaced before this change carry no record, so they show here once |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -377,42 +399,38 @@ tablet's USB web interface on, and **Extras** says so when it is off.
 
 ## Keep awake
 
-**Keep awake** (in **Tools**, dispatcher 71) keeps a tablet from going to sleep, as reManager's keep-awake does, in
-this server's own code:
+Keep awake is [rmKeepAwake](https://github.com/MaymiPR/rmKeepAwake), an optional mod that runs on the tablet itself: a
+service that keeps the tablet from going to sleep while its switch is on or an app holds it, as a running Paprika timer
+does. The package manager offers it and never installs it by default. Its commands, its status line and its files are
+the ones of its [interface](https://github.com/MaymiPR/rmKeepAwake/blob/main/docs/INTERFACE.md).
 
-- While the switch is on, the server holds one SSH connection to the tablet, the way the link reaches it: its address
-  on the home network or over USB, and its tailnet address when that does not answer. Every 20 seconds it runs
-  `keep-awake` on it.
-- `keep-awake` finds the pen's input device, the first `/sys/class/input/event*` whose key bitmap has
-  `BTN_TOOL_PEN`, and writes five input events into it (`/dev/input/eventN`): the pen in range with a distance, a
-  sync, the pen out of range, a sync. The interface counts the pen in range as use. The events are sized for the
-  tablet's kernel (`uname -m`: 24 bytes on a 64-bit one, 16 on a 32-bit one). It writes no file, takes no lock and
-  restarts nothing, so it runs beside any other action.
-- It first listens on the pen's device for 2 seconds, as a reader of its own that takes nothing from the interface.
-  A pen in range or on the page sends events all the time, and keeps the tablet awake by itself; when the device
-  says anything in those 2 seconds, `keep-awake` sends nothing and says `busy`, so it never says the pen is gone in
-  the middle of a stroke. The switch counts that as awake.
-- A connection that drops (the Wi-Fi asleep, a tailnet path that changed, a reboot) is opened again by itself, after
-  5 seconds, then twice as long after each failure, up to 5 minutes.
-- Off stops it at once, and nothing is left on the tablet: the next sleep timeout applies again. A reboot or power
-  off ends it the same way, and the server starts again once the tablet answers. A tablet put to sleep with its
-  power button does not answer, so it stays asleep.
-- The switch is kept per tablet as `tablets/<device>/keep-awake`, so it holds when the server starts again, and it
-  goes with the link at **Unlink**. Its line says when the tablet is not awake now, from the last poke: awake only
-  while one worked in the last minute.
+- **Install** (`install-keepawake`, from dispatcher 77) downloads the pinned release's program for aarch64 from
+  github.com, checks it against the sha256 this server pins, sends it to the tablet, which checks the sum again
+  (`keepawake-file`), and runs the program's own `install` (`keepawake-setup install`). That writes its folder
+  `/home/root/rmkeepawake`, the switch in the tablet's own settings (loaded at the interface's next start), its
+  service `rmkeepawake.service` and the link that enables it, in the root partition's own `/etc` as well, so it
+  lasts. An update is the same install of a newer pin.
+- **Repair** (`repair-keepawake`) runs its own `repair`, after an OS update took its service: its status line says
+  `repair=needed` until then.
+- **Remove** (`remove-keepawake`) runs its own `uninstall`: the service stops, and its folder, its patch, its service
+  and its link go.
+- None of them restarts the interface; each answers with the status line after it.
 
-While it is on the tablet does not sleep, so it uses more battery, and it never reaches its sleep screen, so it does
-not ask for its passcode. The switch has no time limit: it stays on until it is turned off, also across a restart of
-the server.
+Its piece in `pieces` is the version its status line says (`keepawake=0.1.0`, with `+repair` while it needs its
+repair), `none` without it, and `nobuild` on a tablet that is not aarch64 (reMarkable 1 and 2), for which it is
+unavailable. It is unavailable too while this server pins no release.
 
-A running Paprika timer keeps the tablets of its own account awake the same way, apart from the switch, which stays as
-it is: a hold from when the timer starts until it ends and a minute more. A tablet is held only when its link is for
-that account (the account its Home cloud page is set up for), never because a device of the account has its id. A hold
-lasts at most 4 hours from when it began, however often the app asks again; after that it begins again only once it
-was let go. Pausing or removing the last running timer, or disconnecting Paprika, lets go at once. Holds are kept only in memory, so a server that starts
-again has none until the app on the tablet asks again. While one holds, **Tools** shows a line under **Keep awake**:
-"Kept awake by a Paprika timer until" the time it ends. A tablet that is not linked, or not reachable, is not held, and
-nothing fails.
+`GET /ui/api/tablets/<device>/keep-awake` asks the tablet (`keepawake status`) and answers what its status line says,
+never a flag the server keeps:
+
+```json
+{"installed": true, "version": "0.1.0", "repair": false, "switch": "on", "holding": true, "reasons": ["switch", "paprika"], "until": 1766150000}
+```
+
+`PUT` with `{"on": true}` or `{"on": false}` runs `keepawake on` or `off`, which writes only its switch file, and
+answers the line the program says once its service took the change. Both run beside whatever holds the tablet. A
+tablet without the mod answers `installed: false` to the `GET`, and its `PUT` is refused; a dispatcher before 77 is
+told to update.
 
 ## Safe to do now
 
@@ -735,7 +753,7 @@ mod or a software version, what it is about. The server records an event as it d
   refusal before the tablet is reached, or while another action holds it, is no event.
 - each Vellum install, removal or update of a mod, by name; one held back by the start guard is no event until it
   runs.
-- a backup or a put back, once it ends; a restart into the other slot; Link and Unlink.
+- a backup or a put back, once it ends; a restart into the other slot; Link, Unlink and Forget this tablet.
 - a read that finds another software version than the last read did.
 - a sync by the account the link belongs to (the one that paired the tablet through it): the documents the tablet's
   new root has that the root before did not, counted into one event while the syncs are less than 30 minutes apart.
@@ -784,7 +802,6 @@ A tablet that does not answer, or needs **Link again**, is one problem.
 | `tablets/<device>/id_ed25519` | The server's private key for this tablet, readable by the server alone (0600, in a 0700 folder) |
 | `tablets/<device>/id_ed25519.pub` | Its public half |
 | `tablets/<device>/link.json` | The address, the pinned host key, when it was linked and the tablet's software version |
-| `tablets/<device>/keep-awake` | There while the tablet's **Keep awake** switch is on |
 | `tablets/<device>/backups/` | The tablet's backups, readable by the server alone |
 | `tablets/<device>/backups/<time>Z.tar.owner` | Whose the backup is: the account that made or loaded it and the host key of the tablet it came from |
 | `tablets/.timeline/<device>.jsonl` | The tablet's timeline (see [Timeline](#timeline)); it stays after **Unlink**, with the unlink in it, and goes when the link is forgotten |
@@ -822,4 +839,4 @@ action does not take. A test runs every action with hostile words and checks tha
   put-back is proven on a tablet.
 - **Unlink** removes the key from the tablet, and the dispatcher when no other server's key uses it, then forgets the
   link. When the tablet is not reachable the link is forgotten here and the key stays on the tablet until it is
-  linked again.
+  linked again. **Forget this tablet** sends the tablet nothing, and is refused while it answers.

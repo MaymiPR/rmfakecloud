@@ -161,8 +161,8 @@ page.goto(base + "/documents")
 page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
 check(True, "the new name signs in and the documents are there; the old name does not")
 page.goto(base + "/devices")
-page.locator("button.device-row").first.wait_for(timeout=15000)
-check(page.locator("button.device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
+page.locator(".device-row").first.wait_for(timeout=15000)
+check(page.locator(".device-row", has_text="Work laptop").count() == 1, "paired devices follow the renamed account")
 # Find anything: Ctrl K opens it; the server's answer and the pages are listed, and only a path of this site is kept;
 # the arrows move and Enter opens; Escape closes
 finds = []
@@ -212,3 +212,12 @@ page.get_by_text("1 thing needs you").wait_for(timeout=15000)
 fix_href = page.locator(".gl .k-row", has_text="Stopped syncing").get_by_role("link", name="Reconnect").get_attribute("href")
 check(page.get_by_text("Not this tablet").count() == 0 and fix_href.endswith("/cloud"), "Glance lists only this tablet's needs, each fix opening the page that asks for it: %s" % fix_href)
 page.unroute("**/ui/api/needs")
+# Welcome: an admin with no tablet yet lands on the steps to add one, with what they get, and no way back to a list
+page.route("**/ui/api/devices", lambda r: r.fulfill(status=200, content_type="application/json", body="[]"))
+page.goto(base + "/tablet")
+page.wait_for_url("**/welcome", timeout=15000)
+page.get_by_role("heading", name="Add your tablet").wait_for(timeout=15000)
+check(page.locator(".add-tablet.first .add-steps").count() == 1 and page.get_by_role("link", name="Devices and apps").count() == 0
+      and "back it up and add mods" in page.locator(".add-tablet").inner_text(),
+      "an admin with no tablet starts on Welcome: the three steps to add one, and what they get")
+page.unroute("**/ui/api/devices")

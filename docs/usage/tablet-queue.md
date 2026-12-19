@@ -43,12 +43,12 @@ request could.
 A package manager action waits with every package its dialog showed. When it comes due, the server plans it again
 from the tablet and runs it only when that plan changes no other package, counting the leftover dependencies Vellum
 takes away by itself; otherwise it ends with "the tablet changed since this was asked: ask again", and nothing
-changes on the tablet. On a tablet that is asleep or away, the Mods tab
-asks an update or a removal with the tablet's last read and says so; an install, and a removal that another installed
-package needs, are asked only once the tablet answers.
+changes on the tablet. On a tablet that is asleep or away, the Mods tab asks an update or a removal with the tablet's
+last read and says so; an install, and a removal that another installed package needs, are asked only once the tablet
+answers.
 
-These never wait, and run only on a press of their own: Unlink, Unpair, Put back, installing a software version,
-switching the software slot, and restarting the tablet.
+These never wait, and run only on a press of their own: Unlink, Forget this tablet, Unpair, Put back, installing a
+software version, switching the software slot, and restarting the tablet.
 
 ## Update everything
 

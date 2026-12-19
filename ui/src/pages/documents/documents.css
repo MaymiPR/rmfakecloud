@@ -20,3 +20,4 @@
 @media (max-width: 480px) {
   .docs .docs-search { flex-basis: 100%; max-width: none; }
 }
+.docs-act:not(:empty) { margin-bottom: var(--s-3); }
