@@ -1554,6 +1554,9 @@ page.get_by_role("button", name=re.compile("^Extras")).click()
 check(page.locator(".mods-row").all_inner_texts()[0].startswith("Convert") and page.locator(".mods-row").count() == 1
       and page.get_by_label("Choose Convert").count() == 1 and page.get_by_role("button", name="Preview Convert").count() == 0,
       "Extras lists this server's own pieces, choosable, with no preview: %s" % page.locator(".mods-row").all_inner_texts())
+page.get_by_label("Choose Convert").check()
+check(page.locator(".k-selbar").get_by_role("button", name="Install").count() == 1, "a chosen extra is installed from the selection bar")
+page.locator(".k-selbar").get_by_role("button", name="Clear").click()
 page.get_by_role("button", name=re.compile("^All")).click()
 # the settings are not under the list: Settings, at its top, opens them as a page of their own
 check(page.get_by_text("Look for updates every day").count() == 0, "nothing of the settings is under the list")

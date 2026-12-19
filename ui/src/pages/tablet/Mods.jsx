@@ -409,7 +409,8 @@ export default function Mods() {
   const openRow = (r) => setOpen(r);
   const all = tablet ? tablet.rows.filter((r) => !isItem(r)) : [];
   const updates = all.filter((r) => r.state === "update");
-  const picked = all.filter((r) => chosen.includes(r.name));
+  // what is chosen, Vellum's mods and this server's extras alike
+  const picked = tablet ? tablet.rows.filter((r) => chosen.includes(r.name)) : [];
   const toInstall = picked.filter(installable).map((r) => r.name);
   const toRemove = picked.filter(removable).map((r) => r.name);
   const counts = { all: all.length, installed: all.filter(onTablet).length, updates: updates.length, starred: all.filter((r) => starred.includes(r.name)).length, extras: tablet ? tablet.rows.filter(isItem).length : 0 };
