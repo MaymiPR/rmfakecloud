@@ -263,6 +263,11 @@ check("Link a tablet in Devices" in menu.inner_text() and menu.get_by_role("butt
 linked = {"device": "RM03B0000000000", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False,
           "pieces": {"obsidian": {"state": "current", "installed": "7e2981fb", "pinned": "7e2981fb"}}}
 page.route("**/ui/api/tablets", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": [linked]})))
+# its readiness, read by the actions that wait on it: free now, unless a step below says otherwise
+tab_ready = {"reachable": True, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None,
+             "goodTime": True, "reason": "Now is a good time: the tablet answers and nothing else runs on it."}
+tab_now = dict(tab_ready)
+page.route("**/ui/api/tablets/RM03B0000000000/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(tab_now)))
 page.reload()
 menu.locator("summary").click()
 menu.locator(".k-row", has_text="The menu entries on the tablet").wait_for(timeout=15000)
@@ -282,9 +287,7 @@ check(len(repaired) == 1 and repaired[0].endswith("client=rmobsidian"), "Repair 
 page.unroute("**/actions/repair-config*")
 # asleep, Repair waits: its dialog offers Run when it is back and queues repair-config with its client
 queued = []
-page.route("**/ui/api/tablets/RM03B0000000000/readiness", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({
-    "reachable": False, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None,
-    "goodTime": False, "reason": "Not now: the tablet is asleep or off the network. Wake it, then try again."})))
+tab_now.update({"reachable": False, "goodTime": False, "reason": "Not now: the tablet is asleep or off the network. Wake it, then try again."})
 page.route("**/ui/api/tablets/RM03B0000000000/queue**", lambda r: (queued.append(r.request.post_data), r.fulfill(status=200, content_type="application/json", body='{"id": 3, "runAt": null}')))
 page.reload()
 menu.locator("summary").click()
@@ -296,7 +299,7 @@ page.locator("dialog[open]").get_by_role("button", name="Run when it is back").c
 page.wait_for_timeout(500)
 check(queued[:1] and json.loads(queued[0]) == {"action": "repair-config", "args": {"client": "rmobsidian", "confirmed": "repair-config"}, "when": "back"},
       "asleep, Repair is queued on the server with its client: %s" % queued)
-page.unroute("**/ui/api/tablets/RM03B0000000000/readiness")
+tab_now.update(tab_ready)
 page.unroute("**/ui/api/tablets/RM03B0000000000/queue**")
 linked.pop("configs")
 linked["pieces"] = {"obsidian": {"state": "update", "installed": "7e2981fb", "pinned": "0123abcd"}}
@@ -304,6 +307,7 @@ page.goto(base + "/connections")
 conn("Obsidian").locator(".k-tag", has_text="Update").wait_for(timeout=15000)
 check(True, "the Obsidian row in Connections says an update waits")
 page.unroute("**/ui/api/tablets")
+page.unroute("**/ui/api/tablets/RM03B0000000000/readiness")
 page.unroute("**/ui/api/obsidian/import-files")
 page.unroute("**/ui/api/obsidian/action")
 page.unroute("**/ui/api/obsidian")
