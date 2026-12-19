@@ -75,7 +75,12 @@ export default function Design() {
             </>
           ) },
           { id: "design-off", icon: "wrench", title: "When something is off", sub: "Nothing needs you", children: (
-            <Row title="Restart its app" sub="The first thing to try."><Button small>Restart</Button></Row>
+            <Row title="Restart its app" sub="The first thing to try.">
+              <Action label="Restart" small spec={{
+                title: "Restart the demo app?", does: "A demo: nothing restarts. It takes two seconds.", go: "Restart", steps: ["Restarting"],
+                run: () => new Promise((done) => setTimeout(() => done({ done: "Restarted the demo" }), 2000)),
+              }} />
+            </Row>
           ) },
         ]} />
       </div>
