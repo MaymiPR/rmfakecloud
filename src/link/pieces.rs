@@ -4,7 +4,7 @@
 //! The dispatcher reads the tablet's side at Check link and after each action (`pieces`); the states are worked out
 //! when they are shown, so a server with newer pins shows the update without a new check.
 
-use super::{clients, keepawake, proxy, tripletap, CURRENT_DISPATCHER};
+use super::{clients, keepawake, proxy, rstools, tripletap, CURRENT_DISPATCHER};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -143,6 +143,21 @@ pub fn states(installed: &BTreeMap<String, String>, dispatcher: u32) -> BTreeMap
             },
         );
     }
+    // from dispatcher 78 the link installs the Rust tools itself: the Go proxy and the shell triple-tap are the update
+    // to them, an older Rust tool too, and one that wants its repair; a newer one is installed, never taken back
+    if dispatcher >= super::RS_DISPATCHER {
+        for (name, tool) in [("proxy", &rstools::PROXY), ("tripletap", &rstools::TRIPLETAP)] {
+            if let Some(p) = out.get_mut(name) {
+                *p = match (p.tool.is_empty(), p.state) {
+                    (false, _) if p.repair || rstools::older(&p.installed, tool.version) => Piece { pinned: tool.version.into(), state: "update", ..p.clone() },
+                    (false, _) => p.clone(),
+                    (true, "none") => Piece::new("none", "", tool.version),
+                    (true, "changed") => Piece::new("changed", "", tool.version),
+                    (true, _) => Piece::new("update", &p.installed, tool.version),
+                };
+            }
+        }
+    }
     if let Some(sum) = get("rmobsidian") {
         out.insert("obsidian", by_sum(Some(sum), &[clients::RMOBSIDIAN_SHA256], short(clients::RMOBSIDIAN_REF), RMOBSIDIAN_OLDER));
     }
@@ -243,7 +258,10 @@ mod tests {
             &said(&[("homecloud", &ours), ("pairing", &pairing), ("installer", proxy::INSTALLERS[0].1), ("tripletap", tripletap::VERSION), ("rmobsidian", clients::RMOBSIDIAN_SHA256), ("rmpaprika", clients::RMPAPRIKA_APP[0].1)]),
             CURRENT_DISPATCHER,
         );
-        assert!(current.values().all(|p| p.state == "current" && p.installed == p.pinned), "{current:?}");
+        assert!(current.iter().filter(|(n, _)| !["proxy", "tripletap"].contains(n)).all(|(_, p)| p.state == "current" && p.installed == p.pinned), "{current:?}");
+        // the Go proxy and the shell triple-tap are the update to the Rust tools
+        assert_eq!(current["proxy"], Piece::new("update", proxy::VERSION, rstools::PROXY.version));
+        assert_eq!(current["tripletap"], Piece::new("update", tripletap::VERSION, rstools::TRIPLETAP.version));
         assert_eq!(current["obsidian"].pinned, &clients::RMOBSIDIAN_REF[..8]);
 
         let older = states(&said(&[("homecloud", HOMECLOUD_OLDER[0]), ("pairing", &pairing), ("tripletap", "v1.0.0"), ("rmobsidian", RMOBSIDIAN_OLDER[0].0)]), CURRENT_DISPATCHER - 1);
@@ -267,11 +285,13 @@ mod tests {
 
     #[test]
     fn a_rust_tool_is_installed_at_its_own_version_never_an_update_to_the_go_or_shell_one() {
+        // a link that does not install them yet (dispatcher 77)
+        const CURRENT_DISPATCHER: u32 = super::super::RS_DISPATCHER - 1;
         // the Rust tools beside what the Go installer and the shell triple-tap left: theirs is what is shown
         let st = states(&said(&[("installer", proxy::INSTALLERS[0].1), ("tripletap", "1.0.0"), ("proxyrs", "1.0.0"), ("tripletaprs", "1.0.0+repair")]), CURRENT_DISPATCHER);
         assert_eq!(st["proxy"], Piece { tool: RUST_PROXY, ..Piece::new("current", "1.0.0", "1.0.0") });
         assert_eq!(st["tripletap"], Piece { tool: RUST_TRIPLETAP, repair: true, ..Piece::new("current", "1.0.0", "1.0.0") });
-        assert_eq!(waiting(&st), 0, "nothing to update");
+        assert!(!st["proxy"].waiting() && !st["tripletap"].waiting(), "nothing to update");
         assert_eq!(rust_tool(&said(&[("proxyrs", "1.0.0")]), "proxy"), Some(RUST_PROXY));
         // the originals alone are read as before
         let st = states(&said(&[("installer", proxy::INSTALLERS[0].1), ("tripletap", tripletap::VERSION), ("proxyrs", "none"), ("tripletaprs", "none")]), CURRENT_DISPATCHER);
@@ -286,6 +306,24 @@ mod tests {
         let json = serde_json::to_value(&st["tripletap"]).unwrap();
         assert_eq!(json, serde_json::json!({ "state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": RUST_TRIPLETAP }));
         assert!(serde_json::to_value(&st["proxy"]).unwrap().get("tool").is_none());
+    }
+
+    #[test]
+    fn a_link_that_installs_the_rust_tools_offers_them_and_never_takes_one_back() {
+        let v = rstools::PROXY.version;
+        let st = states(&said(&[("installer", "none"), ("tripletap", "none"), ("proxyrs", "none"), ("tripletaprs", "none")]), CURRENT_DISPATCHER);
+        assert_eq!((st["proxy"].clone(), st["tripletap"].pinned.as_str()), (Piece::new("none", "", v), rstools::TRIPLETAP.version));
+        // the pinned one is installed, one that wants its repair is the update (Update runs its repair)
+        let st = states(&said(&[("installer", "none"), ("proxyrs", v), ("tripletaprs", &format!("{v}+repair"))]), CURRENT_DISPATCHER);
+        assert_eq!(st["proxy"], Piece { tool: RUST_PROXY, ..Piece::new("current", v, v) });
+        assert_eq!(st["tripletap"], Piece { tool: RUST_TRIPLETAP, repair: true, ..Piece::new("update", v, v) });
+        // an older one is the update, a newer one stays
+        let st = states(&said(&[("proxyrs", "0.9.0"), ("tripletaprs", "9.1.0")]), CURRENT_DISPATCHER);
+        assert_eq!(st["proxy"], Piece { tool: RUST_PROXY, ..Piece::new("update", "0.9.0", v) });
+        assert_eq!(st["tripletap"], Piece { tool: RUST_TRIPLETAP, ..Piece::new("current", "9.1.0", "9.1.0") });
+        // the originals are the update; one changed by hand stays changed (Reinstall asks first)
+        let st = states(&said(&[("installer", &"2".repeat(64)), ("tripletap", "v1.0.0")]), CURRENT_DISPATCHER);
+        assert_eq!((st["proxy"].state, st["tripletap"].clone()), ("changed", Piece::new("update", "v1.0.0", v)));
     }
 
     #[test]

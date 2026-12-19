@@ -246,14 +246,14 @@ ran = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/action
 check(ran == 404, "a restart needs a linked tablet: %s" % ran)
 pair = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/pair')).json()", device)
 writes = [s["path"] for s in pair["steps"] if s["kind"] == "write"]
-system = ("/etc/hosts", "/etc/systemd/system/rmfakecloud-proxy.service", "/usr/local/share/ca-certificates/ca.crt", "/etc/ssl/certs/ca-certificates.crt")
-check("/home/root/rmfakecloud/install.sh" in writes and all(p.startswith("/home/root/") or p in system for p in writes), "Pair writes the patches, a code, the proxy's installer and the proxy's own system files only: %s" % writes)
-check(any(s["kind"] == "run" for s in pair["steps"]) and pair["steps"][-1]["kind"] == "restart", "Pair says it runs the proxy's installer and restarts the interface: %s" % pair)
+system = ("/etc/hosts", "/etc/systemd/system/rmfakecloud-proxy.service", "/etc/systemd/system/multi-user.target.wants/rmfakecloud-proxy.service", "/usr/local/share/ca-certificates/ca.crt", "/etc/ssl/certs/ca-certificates.crt")
+check("/home/root/.homecloud/rs/rmfakecloud-proxy" in writes and "/home/root/rmfakecloud/install.sh" not in writes and all(p.startswith("/home/root/") or p in system for p in writes), "Pair writes the patches, a code, the Rust proxy's pinned build and the proxy's own system files only: %s" % writes)
+check(any(s["kind"] == "run" and s["command"].startswith("rmfakecloud-proxy install ") for s in pair["steps"]) and pair["steps"][-1]["kind"] == "restart", "Pair says it runs the proxy's own install and restarts the interface: %s" % pair)
 tripletap = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/install-tripletap')).json()", device)
 tapped = [s["path"] for s in tripletap["steps"] if s["kind"] == "write"]
-check(all(p.startswith("/home/root/xovi-tripletap/") or p in ("/etc/systemd/system/xovi-tripletap.service", "/etc/systemd/system/multi-user.target.wants/xovi-tripletap.service") for p in tapped) and tripletap["steps"][-1]["kind"] == "restart", "Install triple-tap writes its own files and its service only: %s" % tapped)
+check(all(p.startswith(("/home/root/xovi-tripletap/", "/home/root/.homecloud/rs/")) or p in ("/etc/systemd/system/xovi-tripletap.service", "/etc/systemd/system/multi-user.target.wants/xovi-tripletap.service") for p in tapped) and not any(s["kind"] == "restart" for s in tripletap["steps"]), "Install triple-tap writes its own files and its service only, and restarts nothing: %s" % tapped)
 reapply = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/reapply')).json()", device)
-check(reapply["steps"][0]["kind"] == "run" and all(s.get("path", "/etc/hosts") in system for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
+check(any(s["kind"] == "run" for s in reapply["steps"]) and all(s.get("path", "/etc/hosts") in system or s.get("path", "").startswith(("/home/root/rmfakecloud/", "/home/root/.homecloud/rs/")) for s in reapply["steps"]), "Re-apply is the cloud proxy alone: %s" % reapply)
 # one action at a time: while one runs, every button of the link waits, not only the one pressed
 mine = {"device": device, "reach": "ok", "linked": True, "unpaired": False, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "tripletap": "", "obsidian": "", "paprika": "", "pairing": None, "pairExpired": False}
 held_action = []
@@ -492,18 +492,22 @@ asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
 check("Reinstall Home cloud patches?" in asked and "restarts its app once" in asked and not any(m == "POST" for m, u in patch_calls), "Reinstall asks first, says the app restarts, and runs nothing when declined: %s" % asked)
 page.unroute("**/actions/install-patches*")
-# the owner's Rust tools in their place: installed at their own version, with no Reconnect, Update or Install that
-# would put the Go proxy or the shell triple-tap over them
+# the owner's Rust tools, which the link installs itself: each at its own version; Reconnect runs the proxy's own
+# install or repair, and the triple-tap that wants its repair shows Update, which runs it, and Remove, its uninstall
 original = dict(mine["pieces"])
 mine["pieces"].update({"proxy": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "rmfakecloud-proxy-rs"},
-                       "tripletap": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
+                       "tripletap": {"state": "update", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
 tab = folder("Tools")
 tools_text("By rmfakecloud-proxy-rs.")
-check(TOOLS_ROW("Cloud proxy").get_by_role("button").count() == 0 and "Version 1.0.0." in TOOLS_ROW("Cloud proxy").text_content() and TOOLS_ROW("Reconnect").get_by_role("button").count() == 0,
-      "the Rust proxy shows its own version and no button that would replace it")
-tools_text("run xovi-tripletap repair on the tablet")
-check(TOOLS_ROW("Triple-tap").get_by_role("button").count() == 0 and tmarks("Triple-tap") == ["Installed"],
-      "the Rust triple-tap has its own row in Extras, with no button that would replace it, and says when it wants its repair")
+check(TOOLS_ROW("Cloud proxy").get_by_role("button").count() == 0 and "Version 1.0.0." in TOOLS_ROW("Cloud proxy").text_content() and tbuttons("Reconnect") == ["Reconnect"],
+      "the Rust proxy shows its own version, and Reconnect runs its own install or repair")
+tools_text("A software update took its system files: Update puts them back.")
+check(sorted(tbuttons("Triple-tap")) == ["Remove", "Update"] and "By xovi-tripletap-rs." in TOOLS_ROW("Triple-tap").text_content(),
+      "the Rust triple-tap that wants its repair shows Update and Remove: %s" % tbuttons("Triple-tap"))
+TOOLS_ROW("Triple-tap").get_by_role("button", name="Remove").click()
+asked = page.locator("dialog[open]").inner_text()
+page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
+check("Remove Triple-tap?" in asked and "No restart." in asked and "Its own uninstall" in asked, "Remove says the tool's own uninstall takes it off and nothing restarts: %s" % asked)
 mine["pieces"] = original
 # each extra's settings on the tablet, checked against the token the server keeps: Repair is on that extra's own row,
 # offered only when its token is refused
