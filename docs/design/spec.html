@@ -61,6 +61,8 @@
     <li><b>A result line that stays</b> until the page is left: what happened and the next step if there is one. A failure says what failed in plain words and offers Try again; its toast stays until closed.</li>
   </ol>
   <p class="rule"><b>Skip the dialog</b> only when the action is undone by pressing it again and touches nothing on the tablet (Sync now, Look now, Test).</p>
+  <p class="rule"><b>Never skip it, never queue it:</b> Unlink, Unpair, Put back, a software install, a slot switch and a reboot run only on a press, each with its own dialog. No page sets <code>confirm={false}</code> on them, and <code>pnpm test</code> scans for it. When the tablet can not do one now, the dialog says why and offers no "Run when it is back".</p>
+  <p class="rule"><b>Say what the tablet will do.</b> An action that restarts something or is dangerous gives its grey line itself: there is no default. A dangerous action's dialog opens with Cancel focused, so Enter on a dialog just opened runs nothing.</p>
 
   <h2 id="states">States every page has</h2>
   <div class="group">

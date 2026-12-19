@@ -81,16 +81,22 @@ with sync_playwright() as p:
     page.locator("input").first.fill("test")
     page.locator("input[type=password]").fill("testpass")
     page.locator("button[type=submit]").click()
+    page.wait_for_url("**/tablet/*", timeout=15000)
+    check(page.locator(".places a.on").inner_text() == "Tablet", "sign-in from the start page lands on the tablet, the first of the four places")
+    page.locator(".places").get_by_role("link", name="Documents").click()
     page.wait_for_selector("text=My files", timeout=15000)
     stored = page.evaluate("() => JSON.stringify(Object.assign({}, localStorage))")
     check(page.evaluate("() => !!localStorage.getItem('currentUser')") and "eyJ" not in stored and "authToken" not in stored,
           "sign-in keeps who signed in but no token in the page: %s" % stored[:200])
-    check("/documents" in page.url, "sign-in lands on the documents")
-    page.wait_for_selector(".side .brand svg.logo", timeout=15000)
-    check(page.locator(".side .brand svg.logo").is_visible(), "the logo is next to the name at the top left")
-    page.wait_for_selector(".side .server-version", timeout=15000)
-    check(re.match(r"\d+\.\d+\.\d+", page.inner_text(".side .server-version").strip()) is not None, "the sidebar shows which server version runs")
-    up = page.locator(".side .server-line .server-dot.up")
+    check("/documents" in page.url, "Documents in the top bar opens the documents")
+    page.wait_for_selector(".top .brand svg.logo", timeout=15000)
+    check(page.locator(".top .brand svg.logo").is_visible(), "the logo is next to the name at the top left")
+    check(page.locator(".top .places a").all_inner_texts() == ["Tablet", "Documents", "Connections", "Settings"] and page.locator(".places a.on").inner_text() == "Documents",
+          "the top bar has the four places, with Documents open: %s" % page.locator(".top .places a").all_inner_texts())
+    check(page.locator(".doc-tabs a").all_inner_texts() == ["My files", "Archive", "Trash", "Activity"], "the documents have their own tabs under the top bar")
+    page.wait_for_selector(".top .server-version", timeout=15000)
+    check(re.match(r"\d+\.\d+\.\d+", page.inner_text(".top .server-version").strip()) is not None, "the top bar shows which server version runs")
+    up = page.locator(".top .server-line .server-dot.up")
     check(up.count() == 1 and "The server is up" in (up.get_attribute("aria-label") or ""), "a green dot before the version says the server is up")
 
     page.wait_for_selector("tr:has-text('paper')", timeout=15000)
@@ -103,8 +109,8 @@ with sync_playwright() as p:
     check(page.get_by_role("button", name="Files").count() == 1 and page.get_by_role("button", name="Size").count() == 1, "Files and Size are both sortable")
     more = page.locator("tr", has_text="Books").locator("svg.icon-more")
     check(more.count() == 1 and more.bounding_box()["width"] >= 20, "the more button is large enough to hit")
-    check(page.locator(".side .server-line [class*='dot']").count() == 1, "the sidebar has one dot, the server's, before the version")
-    channel = page.locator(".side .server-channel")
+    check(page.locator(".top .server-line [class*='dot']").count() == 1, "the top bar has one dot, the server's, before the version")
+    channel = page.locator(".top .server-channel")
     check(channel.count() == 0 or page.evaluate("(e) => getComputedStyle(e).whiteSpace", channel.element_handle()) == "nowrap", "the image's channel and date sit below the version on one line")
     shot("documents")
 
@@ -295,13 +301,13 @@ with sync_playwright() as p:
     # trash and back
     row_action("renamed in the browser", "Move to trash")
     page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('renamed in the browser'))", timeout=15000)
-    page.locator(".side").get_by_role("link", name="Trash").click()
+    page.locator(".doc-tabs").get_by_role("link", name="Trash").click()
     page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
     check(True, "a deleted document waits in the trash")
     shot("trash")
     row_action("renamed in the browser", "Put back")
     page.wait_for_selector("text=The trash is empty", timeout=15000)
-    page.locator(".side").get_by_role("link", name="My files").click()
+    page.locator(".doc-tabs").get_by_role("link", name="My files").click()
     page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
     check(True, "Put back returns it to My files")
 
@@ -416,7 +422,7 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Archive").click()
     page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('renamed in the browser'))", timeout=15000)
     check(True, "archive removes it from the list")
-    page.locator(".side").get_by_role("link", name="Archive").click()
+    page.locator(".doc-tabs").get_by_role("link", name="Archive").click()
     page.wait_for_selector("tr:has-text('renamed in the browser')", timeout=15000)
     shot("archive")
     page.get_by_role("button", name="Restore").click()
@@ -515,7 +521,10 @@ with sync_playwright() as p:
     check(page.locator("button.device-row", has_text="desktop").locator(".ig-dot.on").count() == 1, "a device that synced just now is green")
     shot("devices")
     page.locator("button.device-row", has_text="desktop").click()
-    page.wait_for_url("**/devices/*", timeout=15000)
+    page.wait_for_url("**/tablet/*", timeout=15000)
+    # the head names the tablet once its list is read
+    page.locator(".tablet-head .tablet-name", has_text="desktop").wait_for(timeout=15000)
+    check(page.locator(".tablet-tabs a.on").inner_text() == "Overview", "a tablet's page has its name over its tabs")
     check(page.get_by_role("link", name="Devices").count() >= 1 and page.locator(".crumbs", has_text="desktop").count() == 1, "a device opens its own page, under Devices")
     firsts = [t.strip() for t in page.locator(".ob-row .ob-row-text strong").all_inner_texts()[:2]]
     check(firsts[0].startswith("desktop") and firsts[1] == "Tablet link" and page.get_by_text("Paired", exact=True).count() == 0, "the device page opens with a header line and its link state: %s" % firsts)
@@ -526,7 +535,7 @@ with sync_playwright() as p:
     check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.locator(".crumbs", has_text="Manage").count() == 1, "an unlinked tablet's Manage is a page of its own")
     # Unpair: an unlinked tablet shows it at its next sync; a failure stays on the row, a success takes the row away
     manage = page.url
-    gone = manage.split("/devices/")[1].split("/")[0]
+    gone = manage.split("/tablet/")[1].split("/")[0]
     unpair_row = page.locator(".state-row", has_text="Unpair")
     check("On the tablet it will show as disconnected at its next sync." in unpair_row.inner_text(), "an unlinked tablet's Unpair says the tablet shows it at its next sync")
     page.route("**/ui/api/devices/*", lambda r: r.fulfill(status=500, content_type="application/json", body='{"error": "the disk is full"}') if r.request.method == "DELETE" else r.fallback())
@@ -712,16 +721,16 @@ with sync_playwright() as p:
     # the page: a header line, then one row per folder, each with the state of its worst row and a page of its own
     marks = lambda row: page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % re.escape(row)))).locator(".mark").all_inner_texts()
     head = lambda: page.locator(".tablet-page .state-row").first.locator(".mark").all_inner_texts()
-    SLUG = {"Cloud": "cloud", "Interface": "interface", "OS": "os", "Tools": "tools", "Manage": "manage"}
+    SLUG = {"Cloud": "cloud", "Interface": "interface", "OS": "software", "Tools": "tools", "Backups": "backups", "Manage": "manage"}
     def folder(name):
-        page.goto(base + "/devices/" + device + "/" + SLUG[name])
+        page.goto(base + "/tablet/" + device + "/" + SLUG[name])
         page.locator(".tablet-section").wait_for(timeout=15000)
         return page.locator(".tablet-section")
     def front():
-        page.goto(base + "/devices/" + device)
+        page.goto(base + "/tablet/" + device)
         page.locator("button.ob-nav").first.wait_for(timeout=15000)
     summary = lambda: [" ".join(t.split()) for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()]
-    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods", "OS Updates and boot slots 3.29.1.0", "Tools Settings, backups, files", "Manage Rename, unlink, unpair"],
+    check(summary() == ["Cloud Sync, patches, repairs Patches: changed", "Interface The reMarkable UI and its mods", "OS Updates and boot slots 3.29.1.0", "Tools Settings, files", "Manage Rename, unlink, unpair"],
           "each folder is one row that says its worst row in a few words: %s" % summary())
     check(page.locator("button.ob-nav", has_text="Interface").locator(".mark.bad").count() == 0 and page.locator("button.ob-nav", has_text="Cloud").locator(".mark.warn").count() == 1, "a folder's dot is its worst row's colour; an optional piece not installed is none")
     columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-page button.ob-nav .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
@@ -742,7 +751,7 @@ with sync_playwright() as p:
     # the optional pieces open in place, under Interface: no link to the package manager, and while the link is
     # older they show their state only
     iface.get_by_role("heading", name="Optional pieces").wait_for(timeout=15000)
-    check(iface.get_by_role("link", name="Choose").count() == 0 and iface.locator("a[href*='/integrations/mods']").count() == 0 and iface.locator(".mark.bad").count() == 0,
+    check(iface.get_by_role("link", name="Choose").count() == 0 and iface.locator("a[href*='/mods']").count() == 0 and iface.locator(".mark.bad").count() == 0,
           "Optional pieces is a list on the tablet's page, not a way to the package manager, and a piece not installed is no fault")
     mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
     cloud = folder("Cloud")
@@ -1090,7 +1099,9 @@ with sync_playwright() as p:
         r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
     page.route("**/ui/api/tablets/*/replaced**", answer_replaced)
     page.reload()
-    tools = folder("Tools")
+    check(page.locator(".tablet-tabs a").all_inner_texts() == ["Overview", "Mods", "Backups", "Software", "Tools"], "a linked tablet has five tabs: %s" % page.locator(".tablet-tabs a").all_inner_texts())
+    tools = folder("Backups")
+    check(page.locator(".tablet-tabs a.on").inner_text() == "Backups", "backups have a tab of their own")
     toolrow("Backups").get_by_text("Documents and settings, kept on this server.").wait_for(timeout=15000)
     check(toolrow("Backups").get_by_role("button", name="Open").count() == 0, "with no backup kept, Backups has only Back up now")
     toolrow("Backups").get_by_role("button", name="Back up now").click()
@@ -1214,6 +1225,7 @@ with sync_playwright() as p:
         items = [{"name": "notes", "kind": "folder", "size": 4096, "modified": 0}, {"name": "a.txt", "kind": "file", "size": 2048, "modified": 0}, {"name": "id.key", "kind": "file", "size": 100, "modified": 0, "holds": "kept"}, {"name": "config.qml", "kind": "file", "size": 900, "modified": 0, "holds": "token"}] if path.startswith("/home") else [{"name": "home", "kind": "folder", "size": 4096, "modified": 0}]
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"path": path, "items": items} if r.request.method == "GET" else {"size": 5}))
     page.route("**/ui/api/tablets/*/files**", answer_files)
+    tools = folder("Tools")
     toolrow("Files").get_by_role("button", name="Open").click()
     sheet = page.locator("dialog[open]")
     sheet.get_by_text("a.txt").wait_for(timeout=15000)
@@ -1633,7 +1645,7 @@ with sync_playwright() as p:
 
     page.goto(base + "/integrations?oauth_error=the%20provider%20says%3A%20no")
     page.wait_for_selector("text=Could not connect: the provider says: no", timeout=15000)
-    check(page.url.endswith("/integrations"), "coming back from a refused sign-in shows why and tidies the address")
+    check(page.url.endswith("/connections"), "coming back from a refused sign-in, at the old address, shows why and tidies the address")
     page.get_by_role("button", name="Add integration").click()
     page.locator("dialog input[name=name]").fill("Shelf")
     kind("Folder on the server")
@@ -1692,9 +1704,9 @@ with sync_playwright() as p:
         page.locator("dialog textarea[name=setupuri]").fill(os.environ["E2E_OBSIDIAN_URI"])
         page.locator("dialog input[name=setuppass]").fill(os.environ.get("E2E_OBSIDIAN_PASS", ""))
         page.locator("dialog").get_by_role("button", name="Connect the vault").click()
-        page.wait_for_url("**/integrations/obsidian", timeout=30000)
+        page.wait_for_url("**/connections/obsidian", timeout=30000)
         page.wait_for_selector("text=Pause everything", timeout=60000)
-        check(page.locator(".side a:has-text('Obsidian')").count() == 0, "a connected vault opens its settings in Integrations, with no tab of its own")
+        check(page.locator(".places a:has-text('Obsidian')").count() == 0, "a connected vault opens its settings in Connections, with no tab of its own")
         page.wait_for_selector(".ob-status.ok", timeout=60000)
         check(True, "the first sync reports how it went")
         check(page.locator("h1 .ig-dot.on[aria-label='Status: On']").count() == 1 and "Running" not in page.locator(".ob-status").inner_text(), "the page says how it is doing with a dot before its name, not a word")
@@ -1718,10 +1730,10 @@ with sync_playwright() as p:
         page.wait_for_selector("dialog .ob-tree", timeout=15000)
         check(page.locator("dialog .ob-tree-row").count() >= 1, "the folders to send are chosen in a tree")
         page.locator("dialog").get_by_role("button", name="Cancel").click()
-        page.goto(base + "/integrations")
+        page.goto(base + "/connections")
         check(page.locator("tbody tr").count() == 1, "the vault under Import files has no row of its own in Integrations")
         page.locator("tr.ob-open td.num").click()
-        page.wait_for_url("**/integrations/obsidian", timeout=15000)
+        page.wait_for_url("**/connections/obsidian", timeout=15000)
         check(True, "the Obsidian row in Integrations opens its settings")
         # the front page: one Settings box, then folder rows that each open a page
         check(page.locator(".page details, .page summary, .page [aria-expanded]").count() == 0, "nothing on the page folds")
@@ -1733,7 +1745,7 @@ with sync_playwright() as p:
         page.wait_for_function("async () => !(await (await fetch('/ui/api/obsidian')).json()).importFiles", timeout=15000)
         check(True, "the vault leaves Import files with its switch")
         page.locator(".ob-nav", has_text="Switch notes on the reMarkable").click()
-        page.wait_for_url("**/integrations/obsidian/switch", timeout=15000)
+        page.wait_for_url("**/connections/obsidian/switch", timeout=15000)
         guide = page.locator("section.ig-guide")
         check("Not set up" in guide.locator(".ig-group-state").inner_text(), "the guide says it is not set up")
         check([s.strip() for s in guide.locator(".ig-step > .ig-step-body > strong").all_inner_texts()] == ["Download the files", "Copy them to the reMarkable", "Restart xovi"], "the menu entry is set up in three steps")
@@ -1754,7 +1766,7 @@ with sync_playwright() as p:
         check("stops working" in page.inner_text("dialog"), "making another config.qml warns that the one on the reMarkable stops working")
         page.locator("dialog").get_by_role("button", name="Cancel").click()
         shot("obsidian-guide")
-        page.goto(base + "/integrations/obsidian/vault")
+        page.goto(base + "/connections/obsidian/vault")
         page.wait_for_selector("h1:has-text('Advanced')", timeout=30000)
         check(True, "the old address of Advanced opens its page")
         rows = page.locator(".ob-group .ob-row strong").all_inner_texts()
@@ -1762,10 +1774,10 @@ with sync_playwright() as p:
         check(rows[0] == "When a note changes in both places" and not any("rMObsidian" in r for r in rows), "Advanced holds what is rarely changed, and no longer brings over rMObsidian's state")
         page.locator(".ob-group").get_by_role("button", name="Disconnect").click()
         page.locator("dialog").get_by_role("button", name="Disconnect").click()
-        page.wait_for_url("**/integrations", timeout=15000)
+        page.wait_for_url("**/connections", timeout=15000)
         page.wait_for_timeout(500)
         check(page.locator("tr.ob-open").count() == 0 and page.evaluate(listed) == 0, "the vault is disconnected, and leaves Import files")
-        page.goto(base + "/integrations")
+        page.goto(base + "/connections")
         page.get_by_role("button", name="Add integration").click()
     kind("Messaging webhook")
     page.locator("dialog input[name=endpoint]").fill("https://hooks.example.com/abc")
@@ -1848,7 +1860,7 @@ with sync_playwright() as p:
     # what used to unfold on the front page opens in a dialog: the recent activity, what removals wait for
     vault["status"]["log"] = ["09:00:01 Sent: Garden plan.md", "09:00:02 Brought in: Meeting, 1 page"]
     vault["status"]["waiting"] = {"id": "w1", "count": 12, "items": ["Notes/Note 01.md", "Notes/Note 02.md"]}
-    page.goto(base + "/integrations/obsidian")
+    page.goto(base + "/connections/obsidian")
     page.get_by_role("button", name="Recent activity").click()
     check(page.locator("dialog li").all_inner_texts() == ["09:00:02 Brought in: Meeting, 1 page", "09:00:01 Sent: Garden plan.md"], "Recent activity opens the log, newest first")
     page.locator("dialog").get_by_role("button", name="Close").click()
@@ -1862,11 +1874,11 @@ with sync_playwright() as p:
     check(actions and actions[-1] == {"on": True}, "the vault under Import files is a switch on the Obsidian page")
     shot("obsidian-settings")
     page.locator(".ob-nav", has_text="Notes and notebooks").click()
-    page.wait_for_url("**/integrations/obsidian/notes", timeout=15000)
+    page.wait_for_url("**/connections/obsidian/notes", timeout=15000)
     page.wait_for_selector("text=Text size", timeout=15000)
     check(page.get_by_role("heading", name="Sent notes").count() == 0 and page.get_by_role("searchbox", name="Find a note").count() == 0, "the web ui lists no sent notes: sending happens on the reMarkable and in Obsidian")
     vault["switch"] = {"token": False, "lastAsked": None}
-    page.goto(base + "/integrations/obsidian/switch")
+    page.goto(base + "/connections/obsidian/switch")
     # Send to vault through the tablet link: one row, one line pointing to Devices while no tablet is linked
     tap = page.locator(".ob-group", has_text="On the tablet")
     tap.wait_for(timeout=15000)
@@ -1900,7 +1912,7 @@ with sync_playwright() as p:
     page.reload()
     tap.locator(".mark.warn", has_text="Update").wait_for(timeout=15000)
     check(("7e2981fb to %s." % pinned) in tap.inner_text() and tap.get_by_role("button", name="Update").count() == 1, "an older version: Update in yellow, what is there, what this server has, and Update")
-    page.goto(base + "/integrations")
+    page.goto(base + "/connections")
     page.locator("tr", has_text="Obsidian").locator(".update-dot").wait_for(timeout=15000)
     check(True, "the Obsidian entry under Integrations has the quiet dot while an update waits")
     page.go_back()
@@ -1925,7 +1937,7 @@ with sync_playwright() as p:
     page.unroute("**/ui/api/obsidian/import-files")
     page.unroute("**/ui/api/obsidian/action")
     page.unroute("**/ui/api/obsidian")
-    page.goto(base + "/integrations")
+    page.goto(base + "/connections")
 
     # Paprika: connected with the account's login (run.sh points the server at fake_paprika.py), then its page
     # gives the app on the reMarkable its settings file
@@ -1942,7 +1954,7 @@ with sync_playwright() as p:
         check(False, "a login Paprika refuses says so: " + " | ".join(page.locator("dialog .notice").all_inner_texts()))
     page.locator("dialog input[name=paprikapassword]").fill("CHANGE_ME_e2e_only")
     page.locator("dialog").get_by_role("button", name="Connect Paprika").click()
-    page.wait_for_url("**/integrations/paprika", timeout=30000)
+    page.wait_for_url("**/connections/paprika", timeout=30000)
     page.wait_for_selector(".ob-status.ok", timeout=30000)
     chips = page.locator(".ob-chips").inner_text()
     check("2 in the pantry" in chips and "1 to buy on Groceries" in chips, "the Paprika page reports what it read: " + chips.replace("\n", ", "))
@@ -1955,7 +1967,7 @@ with sync_playwright() as p:
     check(page.locator(".ob-row small", has_text="cook@example.com").inner_text().strip() == "cook@example.com", "a setting says itself in one line")
     check(page.get_by_role("switch").count() == 0 and page.locator("input[name=paprikafolder]").count() == 0 and not re.search(r"\bpen\b|handwrit", page.locator(".page").inner_text()), "the page offers neither a document in the library nor anything about handwriting")
     page.locator(".ob-nav", has_text="The app on the reMarkable").click()
-    page.wait_for_url("**/integrations/paprika/app", timeout=15000)
+    page.wait_for_url("**/connections/paprika/app", timeout=15000)
     guide = page.locator("section.ig-guide")
     tap = page.locator(".ob-group", has_text="On the tablet")
     tap.wait_for(timeout=15000)
@@ -1979,7 +1991,7 @@ with sync_playwright() as p:
     check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + "x" * 40}).status == 401, "another token does not")
     added = page.request.post(base + "/paprika/api/add", headers={"Authorization": "Bearer " + token}, data={"list": "pantry", "name": "Olives"})
     check(added.ok and "Olives" in [i["text"] for g in added.json()["state"]["sections"][0]["groups"] for i in g["items"]], "an item typed in the app goes into the pantry")
-    page.goto(base + "/integrations/paprika/advanced")
+    page.goto(base + "/connections/paprika/advanced")
     page.wait_for_selector("h1:has-text('Advanced')", timeout=15000)
     check(page.locator(".ob-group select").count() == 0, "the paces are shown at once, not in dropdowns")
     page.get_by_role("radiogroup", name="While the app is closed").get_by_role("radio", name="Never").click()
@@ -1988,7 +2000,7 @@ with sync_playwright() as p:
     page.wait_for_selector("h1:has-text('Advanced')", timeout=30000)
     check(page.get_by_role("radiogroup", name="While the app is closed").get_by_role("radio", name="Never").get_attribute("aria-checked") == "true", "the pace is kept")
     # the app asked with its token just now: the guide is one line, marked done, and its steps open in a dialog
-    page.goto(base + "/integrations/paprika/app")
+    page.goto(base + "/connections/paprika/app")
     page.wait_for_selector("section.ig-guide", timeout=30000)
     guide = page.locator("section.ig-guide")
     check("is-done" in guide.get_attribute("class") and "Works" in guide.inner_text() and guide.locator(".ig-step").count() == 0, "once the app has asked, the guide is one line marked done")
@@ -1996,15 +2008,15 @@ with sync_playwright() as p:
     check(page.locator("dialog .ig-step").count() == 4 and page.locator("dialog").get_by_role("button", name="Make a new token").count() == 1, "its steps open in a dialog, where a token that exists is only replaced")
     page.locator("dialog").get_by_role("button", name="Close").click()
     shot("paprika-app")
-    page.goto(base + "/integrations")
+    page.goto(base + "/connections")
     page.wait_for_selector("tr.pk-open", timeout=15000)
     check("cook@example.com" in page.locator("tr.pk-open").inner_text() and page.locator("tr.pk-open .ig-dot.on").get_attribute("aria-label") == "Status: On" and "running" not in page.locator("tr.pk-open").inner_text().lower(), "Integrations lists Paprika with its account and a dot for how it is doing")
     page.locator("tr.pk-open td.num").click()
-    page.wait_for_url("**/integrations/paprika", timeout=15000)
+    page.wait_for_url("**/connections/paprika", timeout=15000)
     page.locator(".ob-nav", has_text="Advanced").click()
     page.get_by_role("button", name="Disconnect").click()
     page.locator("dialog").get_by_role("button", name="Disconnect").click()
-    page.wait_for_url("**/integrations", timeout=15000)
+    page.wait_for_url("**/connections", timeout=15000)
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(page.request.get(base + "/paprika/api/state", headers={"Authorization": "Bearer " + token}).status == 401, "disconnecting ends the app's token")
 
@@ -2013,7 +2025,7 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Add integration").click()
     kind("Package manager (tablet mods)")
     page.locator("dialog").get_by_role("button", name="Add the package manager").click()
-    page.wait_for_url("**/integrations/mods", timeout=15000)
+    page.wait_for_url("**/mods", timeout=15000)
     page.wait_for_selector("text=No linked tablet", timeout=15000)
     check(True, "the package manager is added from Integrations and asks for a linked tablet first")
     mods_over = {"added": True, "autoCheck": True, "checkedAt": "2026-12-17T00:00:00Z", "checkError": "", "packages": 704,
@@ -2077,9 +2089,9 @@ with sync_playwright() as p:
         r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
     page.route("**/ui/api/mods**", answer_mods)
     page.route("**/actions/install-*", lambda r: (link_ran.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, content_type="application/json", body="{}")))
-    page.goto(base + "/integrations/mods")
+    page.goto(base + "/mods")
     page.locator(".ob-nav", has_text="Discover").click()
-    page.wait_for_url("**/integrations/mods/discover", timeout=15000)
+    page.wait_for_url("**/mods/discover", timeout=15000)
     # Discover opens on the Overview: Vellum's popular and new packages not on the tablet; this server's own pieces
     # are on the tablet's page, not here
     page.wait_for_selector(".mods-section", timeout=15000)
@@ -2090,7 +2102,7 @@ with sync_playwright() as p:
     page.locator("section[aria-label='Popular this month']").get_by_role("button", name="Star appload").click()
     page.wait_for_selector("button[aria-label='Unstar appload']", timeout=15000)
     page.locator(".mods-filters").get_by_role("button", name="Starred", exact=True).click()
-    page.wait_for_url("**/integrations/mods/discover?filter=starred", timeout=15000)
+    page.wait_for_url("**/mods/discover?filter=starred", timeout=15000)
     check(mods_stars == [("/stars/appload", True)] and page.locator(".ob-row").count() == 1 and "appload" in page.locator(".ob-row").inner_text(),
           "a star is kept on the server and the Starred filter lists it: %s" % mods_stars)
     page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
@@ -2112,7 +2124,7 @@ with sync_playwright() as p:
     names = page.locator(".ob-row .ob-row-text strong").all_inner_texts()
     check(names == sorted(names, key=str.lower), "Order by name sorts the list: %s" % names)
     tools.get_by_label("Developer").select_option("dev-b")
-    page.wait_for_url("**/integrations/mods/discover?filter=dev:dev-b", timeout=15000)
+    page.wait_for_url("**/mods/discover?filter=dev:dev-b", timeout=15000)
     check(page.locator(".ob-row").count() == 2 and "By dev-b" in page.locator(".mods-filters").inner_text() and "By dev-b." in page.locator(".ob-row").first.inner_text(),
           "a developer's filter lists their packages, with a chip")
     page.locator(".mods-filters").get_by_role("button", name="All", exact=True).click()
@@ -2176,7 +2188,7 @@ with sync_playwright() as p:
     check(mods_ran == ["/tablets/RM03B0000000000/add/appload?confirmed=add"] and link_ran == ["install-tripletap"] and mods_offers == [True],
           "confirmed, Vellum's package installs first, then triple-tap: %s %s %s" % (mods_ran, link_ran, mods_offers))
     page.unroute("**/actions/install-*")
-    page.goto(base + "/integrations/mods/upgrades")
+    page.goto(base + "/mods/upgrades")
     page.wait_for_selector(".ob-row:has-text('tailscale')", timeout=15000)
     check(page.locator(".ob-row").count() == 1 and page.locator(".ob-row").get_by_role("button", name="Upgrade").count() == 1, "Upgrades lists only what has an update")
     # Update all: one confirmation naming each package and its versions, one run
@@ -2187,7 +2199,7 @@ with sync_playwright() as p:
     page.wait_for_selector("dialog", state="detached", timeout=15000)
     check(mods_ran[-1] == "/tablets/RM03B0000000000/upgrade/all?confirmed=upgrade", "confirmed, Update all runs once: %s" % mods_ran[-1])
     page.goto(base + "/integrations/mods/installed")
-    page.wait_for_url("**/integrations/mods/discover?filter=installed", timeout=15000)
+    page.wait_for_url("**/mods/discover?filter=installed", timeout=15000)
     page.wait_for_selector(".ob-row:has-text('xovi')", timeout=15000)
     check(page.locator(".ob-row").count() == 3 and page.get_by_role("button", name="Remove").count() == 3, "Installed is a filter of Discover: what the tablet has, each with Remove")
     # several removals: chosen with their boxes, one confirmation that names them, one run; the tablet's start guard holds
@@ -2222,10 +2234,10 @@ with sync_playwright() as p:
     check(page.get_by_role("button", name="Run it then").count() == 0 and len([q for q in mods_queued if q[0] == "PUT"]) == 1,
           "without a guard the server trusts, the page only says when to try again")
     page.unroute("**/ui/api/mods**")
-    page.goto(base + "/integrations/mods")
+    page.goto(base + "/mods")
     page.get_by_role("button", name="Remove").click()
     page.locator("dialog").get_by_role("button", name="Remove").click()
-    page.wait_for_url("**/integrations", timeout=15000)
+    page.wait_for_url("**/connections", timeout=15000)
     page.wait_for_selector("text=No integrations yet", timeout=15000)
     check(True, "the package manager is removed again")
 
@@ -2251,7 +2263,7 @@ with sync_playwright() as p:
     updates.get_by_role("button", name="Check for updates").click()
     updates.get_by_text("Update available: 1.2.0").wait_for(timeout=15000)
     page.locator(".server-update", has_text="Update available: 1.2.0").wait_for(timeout=15000)
-    check(page.locator(".server-update").get_attribute("href").endswith("/admin#updates"), "the sidebar's line opens the Updates tab")
+    check(page.locator(".server-update").get_attribute("href").endswith("/settings/server#updates"), "the top bar's line opens the Updates tab")
     check(updates.get_by_label("Commands to update").inner_text() == "docker compose pull\ndocker compose up -d", "an update shows the two commands to run on the host")
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     updates.get_by_role("button", name="Copy").click()
@@ -2425,6 +2437,12 @@ with sync_playwright() as p:
     page.locator("dialog").get_by_role("button", name="Run when it is back").click()
     page.locator("[data-action] .k-result").filter(has_text="Queued").wait_for(timeout=10000)
     check(True, "an action the tablet can not run now is queued instead of refused")
+    page.locator("[data-danger]").get_by_role("button", name="Unpair the demo").click()
+    page.locator("dialog[open]").wait_for(timeout=5000)
+    check(page.evaluate("() => document.activeElement.textContent") == "Cancel", "a dangerous action's dialog opens with Cancel focused")
+    page.keyboard.press("Enter")
+    page.locator("dialog[open]").wait_for(state="detached", timeout=5000)
+    check(page.locator("[data-danger] .k-result").count() == 0, "Enter on a dangerous action's dialog just opened runs nothing")
     page.get_by_role("button", name="Show a failure").click()
     page.wait_for_timeout(4000)
     check(page.locator(".toast.error").count() == 1, "a failure toast stays")
@@ -2442,9 +2460,11 @@ with sync_playwright() as p:
     page.wait_for_timeout(300)
     check(page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth"), "the page fits a phone screen without sideways scrolling")
     shot("documents-phone")
-    page.get_by_role("button", name="Open the menu").click()
-    page.locator(".side.open").get_by_role("link", name="Activity").wait_for(timeout=5000)
-    check(True, "the menu opens on a phone")
+    check(page.locator(".bottom-places").is_visible() and page.locator(".bottom-places a").all_inner_texts() == ["Tablet", "Documents", "Connections", "Settings"] and not page.locator(".places").is_visible(),
+          "on a phone the four places move to a bar at the bottom")
+    page.locator(".bottom-places").get_by_role("link", name="Settings").click()
+    page.wait_for_url("**/settings", timeout=5000)
+    check(page.locator(".bottom-places a.on").inner_text() == "Settings", "the bottom bar opens a place and marks it")
     shot("menu-phone")
     page.set_viewport_size({"width": 1280, "height": 720})
 

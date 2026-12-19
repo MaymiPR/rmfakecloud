@@ -231,7 +231,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
       toast.success("Obsidian is connected. Choose what syncs.");
       window.dispatchEvent(new CustomEvent("rmfakecloud:changed", { detail: { kind: "obsidian.connected" } }));
       onClose();
-      history.push("/integrations/obsidian");
+      history.push("/connections/obsidian");
     } catch (e) {
       setError(reason(e));
       setBusy(false);
@@ -244,7 +244,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
       await apiService.paprikaConnect(form.paprikaemail.trim(), form.paprikapassword);
       toast.success("Paprika is connected. Now give the app on the reMarkable its settings file.");
       onClose();
-      history.push("/integrations/paprika");
+      history.push("/connections/paprika");
     } catch (e) {
       setError(reason(e));
       setBusy(false);
@@ -256,7 +256,7 @@ function IntegrationDialog({ integration, ready, onClose, onSaved, onRemove, tak
       await apiService.modsAdd();
       toast.success("The package manager is added.");
       onClose();
-      history.push("/integrations/mods");
+      history.push("/mods");
     } catch (e) {
       setError(reason(e));
       setBusy(false);
@@ -408,7 +408,7 @@ export default function Integrations() {
     const q = new URLSearchParams(location.search);
     if (q.get("connected")) toast.success(`Connected "${q.get("connected")}"`);
     if (q.get("oauth_error")) toast.error(`Could not connect: ${q.get("oauth_error")}`);
-    if (q.get("connected") || q.get("oauth_error")) history.replace("/integrations");
+    if (q.get("connected") || q.get("oauth_error")) history.replace("/connections");
   }, [location.search, history]);
 
   const remove = async (i) => {
@@ -438,16 +438,16 @@ export default function Integrations() {
           <thead><tr><th>Name</th><th>Kind</th><th /></tr></thead>
           <tbody>
             {obsidian?.connected && (
-              <IntegrationRow to="/integrations/obsidian" icon="folder" name="Obsidian" kind={`Obsidian vault (${obsidian.vault?.database})`}
-                state={obsidianState(obsidian)} updates={waiting.obsidian} onOpen={() => history.push("/integrations/obsidian")} />
+              <IntegrationRow to="/connections/obsidian" icon="folder" name="Obsidian" kind={`Obsidian vault (${obsidian.vault?.database})`}
+                state={obsidianState(obsidian)} updates={waiting.obsidian} onOpen={() => history.push("/connections/obsidian")} />
             )}
             {paprika?.connected && (
-              <IntegrationRow className="pk-open" to="/integrations/paprika" icon="plug" name="Paprika" kind={`Paprika pantry and groceries (${paprika.email})`}
-                state={paprikaState(paprika)} updates={waiting.paprika} onOpen={() => history.push("/integrations/paprika")} />
+              <IntegrationRow className="pk-open" to="/connections/paprika" icon="plug" name="Paprika" kind={`Paprika pantry and groceries (${paprika.email})`}
+                state={paprikaState(paprika)} updates={waiting.paprika} onOpen={() => history.push("/connections/paprika")} />
             )}
             {mods?.added && (
-              <IntegrationRow className="mods-open" to="/integrations/mods" icon="folder" name="Package manager" kind="Vellum's mods for the linked tablets"
-                state={modsState(mods)} updates={mods.tablets.reduce((n, t) => n + t.upgrades, 0)} onOpen={() => history.push("/integrations/mods")} />
+              <IntegrationRow className="mods-open" to="/mods" icon="folder" name="Package manager" kind="Vellum's mods for the linked tablets"
+                state={modsState(mods)} updates={mods.tablets.reduce((n, t) => n + t.upgrades, 0)} onOpen={() => history.push("/mods")} />
             )}
             {list.filter((i) => i.Provider !== "obsidianfiles").map((i) => (
               // opens like the rows above: a click on the row, or its name for the keyboard; Remove is inside

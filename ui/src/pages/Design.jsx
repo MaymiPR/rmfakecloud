@@ -77,6 +77,10 @@ export default function Design() {
           <Switch checked={away} onChange={setAway} label="Pretend the tablet is away" />
         </Row>
         <div data-action><Action key={away ? "away" : "here"} label="Back up now" spec={backup} small /></div>
+        <div data-danger><Action label="Unpair the demo" variant="danger" small spec={{
+          kind: "unpair", danger: true, title: "Unpair the demo tablet?", does: "A demo: nothing is unpaired.",
+          tablet: "Nothing on a tablet changes", go: "Unpair", run: async () => ({ done: "Unpaired the demo" }),
+        }} /></div>
       </Group>
 
       <Label>Progress and results</Label>
