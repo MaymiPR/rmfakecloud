@@ -57,3 +57,6 @@
   .cn-page .k-row > .main { flex: 1 1 220px; }
   .cn-page .k-row.keep { flex-wrap: nowrap; }
 }
+
+.cn-h3 { font-size: var(--fs-md); margin: var(--s-6) 0 var(--s-2); }
+.cn-dialog-list { max-height: 320px; overflow: auto; margin-top: var(--s-3); }

@@ -43,10 +43,27 @@ def run(area):
         exec(compile(f.read(), path, "exec"), globals())
 
 
+# The areas share one namespace, so a later area can use what an earlier one made. A name the runner or the fixture
+# made is not theirs to take: a top-level `row = ...` in one area once replaced the fixture's row() helper, and an
+# area further on failed for it. After each area, every such name must still be the same object. The guard's own
+# names start with _e2e_, which no area uses.
+def _e2e_names():
+    return {k: v for k, v in globals().items() if not k.startswith("__") and k not in ("area", "_e2e_fixed")}
+
+
+def _e2e_guard(area, fixed):
+    taken = sorted(k for k, v in fixed.items() if globals().get(k, fixed) is not v)
+    if taken:
+        print("FAIL the %s area took a name the runner or the fixture made: %s; give it a name of its own" % (area, ", ".join(taken)))
+        sys.exit(1)
+
+
 with sync_playwright() as p:
     run("fixture")
+    _e2e_fixed = _e2e_names()
     for area in AREAS:
         run(area)
+        _e2e_guard(area, _e2e_fixed)
 
     # refused on purpose above: a local folder from the web ui, a wrong Obsidian setup URI, a wrong Paprika password,
     # a tablet link to a public address and to an address where nothing answers, the stand-in answer to the confirmed

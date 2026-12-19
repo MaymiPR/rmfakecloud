@@ -285,100 +285,97 @@ check(page.locator(".tablet-overview .k-tile[aria-label=Software] .v").inner_tex
 shot("tablet-closed")
 page.locator("button.ob-nav", has_text="Cloud").click()
 page.wait_for_url("**/cloud", timeout=15000)
-check(marks("Patches") == ["Changed"] and page.locator(".crumbs", has_text="Cloud").count() == 1 and page.get_by_role("button", name="Back").count() == 1, "a folder opens as a page of its own, under the tablet, with Back")
+page.locator(".tools-tab .k-status").first.wait_for(timeout=15000)
+check(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^Home cloud patches$"))).locator(".k-status").all_inner_texts() == ["Changed"] and page.locator(".crumbs", has_text="Cloud").count() == 1 and page.get_by_role("button", name="Back").count() == 1, "a folder opens as a page of its own, under the tablet, with Back")
 page.reload()
-page.locator(".tablet-section").wait_for(timeout=15000)
-check(marks("Patches") == ["Changed"], "a folder's page has its own address: a reload stays on it")
+page.locator(".tools-tab .k-status").first.wait_for(timeout=15000)
+check(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^Home cloud patches$"))).locator(".k-status").all_inner_texts() == ["Changed"], "a folder's page has its own address: a reload stays on it")
 page.get_by_role("button", name="Back").click()
 page.get_by_text("15 to 16.").wait_for(timeout=15000)
 check(page.locator(".ob-row", has_text="Link software").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update of the link's software, with one Update button")
-cloud = folder("Cloud")
-check(marks("Patches") == ["Changed"] and cloud.get_by_role("button", name="Reinstall", exact=True).count() == 0 and cloud.get_by_role("button", name="Install", exact=True).count() == 0, "while the link is older, the pieces show their state only")
-iface = folder("Interface")
-# the optional pieces open in place, under Interface: no link to the package manager, and while the link is
-# older they show their state only
-iface.get_by_role("heading", name="Extras").wait_for(timeout=15000)
-check(iface.get_by_role("link", name="Choose").count() == 0 and iface.locator("a[href*='/mods']").count() == 0 and iface.locator(".mark.bad").count() == 0,
-      "Extras is a list on the tablet's page, not a way to the mods, and a piece not installed is no fault")
+# the Tools tab: the older Cloud, Interface and Tools folders open it; rows in the kit, each its title, state and buttons
+TOOLS_ROW = lambda title: page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(title))))
+tmarks = lambda title: [t.strip() for t in TOOLS_ROW(title).locator(".k-status").all_inner_texts()]
+tbuttons = lambda title: [b.strip() for b in TOOLS_ROW(title).get_by_role("button").all_inner_texts()]
+tab = folder("Tools")
+tab.locator(".tools-tab").wait_for(timeout=15000)
+check(tmarks("Home cloud patches") == ["Changed"] and tab.get_by_role("button", name="Reinstall", exact=True).count() == 0 and tab.get_by_role("button", name="Install", exact=True).count() == 0
+      and tab.locator(".k-notice", has_text="link software").count() == 1, "while the link is older, the pieces show their state only, and one line says why")
+check(tab.locator("a[href*='/mods']").count() == 0 and tab.locator(".k-dot.bad").count() == 0, "Extras is a list on the Tools tab, not a way to the mods, and an extra not installed is no fault")
+check(folder("Cloud").locator(".tools-tab").count() == 1 and folder("Interface").locator(".tools-tab").count() == 1, "the older Cloud and Interface addresses open the Tools tab")
 mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
-cloud = folder("Cloud")
+tab = folder("Tools")
 page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
-patchrow = cloud.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Patches$")))
-check([b.strip() for b in patchrow.get_by_role("button").all_inner_texts()] == ["Reinstall patches"] and marks("Patches") == ["Installed"] and patchrow.locator(".mark.good").count() == 1, "installed at the pinned version: Installed in green, with a quiet Reinstall patches")
-check("Reinstall reapplies the Home cloud patches only." in patchrow.inner_text(), "Reinstall patches says in one line that it covers the Home cloud patches only")
-check(cloud.locator(".ob-row", has_text="Cloud proxy").locator("button.quiet", has_text="Reconnect").count() == 1, "the cloud proxy keeps a quiet Reconnect for after a software update")
-check(cloud.get_by_role("heading", name="Cloud connection").count() == 1 and cloud.locator(".ob-row", has_text="Sync").get_by_role("button", name="Sync now").count() == 1, "Cloud has Sync with Sync now, then the cloud connection")
-# Sync now: the server tells the tablet to sync; an asleep one is said so
+patchrow = TOOLS_ROW("Home cloud patches")
+check(tbuttons("Home cloud patches") == ["Reinstall"] and tmarks("Home cloud patches") == ["Installed"] and patchrow.locator(".k-dot.ok").count() == 1, "installed at the pinned version: Installed in green, with a quiet Reinstall")
+check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync now"] and TOOLS_ROW("Health check").get_by_role("button", name="Check now").count() == 1,
+      "the Tools tab opens on the health check, then Syncing with Sync now and Reconnect for after a software update")
+check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three groups: %s" % tab.locator(".k-label").all_text_contents())
+check("command" not in tab.inner_text().lower(), "the Tools tab never says command")
+# Sync now: the server tells the tablet to sync, with no dialog; an asleep one is said so
 synced = []
 page.route("**/ui/api/devices/*/sync", lambda r: (synced.append(r.request.method), r.fulfill(status=409, content_type="application/json", body=json.dumps({"error": "The tablet is not connected now. It syncs as it wakes."}))))
-cloud.get_by_role("button", name="Sync now").click()
-page.get_by_text("It syncs as it wakes").wait_for(timeout=10000)
-check(synced == ["POST"], "Sync now asks the server once and says when the tablet is asleep: %s" % synced)
+TOOLS_ROW("Syncing").get_by_role("button", name="Sync now").click()
+page.locator(".k-result", has_text="It syncs as it wakes").wait_for(timeout=10000)
+check(synced == ["POST"] and page.locator("dialog[open]").count() == 0, "Sync now asks the server once, without a dialog, and says when the tablet is asleep: %s" % synced)
 page.unroute("**/ui/api/devices/*/sync")
-# Reinstall patches: asked first, then the patches are written again
+# Reinstall: asked first, with what the tablet will do, then the patches are written again
 patch_calls = []
-page.route("**/actions/install-patches*", lambda r: (patch_calls.append((r.request.method, r.request.url)), r.fulfill(status=200, content_type="application/json", body=json.dumps({"steps": [{"kind": "write", "path": "/home/root/a"}]} if r.request.method == "GET" else {}))))
-patchrow.get_by_role("button", name="Reinstall patches").click()
+page.route("**/actions/install-patches*", lambda r: (patch_calls.append((r.request.method, r.request.url)), r.fulfill(status=200, content_type="application/json", body="{}")))
+patchrow.get_by_role("button", name="Reinstall").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check("Reinstall the patches?" in asked and not any(m == "POST" for m, u in patch_calls), "Reinstall patches asks first, and runs nothing when declined")
+check("Reinstall Home cloud patches?" in asked and "restarts its app once" in asked and not any(m == "POST" for m, u in patch_calls), "Reinstall asks first, says the app restarts, and runs nothing when declined: %s" % asked)
 page.unroute("**/actions/install-patches*")
-# the owner's Rust tools in their place: installed at their own version, with no Re-apply, Update or Install that
+# the owner's Rust tools in their place: installed at their own version, with no Reconnect, Update or Install that
 # would put the Go proxy or the shell triple-tap over them
 original = dict(mine["pieces"])
 mine["pieces"].update({"proxy": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "rmfakecloud-proxy-rs"},
                        "tripletap": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
-proxyrow = folder("Cloud").locator(".ob-row", has_text="Cloud proxy")
+tab = folder("Tools")
 page.get_by_text("By rmfakecloud-proxy-rs.").wait_for(timeout=15000)
-check(proxyrow.get_by_role("button").count() == 0 and "Version 1.0.0." in proxyrow.text_content(), "the Rust proxy shows its own version and no button that would replace it")
-taprow = folder("Interface").locator(".state-row", has=page.locator("strong").filter(has_text=re.compile("^Triple-tap$")))
+check(TOOLS_ROW("Cloud proxy").get_by_role("button").count() == 0 and "Version 1.0.0." in TOOLS_ROW("Cloud proxy").text_content() and TOOLS_ROW("Reconnect").get_by_role("button").count() == 0,
+      "the Rust proxy shows its own version and no button that would replace it")
 page.get_by_text("run xovi-tripletap repair on the tablet").wait_for(timeout=15000)
-check(taprow.get_by_role("button").count() == 0 and marks("Triple-tap") == ["Installed"],
+check(TOOLS_ROW("Triple-tap").get_by_role("button").count() == 0 and tmarks("Triple-tap") == ["Installed"],
       "the Rust triple-tap has its own row in Extras, with no button that would replace it, and says when it wants its repair")
 mine["pieces"] = original
-# each piece's config.qml, checked against the token the server keeps: Repair is on that piece's own row, offered
-# only when its token is refused; Cloud keeps the cloud connection alone
+# each extra's settings on the tablet, checked against the token the server keeps: Repair is on that extra's own row,
+# offered only when its token is refused
 mine["configs"] = {"homecloud": {"state": "ok"}, "rmobsidian": {"state": "ok"}, "rmpaprika": {"state": "refused"}}
 mine["pieces"].update({"obsidian": {"state": "current", "installed": "1a2b3c4d", "pinned": "1a2b3c4d"}, "paprika": {"state": "current", "installed": "0.4.0", "pinned": "0.4.0"}})
-cloud = folder("Cloud")
-page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
-groups = [h.strip() for h in cloud.locator("h2").all_inner_texts()]
-check(groups == ["Cloud connection"] and marks("Patches") == ["Connected"] and cloud.locator(".ob-row", has_text="rMPaprika app").count() == 0, "Cloud holds the cloud connection only: %s" % groups)
-iface = folder("Interface")
+tab = folder("Tools")
 page.get_by_text("The tablet's token no longer works.").wait_for(timeout=15000)
-vault = iface.locator(".state-row", has=page.locator("strong").filter(has_text=re.compile("^Send to vault$")))
-paprika = iface.locator(".state-row", has=page.locator("strong").filter(has_text=re.compile("^rMPaprika app$")))
-check(marks("rMPaprika app") == ["Token refused"] and marks("Send to vault") == ["Connected"] and vault.get_by_role("button").count() == 0,
-      "a working token says Connected with no button, a refused one Token refused: %s %s" % (marks("Send to vault"), marks("rMPaprika app")))
+check(tmarks("Home cloud patches") == ["Connected"] and tmarks("rMPaprika app") == ["Token refused"] and tmarks("Send to vault") == ["Connected"] and TOOLS_ROW("Send to vault").get_by_role("button").count() == 0,
+      "a working token says Connected with no button, a refused one Token refused: %s %s" % (tmarks("Send to vault"), tmarks("rMPaprika app")))
 repaired = []
 page.route("**/actions/repair-config*", lambda r: (repaired.append(r.request.url), r.fulfill(status=200, content_type="application/json", body='{"client": "rmpaprika", "restarted": true, "mods": true}')))
-paprika.get_by_role("button", name="Repair").click()
-page.get_by_text("rMPaprika app repaired").wait_for(timeout=10000)
-check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair of a refused token is one click on that piece's row and names its client: %s" % repaired)
+TOOLS_ROW("rMPaprika app").get_by_role("button", name="Repair").click()
+page.locator("dialog[open]").get_by_role("button", name="Repair").click()
+page.locator(".k-result", has_text="rMPaprika app repaired").wait_for(timeout=10000)
+check(len(repaired) == 1 and repaired[0].endswith("client=rmpaprika"), "Repair of a refused token is on that extra's row, asked once, and names its client: %s" % repaired)
 shot("tablet-pieces")
 page.unroute("**/actions/repair-config*")
 mine.pop("configs")
-# Install, Remove and Update all, each on the tablet's page: Update all only for installed pieces with an update,
-# one confirmation naming them and their versions, one restart, and never a piece that is not installed
+# Install, Remove and Update all, each on the Tools tab: Update all only for installed extras with an update, one
+# confirmation naming them and their versions, one restart, and never an extra that is not installed
 mine["pieces"].update({"obsidian": {"state": "update", "installed": "1a2b3c4d", "pinned": "5e6f7a8b"}, "paprika": {"state": "none", "installed": "", "pinned": "0.4.0"},
                        "converter": {"state": "update", "installed": "07b208e5", "pinned": "99aa88bb"}})
 mine["system"] = {"os": "3.29.1.0", "webui": "false", "converter": "active"}
-iface = folder("Interface")
+tab = folder("Tools")
 page.get_by_text("Needs the USB web interface on").wait_for(timeout=15000)
-paprika = iface.locator(".state-row", has=page.locator("strong").filter(has_text=re.compile("^rMPaprika app$")))
-convert = iface.locator(".state-row", has=page.locator("strong").filter(has_text=re.compile("^Convert$")))
-check(marks("rMPaprika app") == ["Not installed"] and paprika.locator(".mark.bad").count() == 0 and paprika.get_by_role("button", name="Install").count() == 1,
-      "a piece not installed says so without a fault, with Install on its row")
-check(convert.get_by_role("button", name="Remove").count() == 1 and convert.get_by_role("button", name="Update").count() == 1, "Convert has its Update and its Remove on its row")
+check(tmarks("rMPaprika app") == ["Not installed"] and TOOLS_ROW("rMPaprika app").locator(".k-dot.bad").count() == 0 and tbuttons("rMPaprika app") == ["Install"],
+      "an extra not installed says so without a fault, with Install on its row")
+check(tbuttons("Convert") == ["Remove", "Update"], "Convert has its Remove and its Update on its row: %s" % tbuttons("Convert"))
 pieces_ran = []
 page.route("**/actions/install-*", lambda r: (pieces_ran.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, content_type="application/json", body="{}")))
-iface.locator(".state-row", has=page.locator("strong").filter(has_text=re.compile("^Update all$"))).get_by_role("button", name="Update all").click()
+TOOLS_ROW("2 updates for extras").get_by_role("button", name="Update all").click()
 asked = page.locator("dialog[open]").inner_text()
-page.locator("dialog[open]").get_by_role("button", name="Update all and restart").click()
-page.get_by_text("Updated Send to vault, Convert").wait_for(timeout=15000)
-check("Send to vault 1a2b3c4d to 5e6f7a8b" in asked and "Convert 07b208e5 to 99aa88bb" in asked and "restarts once" in asked and "rMPaprika" not in asked,
-      "Update all names each installed piece with an update and its versions, and none that is not installed: %s" % asked)
-check(pieces_ran == ["install-obsidian?later=true", "install-converter"], "one run: each piece but the last written without a restart, the last one restarts once: %s" % pieces_ran)
+page.locator("dialog[open]").get_by_role("button", name="Update all").click()
+page.locator(".k-result", has_text="Updated Send to vault, Convert").wait_for(timeout=15000)
+check("Send to vault 1a2b3c4d to 5e6f7a8b" in asked and "Convert 07b208e5 to 99aa88bb" in asked and "restarts its app once, after the last" in asked and "rMPaprika" not in asked,
+      "Update all names each installed extra with an update and its versions, and none that is not installed: %s" % asked)
+check(pieces_ran == ["install-obsidian?later=true", "install-converter"], "one run: each extra but the last written without a restart, the last one restarts once: %s" % pieces_ran)
 page.unroute("**/actions/install-*")
 for k in ("obsidian", "paprika", "converter"):
     del mine["pieces"][k]
@@ -392,19 +389,20 @@ check("Running now" in krow("3.29.1.0").inner_text(), "before its system is read
 mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor": "3.29", "templatesStale": True, "fontsStale": False})
 mine["pieces"]["patches"] = {"state": "none", "installed": "", "pinned": "66f8b58b"}
 mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": False}}
-cloud = folder("Cloud")
+tab = folder("Tools")
 page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
-check(cloud.get_by_role("button", name="Reconnect").count() == 1, "on software not tested only the interface patches wait for Install anyway; the rest runs")
-patches = page.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Patches$")))
+check(TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").count() == 1, "on software not tested only the interface patches wait for Install anyway; the rest runs")
+patches = TOOLS_ROW("Home cloud patches")
 check(patches.get_by_role("button").count() == 0, "while Install anyway is off, the patches wait on software they were not tested on, with no button")
 # Install anyway, once the server offers it
 mine["anyway"] = True
-folder("Cloud")
+folder("Tools")
 page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
 check(patches.get_by_text("Did not work on 3.30.0.1: put back.").count() == 1, "a trial that was put back is remembered in the row")
 patches.get_by_role("button", name="Install anyway").click()
 dialog = page.locator("dialog[open]")
 dialog.get_by_text("The entry may not appear, or the interface may not start").wait_for(timeout=5000)
+check("restarts its app once" in dialog.inner_text(), "Install anyway says what the tablet will do")
 shot("anyway")
 dialog.get_by_role("button", name="Cancel").click()
 mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": True}}
@@ -450,7 +448,7 @@ def answer_events(r):
     q = r.request.url
     older_asks.append(q)
     if "before=" in q:
-        return r.fulfill(status=200, content_type="application/json", body='[{"at": "2020-01-02T09:14:00Z", "kind": "sync", "title": "Synced 3 documents", "cause": "They changed on the tablet.", "mood": "ok"}]')
+        return r.fulfill(status=200, content_type="application/json", body='[{"at": "2020-01-02T09:14:00Z", "kind": "sync", "title": "An older sync, from 2020", "cause": "They changed on the tablet.", "mood": "ok"}]')
     first = [{"at": "2026-01-01T12:00:%02dZ" % (i % 60), "kind": "sync", "title": "Synced %d documents" % i, "cause": "A test.", "mood": "ok"} for i in range(50)]
     r.fulfill(status=200, content_type="application/json", body=json.dumps(first))
 page.route("**/ui/api/tablets/*/events*", answer_events)
@@ -458,7 +456,9 @@ page.reload()
 happened.locator(".k-tl li.ev").first.wait_for(timeout=15000)
 check(happened.locator(".k-tl li.ev").count() == 50 and "Synced 49 documents" in happened.inner_text(), "What happened lists a page of 50 events")
 happened.get_by_role("button", name="Show older").click()
-happened.get_by_text("Synced 3 documents").wait_for(timeout=10000)
+# a title no event of the first page has, so the wait ends only once the older page is shown
+happened.get_by_text("An older sync, from 2020", exact=True).wait_for(timeout=10000)
+happened.get_by_role("button", name="Show older").wait_for(state="detached", timeout=10000)
 check(any("before=2026-01-01T12%3A00%3A49Z" in q for q in older_asks) and happened.get_by_role("button", name="Show older").count() == 0
       and "2020" in happened.locator(".k-tl li.day").last.inner_text(),
       "Show older asks for the events before the oldest shown, labels their day with its year, and goes once none are left: %s" % older_asks)
@@ -553,24 +553,23 @@ check(page.locator("dialog[open]").count() == 0 and health_asks == ["POST", "POS
 page.unroute("**/ui/api/tablets/*/health")
 page.go_back()
 page.locator("button.ob-nav", has_text="Cloud").wait_for(timeout=15000)
-interface = folder("Interface")
-check(marks("reMarkable UI") == ["Running"] and marks("Mods") == ["Running"] and "xovi 0.3.3" in interface.inner_text() and marks("Hash table") == ["Matches"] and "Built for 3.29.1.0." in interface.inner_text() and "qt-resource-rebuilder 19.0.1." in interface.inner_text(), "Interface says the interface and the mods run and the hash table matches the tablet's software")
-check(interface.locator(".ob-row", has_text="AppLoad").count() == 0, "a row for what the tablet does not have is hidden")
-columns = page.evaluate("() => [...new Set([...document.querySelectorAll('.tablet-section .state-st')].map((e) => Math.round(e.getBoundingClientRect().left)))]")
-check(len(columns) == 1, "on a folder's page, every row's state starts in one column: %s" % columns)
-# Restart, for the interface and for the mods: asked first, since every start counts against the tablet's limit
+tab = folder("Tools")
+check(tmarks("Restart its app") == ["Running"] and tmarks("Run without mods") == ["Mods: running"] and "xovi 0.3.3" in tab.inner_text() and tmarks("Mods stopped loading") == ["Matches"] and "Built for 3.29.1.0." in tab.inner_text() and "qt-resource-rebuilder 19.0.1." in tab.inner_text(),
+      "When something is off says the app and the mods run and their index matches the tablet's software")
+check("AppLoad" not in tab.inner_text(), "what the tablet does not have is not shown")
+# Restart its app: asked first, since every start counts against the tablet's limit
 restarts = []
 page.route("**/actions/restart", lambda r: (restarts.append(r.request.method), r.fulfill(status=200, content_type="application/json", body='{"mods": true}')))
-interface.locator(".ob-row", has_text="reMarkable UI").get_by_role("button", name="Restart").click()
+TOOLS_ROW("Restart its app").get_by_role("button", name="Restart").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check("Restart the reMarkable UI?" in asked and restarts == [], "Restart asks first, and does nothing when declined")
-interface.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Mods$"))).get_by_role("button", name="Restart").click()
+check("app?" in asked and "The screen goes blank for about 20 seconds." in asked and restarts == [], "Restart asks first, says what the tablet does, and does nothing when declined: %s" % asked)
+TOOLS_ROW("Restart its app").get_by_role("button", name="Restart").click()
 page.locator("dialog[open]").get_by_role("button", name="Restart").click()
-page.get_by_text("The interface restarts").wait_for(timeout=10000)
-check(restarts == ["POST"], "confirmed, the mods' Restart runs the link's restart once: %s" % restarts)
+page.locator(".k-result", has_text="Its app restarted").wait_for(timeout=10000)
+check(restarts == ["POST"], "confirmed, Restart runs the link's restart once: %s" % restarts)
 page.unroute("**/actions/restart")
-# Stop the mods, Rebuild the hash table and the sleep screen: each asked first; a tool's output shows in a dialog
+# Run without mods, Rebuild and the sleep screen: each asked first; a tool's output shows in a dialog
 acted = []
 def answer_act(r):
     acted.append((r.request.method, r.request.url.split("/tablets/")[1]))
@@ -580,59 +579,57 @@ page.route("**/actions/stock-start", answer_act)
 page.route("**/actions/rebuild-hashtable", answer_act)
 page.route("**/actions/sleep-screen-reset", answer_act)
 page.route("**/sleep-screen", answer_act)
-modsrow = interface.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Mods$")))
-modsrow.get_by_role("button", name="Stop").click()
+TOOLS_ROW("Run without mods").get_by_role("button", name="Run without").click()
 asked = page.locator("dialog[open]").inner_text()
-page.locator("dialog[open]").get_by_role("button", name="Stop the mods").click()
-page.get_by_text("The interface runs without the mods").wait_for(timeout=10000)
-check("until its next restart" in asked and acted[-1] == ("POST", device + "/actions/stock-start"), "Stop asks first, then starts the interface without the mods: %s" % acted)
-interface.locator(".ob-row", has_text="Hash table").get_by_role("button", name="Rebuild").click()
+page.locator("dialog[open]").get_by_role("button", name="Run without").click()
+page.locator(".k-result", has_text="It runs without the mods").wait_for(timeout=10000)
+check("until its next restart" in asked and acted[-1] == ("POST", device + "/actions/stock-start"), "Run without asks first, then starts the app without the mods: %s" % acted)
+TOOLS_ROW("Mods stopped loading").get_by_role("button", name="Rebuild").click()
 asked = page.locator("dialog[open]").inner_text()
-page.locator("dialog[open]").get_by_role("button", name="Rebuild and restart").click()
+page.locator("dialog[open]").get_by_role("button", name="Rebuild").click()
 page.locator("dialog[open]").get_by_label("Output").wait_for(timeout=10000)
 check("passcode" in asked and "[qtrb] hashtab saved" in page.locator("dialog[open]").inner_text(), "Rebuild says the tablet asks for its passcode, then shows what the tool printed")
 page.locator("dialog[open]").get_by_role("button", name="Close").click()
 png = b"\x89PNG\r\n\x1a\n" + b"made up picture"
-interface.get_by_label("Sleep screen picture").set_input_files(files=[{"name": "sleep.png", "mimeType": "image/png", "buffer": png}])
+tab.get_by_label("Sleep screen picture").set_input_files(files=[{"name": "sleep.png", "mimeType": "image/png", "buffer": png}])
 asked = page.locator("dialog[open]").inner_text()
-page.locator("dialog[open]").get_by_role("button", name="Set and restart").click()
-page.get_by_text("Sleep screen set").wait_for(timeout=10000)
-check("sleep.png" in asked and acted[-1] == ("PUT", device + "/sleep-screen"), "Choose sends the PNG once confirmed: %s" % acted)
+page.locator("dialog[open]").get_by_role("button", name="Use it").click()
+page.locator(".k-result", has_text="Sleep screen set").wait_for(timeout=10000)
+check("sleep.png" in asked and "restarts its app once" in asked and acted[-1] == ("PUT", device + "/sleep-screen"), "Change sends the PNG once confirmed: %s" % acted)
 n = len(acted)
-interface.locator(".ob-row", has_text="Sleep screen").get_by_role("button", name="Reset").click()
+TOOLS_ROW("Sleep screen").get_by_role("button", name="Use its own").click()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check(len(acted) == n, "Reset asks first, and does nothing when declined")
+check(len(acted) == n, "Use its own asks first, and does nothing when declined")
 for r in ["**/actions/stock-start", "**/actions/rebuild-hashtable", "**/actions/sleep-screen-reset", "**/sleep-screen"]:
     page.unroute(r)
 shot("tablet-interface")
-# Tools, Keep awake: off unless the server says so; on, it waits for the first poke and says what it costs;
-# on but not reaching the tablet, its line says why and the switch can still turn it off
+# Keep awake: off unless the server says so; on, it waits for the first poke and says what it costs; on but not
+# reaching the tablet, its line says why and the switch can still turn it off
 mine["keepAwake"] = {"on": False, "awake": False, "at": 0, "pen": "", "error": ""}
-tools = folder("Tools")
-awake_row = tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Keep awake$")))
+tab = folder("Tools")
+awake_row = TOOLS_ROW("Keep awake")
 awake_switch = awake_row.get_by_role("switch", name="Keep awake")
-check(not awake_switch.is_checked() and "The tablet does not go to sleep. Uses more battery. No sleep screen, so no passcode prompt." in awake_row.inner_text(), "Keep awake is off, with what it does and what it costs")
+check(not awake_switch.is_checked() and "It never sleeps. Uses more battery, and skips the sleep screen and passcode." in awake_row.inner_text(), "Keep awake is off, with what it does and what it costs")
 sets, polls = [], []
 page.route("**/keep-awake", lambda r: (sets.append(r.request.post_data), r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": json.loads(r.request.post_data)["on"], "awake": False, "at": 0, "pen": "", "error": ""}))) if r.request.method == "PUT"
            else (polls.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps({"on": True, "awake": True, "at": 1, "pen": "event2", "error": ""}))))
-awake_switch.click()
+awake_row.locator(".k-switch").click()
 page.wait_for_function("() => [...document.querySelectorAll('[role=switch]')].some((s) => s.getAttribute('aria-label') === 'Keep awake' && s.checked && !s.disabled)", timeout=10000)
 check(sets == ['{"on":true}'] and len(polls) >= 1 and awake_switch.is_checked(), "on: one request, then read back until the tablet is awake: %s %s" % (sets, polls))
-awake_switch.click()
+awake_row.locator(".k-switch").click()
 page.wait_for_function("() => [...document.querySelectorAll('[role=switch]')].some((s) => s.getAttribute('aria-label') === 'Keep awake' && !s.checked && !s.disabled)", timeout=10000)
 check(sets[-1] == '{"on":false}', "off is one request, with nothing read after it: %s" % sets)
 page.unroute("**/keep-awake")
 mine["keepAwake"] = {"on": True, "awake": False, "at": 0, "pen": "", "error": "The tablet is not reachable: wake it, then try again."}
 page.get_by_text("Not awake now: The tablet is not reachable").wait_for(timeout=20000)
 check(awake_switch.is_checked() and awake_switch.is_enabled(), "on but not awake: the line says why, and the switch can turn it off")
-# a running Paprika timer holds the tablet awake apart from the switch: a line says until when, and goes with it
+# a running Paprika timer holds the tablet awake apart from the switch: its line says until when, and goes with it
 held = int(time.time()) + 600
 mine["keepAwake"] = {"on": False, "awake": True, "at": 1, "pen": "event2", "error": "", "heldUntil": held}
-timer_row = tools.locator(".state-row", has_text="Paprika timer")
-timer_row.wait_for(timeout=20000)
-check("Kept awake by a Paprika timer until " in timer_row.inner_text() and not awake_switch.is_checked(), "a Paprika timer's hold has its own line, and the switch stays off")
+awake_row.get_by_text("Kept awake by a Paprika timer until ").wait_for(timeout=20000)
+check(not awake_switch.is_checked(), "a Paprika timer's hold has its own line, and the switch stays off")
 mine["keepAwake"] = {"on": False, "awake": False, "at": 0, "pen": "", "error": "", "heldUntil": 0}
-timer_row.wait_for(state="detached", timeout=20000)
+awake_row.get_by_text("Kept awake by a Paprika timer until ").wait_for(state="detached", timeout=20000)
 del mine["keepAwake"]
 # Manage, Unpair of a linked tablet: its confirmation says the tablet is told and its interface restarts once
 unpairs = []
@@ -642,26 +639,51 @@ asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
 check("The tablet is told now" in asked and "Its interface restarts once" in asked and unpairs == [], "a linked tablet's Unpair says its interface restarts once, and Cancel unpairs nothing: %s" % asked)
 page.unroute("**/ui/api/devices/*")
-# Tools: the system partition mods' Re-enable, xovi's Debug, and Uninstall Vellum, whose button names what goes
-tools = folder("Tools")
-check(all(tools.locator(".ob-row", has_text=n).count() == 1 for n in ["System partition mods", "xovi-extensions", "Vellum"]), "Tools has Re-enable, Debug and Uninstall where the tablet has Vellum and xovi")
+# Tools, When something is off: set up the mods' system files again, collect for a bug report, and remove the mod
+# installer, whose button names what goes
+tab = folder("Tools")
+check(all(TOOLS_ROW(n).count() == 1 for n in ["After a software update", "For a bug report", "Mod installer", "Before a software update"]), "When something is off has each tool where the tablet has the mods")
+check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off"], "the Tools tab's four groups, in order: %s" % tab.locator(".k-label").all_text_contents())
 removed = []
 page.route("**/actions/vellum-uninstall*", lambda r: (removed.append(r.request.url.split("/actions/")[1]), r.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "output": "removed"}))))
-tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Vellum$"))).get_by_role("button", name="Uninstall").click()
+TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
 sheet = page.locator("dialog[open]")
-check(sheet.get_by_role("button", name="Remove Vellum", exact=True).count() == 1, "the mods stay unless chosen")
-sheet.get_by_role("radio", name=re.compile("Remove the mods too")).click()
-check(sheet.get_by_role("button", name="Remove Vellum and its mods").count() == 1, "with the mods, the button says they go too")
+check(sheet.get_by_role("button", name="Remove Vellum", exact=True).count() == 1 and "No restart." in sheet.inner_text(), "the mods stay unless chosen, and then nothing restarts")
+sheet.get_by_role("checkbox", name="Remove the mods too").click()
+check(sheet.get_by_role("button", name="Remove Vellum and its mods").count() == 1 and "restarts its app once" in sheet.inner_text(), "with the mods, the button says they go too, and the line says the app restarts")
 sheet.get_by_role("button", name="Cancel").click()
 check(removed == [], "Cancel removes nothing")
-tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^Vellum$"))).get_by_role("button", name="Uninstall").click()
-page.locator("dialog[open]").get_by_role("radio", name=re.compile("Remove the mods too")).click()
+TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()
+check(page.locator("dialog[open]").get_by_role("button", name="Remove Vellum", exact=True).count() == 1, "opened again, the mods stay unless chosen again")
+page.locator("dialog[open]").get_by_role("checkbox", name="Remove the mods too").click()
 page.locator("dialog[open]").get_by_role("button", name="Remove Vellum and its mods").click()
 page.locator("dialog[open]").get_by_label("Output").wait_for(timeout=10000)
 check(removed == ["vellum-uninstall-all?confirmed=vellum-uninstall-all"], "confirmed, the request names the action again: %s" % removed)
 page.locator("dialog[open]").get_by_role("button", name="Close").click()
 page.unroute("**/actions/vellum-uninstall*")
+# the health check heads the Tools tab too; a fix there brings its own row into view and runs nothing
+healthy = []
+page.route("**/ui/api/tablets/*/health", lambda r: (healthy.append(r.request.method), r.fulfill(status=200, content_type="application/json", body=json.dumps({"checkedAt": "2026-12-18T10:00:00Z", "problems": [
+    {"id": "hashtable-old", "title": "The hash table is for other software", "cause": "It was built for 3.28.0.1; the tablet runs 3.29.1.0.", "fix": {"action": "rebuild-hashtable", "label": "Rebuild"}}]}))))
+tab = folder("Tools")
+check(tab.locator(".tablet-health, .k-label").first.evaluate("e => e.classList.contains('tablet-health')"), "the Tools tab opens on the health check")
+tab.locator(".tablet-health").get_by_role("button", name="Check now").click()
+fixes = tab.locator(".tablet-health").get_by_role("button", name="Rebuild")
+fixes.wait_for(timeout=10000)
+fixes.click()
+page.wait_for_timeout(800)
+check(page.locator("dialog[open]").count() == 0 and healthy == ["POST"] and page.locator("#tools-off").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }"),
+      "a health fix on the Tools tab brings its row into view and runs nothing: %s" % healthy)
+page.unroute("**/ui/api/tablets/*/health")
 shot("tablet-tools")
+# on a phone, 375 px: every row fits, nothing runs off the side
+page.set_viewport_size({"width": 375, "height": 812})
+tab = folder("Tools")
+TOOLS_ROW("Mod installer").wait_for(timeout=15000)
+wide = page.evaluate("() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.tools-tab .k-row')].map((r) => Math.ceil(r.getBoundingClientRect().right))].filter((w) => w > 375)")
+check(wide == [], "at 375 px the Tools tab fits the screen: %s" % wide)
+shot("tablet-tools-375")
+page.set_viewport_size({"width": 1280, "height": 800})
 osgroup = folder("Software")
 upd = krow("Install updates by itself")
 upd.wait_for(timeout=15000)
@@ -706,7 +728,7 @@ def answer_conf(r):
 page.route("**/ui/api/tablets/*/config**", answer_conf)
 tools = folder("Tools")
 toolrow = lambda name: tools.locator(".ob-row", has=page.locator("strong").filter(has_text=re.compile("^%s$" % name)))
-toolrow("Settings").get_by_role("button", name="Open").click()
+TOOLS_ROW("Its settings").get_by_role("button", name="Open").click()
 sheet = page.locator("dialog[open]")
 sheet.get_by_label("Find a setting").wait_for(timeout=15000)
 general = sheet.get_by_label("General", exact=True)
@@ -907,7 +929,7 @@ def answer_files(r):
     r.fulfill(status=200, content_type="application/json", body=json.dumps({"path": path, "items": items} if r.request.method == "GET" else {"size": 5}))
 page.route("**/ui/api/tablets/*/files**", answer_files)
 tools = folder("Tools")
-toolrow("Files").get_by_role("button", name="Open").click()
+TOOLS_ROW("Files").get_by_role("button", name="Open").click()
 sheet = page.locator("dialog[open]")
 sheet.get_by_text("a.txt").wait_for(timeout=15000)
 download = sheet.get_by_role("link", name="Download").first
@@ -1201,8 +1223,10 @@ page.reload()
 krow("Waiting on the tablet").get_by_text("It installs at the next restart.").wait_for(timeout=15000)
 check(krow("Waiting on the tablet").locator(".k-status").inner_text().strip() == "An update" and "is away" in osgroup.inner_text(),
       "an update waiting and a tablet away are said as they are: %s" % osgroup.inner_text())
-interface = folder("Interface")
-check(marks("Mods") == ["Not running"] and marks("Hash table") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in interface.inner_text() and marks("Vellum") == ["Upgrade"], "mods not running, a hash table built for another software and Vellum set up on another are said, in yellow and red")
+tab = folder("Tools")
+check(tmarks("Run without mods") == ["Mods: not running"] and tmarks("Mods stopped loading") == ["Rebuild"] and "Built for 3.28.0.1; the tablet runs 3.29.1.0." in tab.inner_text() and tmarks("Mod installer") == ["Upgrade"],
+      "mods not running, an index built for other software and the mod installer set up on other software are said, in yellow and red")
+check(tab.locator(".k-notice", has_text="is away").count() == 1, "a tablet that does not answer: the Tools tab says it is away")
 front()
 check(head() == ["Not reachable"] and page.locator(".tablet-page .state-row").first.locator(".mark.unknown").count() == 1, "a tablet that does not answer is Not reachable, in grey")
 mine["system"].pop("hashtabos")
@@ -1230,16 +1254,16 @@ page.locator(".tablet-page .state-row").first.get_by_role("button", name="Link a
 page.get_by_text("Linked, software 3.29.1.0").wait_for(timeout=10000)
 check(page.locator("dialog[open]").count() == 0, "Link again over the key needs no dialog at all")
 page.unroute("**/relink")
-folder("Interface")
-check(marks("Hash table") == ["Missing"] and page.locator(".ob-row", has_text="Hash table").locator(".mark.bad").count() == 1, "no hash table is Missing, in red")
+folder("Tools")
+check(tmarks("Mods stopped loading") == ["Missing"] and TOOLS_ROW("Mods stopped loading").locator(".k-dot.bad").count() == 1, "no index for the mods is Missing, in red")
 mine["reach"] = "ok"
 del mine["system"]
 osgroup = folder("Software")
 krow("3.29.1.0").wait_for(timeout=15000)
 check(osgroup.locator(".k-row").count() == 1 and osgroup.get_by_role("button").count() == 0, "with nothing read yet, Software shows the software only")
-folder("Cloud")
-page.locator(".ob-row", has_text="Cloud proxy").get_by_role("button", name="Reconnect").click()
-page.locator("dialog[open]").get_by_role("button", name="Reconnect and restart").click()
+tab = folder("Tools")
+TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").click()
+page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
 link_buttons = "() => [...document.querySelectorAll('.tablet-section button')]"
 page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
 check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
@@ -1247,57 +1271,57 @@ held_action[0].fulfill(status=200, content_type="application/json", body='{}')
 page.wait_for_function("() => [...(%s)()].every((b) => !b.disabled)" % link_buttons, timeout=10000)
 check(True, "the buttons come back once the action ends")
 page.unroute("**/actions/reapply")
-# the software changed since the patches and proxy went on: one line with one button, run on the owner's press
-# only: asked first, then the patches, then the proxy, whose installer restarts the interface
+# the software changed since the patches and proxy went on: the Reconnect row says why and is the main button, run
+# on the owner's press only: asked first, then the patches, then the proxy, whose installer restarts the app
 redone = []
 page.route(re.compile(r".*/actions/(install-patches|reapply|restart|vellum-reenable)(\?.*)?$"), lambda r: (redone.append(r.request.url.split("/actions/")[1]) if r.request.method == "POST" else None, r.fulfill(status=200, content_type="application/json", body="{}")))
 mine["softwareChanged"] = {"from": "3.22.0.64", "to": "3.29.1.0", "left": ["patches", "proxy"]}
-cloud = folder("Cloud")
-changed_row = cloud.locator(".ob-row", has_text="Software changed to 3.29.1.0")
-changed_row.wait_for(timeout=15000)
-check([b.strip() for b in changed_row.get_by_role("button").all_inner_texts()] == ["Reconnect"] and "Reconnect to put the cloud connection and patches back" in changed_row.inner_text() and "From 3.22.0.64." in changed_row.inner_text(),
-      "a changed software is one line with one Reconnect button: %s" % changed_row.inner_text())
+tab = folder("Tools")
+changed_row = TOOLS_ROW("Reconnect")
+changed_row.get_by_text("Its update to 3.29.1.0 removed the link to this server.").wait_for(timeout=15000)
+check(tmarks("Reconnect") == ["Needed"] and changed_row.locator("button.primary", has_text="Reconnect").count() == 1, "a changed software makes Reconnect the main button, with why in one line: %s" % changed_row.inner_text())
 page.wait_for_timeout(500)
-check(redone == [], "nothing is re-applied by itself: %s" % redone)
+check(redone == [], "nothing is set up again by itself: %s" % redone)
 changed_row.get_by_role("button", name="Reconnect").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check("Reconnect after the update to 3.29.1.0?" in asked and "reinstalls the patches" in asked and "reconnects the cloud proxy" in asked and redone == [], "Reconnect asks first and names both, and runs nothing when declined")
+check("Reconnect after the update to 3.29.1.0?" in asked and "restarts its app once" in asked and redone == [], "Reconnect asks first, says the tablet restarts its app, and runs nothing when declined: %s" % asked)
 changed_row.get_by_role("button", name="Reconnect").click()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
-page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
-# with Vellum on the tablet its packages are re-enabled between the two
+page.locator(".k-result", has_text="Reconnected").wait_for(timeout=10000)
+# with Vellum on the tablet the mods' system files are set up again between the two
 vellum = ["vellum-reenable"] if mine.get("system", {}).get("vellum") == "yes" else []
 check(redone == ["install-patches?replace=true"] + vellum + ["reapply?replace=true"], "the patches first, then the proxy: %s" % redone)
-# only the patches left: they are written, and the interface restarts to load them
+# only the patches left: they are written, and the app restarts to load them
 redone.clear()
 mine["softwareChanged"] = {"from": "3.22.0.64", "to": "3.29.1.0", "left": ["patches"]}
-cloud = folder("Cloud")
-changed_row = cloud.locator(".ob-row", has_text="Software changed to 3.29.1.0")
-changed_row.get_by_role("button", name="Reconnect").click()
+tab = folder("Tools")
+TOOLS_ROW("Reconnect").get_by_text("Its update to 3.29.1.0").wait_for(timeout=15000)
+TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").click()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
-page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
-check(redone == ["install-patches?replace=true"] + vellum + ["restart"], "without the proxy, the interface restarts on its own step: %s" % redone)
-# a restart into the other slot on the same software: Reconnect, which names what Restart does not bring back
+page.locator(".k-result", has_text="Reconnected").wait_for(timeout=10000)
+check(redone == ["install-patches?replace=true"] + vellum + ["restart"], "without the proxy, the app restarts on its own step: %s" % redone)
+# a start from its way back on the same software: Reconnect, which says why Restart is not enough
 redone.clear()
 mine["softwareChanged"] = {"from": "3.29.1.0", "to": "3.29.1.0", "left": ["patches", "proxy"], "slot": 2, "slotFrom": 3}
-cloud = folder("Cloud")
-slot_row = cloud.locator(".ob-row", has_text="Restarted into slot A")
-slot_row.wait_for(timeout=15000)
-check([b.strip() for b in slot_row.get_by_role("button").all_inner_texts()] == ["Reconnect"] and "From slot B" in slot_row.inner_text() and "Restart brings the mods back" in slot_row.inner_text(),
-      "a change of slot is one line with one Reconnect button: %s" % slot_row.inner_text())
+tab = folder("Tools")
+slot_row = TOOLS_ROW("Reconnect")
+slot_row.get_by_text("It started from its way back").wait_for(timeout=15000)
+check(tmarks("Reconnect") == ["Needed"] and "slot" not in slot_row.inner_text().lower(), "a start from its way back is said without the word slot: %s" % slot_row.inner_text())
 slot_row.get_by_role("button", name="Reconnect").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
-page.get_by_text("The cloud connection and patches are set up again").wait_for(timeout=10000)
-check("Reconnect in slot A?" in asked and redone == ["install-patches?replace=true"] + vellum + ["reapply?replace=true"], "Reconnect asks first, then the patches and the proxy: %s %s" % (asked, redone))
+page.locator(".k-result", has_text="Reconnected").wait_for(timeout=10000)
+check("way back" in asked and redone == ["install-patches?replace=true"] + vellum + ["reapply?replace=true"], "Reconnect asks first, then the patches and the proxy: %s %s" % (asked, redone))
 del mine["softwareChanged"]
-folder("Cloud")
+folder("Tools")
 page.wait_for_timeout(300)
-check(page.locator(".ob-row", has_text="Software changed to").count() == 0, "once nothing waits, the line is gone")
+check(TOOLS_ROW("Reconnect").locator(".k-status").count() == 0 and TOOLS_ROW("Reconnect").locator("button.primary").count() == 0, "once nothing waits, Reconnect is a plain row again")
 page.unroute(re.compile(r".*/actions/(install-patches|reapply|restart|vellum-reenable)(\?.*)?$"))
 page.unroute("**/ui/api/tablets/*/check*")
 page.unroute("**/ui/api/tablets")
+# Add a tablet: a page of three steps. Nothing is made on the server until Add, which asks once and says what the
+# tablet will do, links with the key that answered, sets it up and waits for the one step left on the tablet
 page.get_by_role("link", name="Devices").first.click()
 added = []
 note_add = lambda r: added.append(r.url) if r.method == "POST" and r.url.endswith("/ui/api/tablets") else None
@@ -1305,22 +1329,61 @@ page.on("request", note_add)
 gap = page.evaluate("() => { const b = document.querySelector('.ob-actions'), g = b && b.previousElementSibling; return b && g ? b.getBoundingClientRect().top - g.getBoundingClientRect().bottom : null }")
 check(gap is not None and gap >= 16, "Add a tablet stands apart from the device list: %s px" % gap)
 page.get_by_role("button", name="Add a tablet").click()
-dialog = page.locator("dialog[open]")
-dialog.locator(".link-ways").wait_for(timeout=15000)
-check(dialog.locator(".link-ways button").count() == 3 and dialog.locator(".stepper li.now").inner_text().endswith("Link"), "Add a tablet begins with the ways to link, its first step")
-bodies = dialog.locator(".step-body").evaluate_all("(b) => b.filter((e) => e.offsetParent !== null).map((e) => e.dataset.step)")
-check(bodies == ["link"] and dialog.locator(".stepper li.done").count() == 0, "Add a tablet shows the one step's content, Link's: %s" % bodies)
-# the page renders again on a live event while the dialog is open: the dialog keeps its one link
-for _ in range(2):
-    page.evaluate("() => window.dispatchEvent(new CustomEvent('rmfakecloud:changed', {detail: {kind: 'device.paired'}}))")
-    page.wait_for_timeout(700)
+page.wait_for_url("**/settings/devices/add", timeout=15000)
+addp = page.locator(".add-tablet")
+addp.locator(".add-steps").wait_for(timeout=15000)
+check(addp.locator(".add-steps > li h2").all_text_contents() == ["How does this server reach it?", "Where is it?", "Add it"] and "command" not in addp.inner_text().lower(),
+      "Add a tablet is a page of three steps, with no command: %s" % addp.locator(".add-steps > li h2").all_text_contents())
+check(addp.locator(".k-chip").all_text_contents() == ["Same Wi-Fi", "Tailscale", "USB cable"], "three ways this server reaches it: %s" % addp.locator(".k-chip").all_text_contents())
+addp.get_by_role("button", name="USB cable").click()
+check(addp.get_by_label("Its address").input_value() == "10.11.99.1", "USB fills in the tablet's address over the cable")
+addp.get_by_role("button", name="Tailscale").click()
+check(addp.locator("input[type=password]").count() == 0 and addp.get_by_label("Its Tailscale name").count() == 1, "over Tailscale: its name, and no password")
+addp.get_by_role("button", name="Same Wi-Fi").click()
+check(addp.get_by_role("button", name="Add the tablet").is_disabled() and "Never kept." in addp.inner_text(), "Add waits for the address and the password, which is never kept")
+page.wait_for_timeout(500)
 page.remove_listener("request", note_add)
-begun = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
-check(len(added) == 1 and len(begun) == 1, "Add a tablet begins one link however often the page renders: %s, %s" % (added, begun))
-dialog.get_by_role("button", name="Cancel").click()
-pending = page.evaluate("async () => (await (await fetch('/ui/api/tablets')).json()).links")
-check(all(not l["linked"] for l in pending) and page.locator("button.device-row:has-text('Not paired yet')").count() == 0, "a tablet not linked yet is not listed: %s" % pending)
-page.go_back()
+check(added == [], "opening the page makes nothing on the server: %s" % added)
+calls = []
+listed_add = [{"device": "new-add", "linked": True, "unpaired": True, "current": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "pairing": {"left": 250, "token": True, "code": ""}, "pairExpired": False}]
+page.route("**/ui/api/tablets", lambda r: (calls.append("add"), r.fulfill(status=200, content_type="application/json", body='{"device": "new-add"}')) if r.request.method == "POST"
+           else r.fulfill(status=200, content_type="application/json", body=json.dumps({"links": listed_add})))
+page.route("**/tablets/new-add/probe", lambda r: (calls.append("probe"), r.fulfill(status=200, content_type="application/json", body=json.dumps({"device": "new-add", "address": "192.0.2.10", "password": True, "fingerprint": "SHA256:CHANGE_ME"}))))
+page.route("**/tablets/new-add/link", lambda r: (calls.append(r.request.post_data_json), r.fulfill(status=200, content_type="application/json", body=json.dumps({"linked": True, "version": "3.29.1.0", "product": "reMarkable Paper Pro Move", "fingerprint": "SHA256:CHANGE_ME", "tested": True}))))
+page.route("**/tablets/new-add/actions/pair", lambda r: (calls.append("pair"), r.fulfill(status=200, content_type="application/json", body='{"token": true, "code": "", "typed": false}')))
+addp.get_by_label("Its address").fill("192.0.2.10")
+addp.locator("input[type=password]").fill("CHANGE_ME")
+# a key to check that is not the one that answers: nothing is sent to that tablet
+addp.get_by_text("Check its key").click()
+addp.get_by_label("Tablet's key").fill("SHA256:SOMETHING_ELSE")
+addp.get_by_role("button", name="Add the tablet").click()
+asked = page.locator("dialog[open]").inner_text()
+check("Add the tablet?" in asked and "It restarts its app once. About 2 minutes. Nothing on it is deleted." in asked and "192.0.2.10" in asked, "Add asks once and says what the tablet will do: %s" % asked)
+page.locator("dialog[open]").get_by_role("button", name="Add the tablet").click()
+page.locator(".add-tablet .k-result.failed").wait_for(timeout=10000)
+check("Another key answered at 192.0.2.10" in addp.locator(".k-result.failed").inner_text() and calls == ["add", "probe"], "another key at the address stops it before the password is sent: %s" % calls)
+addp.get_by_label("Tablet's key").fill("")
+addp.locator(".k-result.failed").get_by_role("button", name="Try again").click()
+page.locator("dialog[open]").get_by_role("button", name="Add the tablet").click()
+wait = addp.locator(".add-wait")
+wait.wait_for(timeout=10000)
+check(calls[:2] == ["add", "probe"] and calls.count("add") == 1 and calls[3] == {"password": "CHANGE_ME", "confirmed": "SHA256:CHANGE_ME"} and calls[-1] == "pair",
+      "a second try uses the same new tablet, sends the password once with the key that answered, then sets it up: %s" % calls)
+check("disconnect, then pair" in wait.inner_text() and addp.locator("input[type=password]").input_value() == "", "then it waits for the one step left on the tablet, and the password is gone from the form")
+listed_add.clear()
+addp.locator(".k-result", has_text="is paired").wait_for(timeout=10000)
+check(addp.locator(".k-result", has_text="is paired").get_by_role("link", name="Open its page").get_attribute("href") == "/tablet/new-add", "once it pairs, the page says so and opens the tablet's page")
+check(addp.locator(".pinned-key").inner_text().strip() == "Tablet key SHA256:CHANGE_ME, pinned", "the result keeps the tablet's pinned key to compare afterwards")
+shot("add-tablet")
+page.set_viewport_size({"width": 375, "height": 812})
+page.reload()
+addp.locator(".add-steps").wait_for(timeout=15000)
+wide = page.evaluate("() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.add-tablet .k-row, .add-tablet .field')].map((r) => Math.ceil(r.getBoundingClientRect().right))].filter((w) => w > 375)")
+check(wide == [], "at 375 px Add a tablet fits the screen: %s" % wide)
+page.set_viewport_size({"width": 1280, "height": 800})
+for r in ["**/ui/api/tablets", "**/tablets/new-add/probe", "**/tablets/new-add/link", "**/tablets/new-add/actions/pair"]:
+    page.unroute(r)
+page.goto(base + "/settings/devices")
 other = page.evaluate("async (d) => (await fetch('/ui/api/tablets/' + d + '/actions/anything')).status", device)
 check(other == 404, "only the link's named actions exist: %s" % other)
 # a tablet Pair waits for: its page shows the step left on the tablet and no Pair to press, after a reload too
@@ -1373,4 +1436,171 @@ check(True, "New code replaces the pairing code")
 page.goto(base + "/connect")
 page.wait_for_url("**/devices", timeout=15000)
 check(True, "the old /connect address still works")
+
+# The tablet's Mods tab: Vellum's mods for it in one list (box and star on the left, a click opens the preview), one
+# select for the order, the views as chips; every change asks with the plan read from the tablet and says what the
+# tablet will do; what the tablet holds back can run later, and the waiting action shows at the top with Cancel.
+mods_over = {"added": True, "autoCheck": True, "checkedAt": "2026-12-17T00:00:00Z", "checkError": "", "packages": 704,
+             "tablets": [{"device": device, "name": "Move", "model": "Chiappa", "readAt": "", "vellum": True, "upgrades": 1}]}
+def mods_row(name, state, installed=""):
+    return {"name": name, "description": name + " for the tablet", "version": "2.0-r0", "installed": installed, "state": state, "license": "MIT",
+            "url": "", "size": 1, "needs": ["xovi"] if name == "appload" else [], "notWith": [], "fits": True, "why": "", "chosen": True, "kept": False,
+            "categories": ["launchers"] if name == "appload" else ["utilities"], "downloads": {"appload": 90, "tailscale": 50}.get(name, 10), "added": 1765000000, "framework": name == "xovi",
+            "author": "dev-b" if name in ("xovi", "tripletap") else "dev-a", "status": "maintained", "released": "2026-11-17T22:59:31Z", "firstReleased": "2026-01-27T18:18:23Z", "downloadsAll": 900}
+mods_tab = {"device": device, "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "", "error": "", "busy": False,
+            "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"),
+                     {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert"},
+                     {**mods_row("old-mod", "none"), "fits": False, "why": "needs software before 3.29", "status": "unmaintained"}], "starred": []}
+mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
+mods_ran, mods_offers, link_ran, mods_stars, mods_queued, mods_previews = [], [], [], [], [], []
+mods_held = {"ok": False, "changed": [], "lines": [], "ui": "running",
+             "error": "Removed xovi. The tablet's app was started 2 times in the last 10 minutes, so the tablet holds the rest back: try again in 7 minutes.",
+             "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True, "queueable": True}}
+def answer_mods(r):
+    u = r.request.url.split("/ui/api/mods")[1]
+    if u.startswith("/stars/"):
+        mods_stars.append((u, json.loads(r.request.post_data)["starred"]))
+        body = {"starred": ["appload"] if json.loads(r.request.post_data)["starred"] else []}
+    elif u.endswith("/selection"):
+        body = {**mods_plan, "vellum": ["appload"], "offerTripletap": True, "items": []}
+    elif u.endswith("/offer"):
+        mods_offers.append(json.loads(r.request.post_data)["tripletap"])
+        body = {"answered": True}
+    elif "/queue" in u:
+        mods_queued.append((r.request.method, u.split("/tablets/")[1].split("/", 1)[1], json.loads(r.request.post_data) if r.request.post_data else None))
+        mods_tab["queued"] = {"verb": "remove", "names": ["tripletap"], "at": "2026-12-18T14:32:00Z"} if r.request.method == "PUT" else None
+        body = mods_tab["queued"] or {"cancelled": True}
+    elif r.request.method == "POST" and "/remove/" in u:
+        mods_ran.append(u.split("/", 3)[3])
+        body = mods_held
+    elif r.request.method == "POST" and u.startswith("/tablets/"):
+        mods_ran.append(u.split("/", 3)[3])
+        body = {"ok": True, "changed": [], "restart": False, "lines": [], "ui": ""}
+    elif u.endswith("/upgrade/all"):
+        body = {"steps": [{"verb": "upgrade", "name": "tailscale", "from": "1.0-r0", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": False}
+    elif "/remove/" in u:
+        body = {"steps": [{"verb": "remove", "name": "xovi", "from": "2.0-r0"}, {"verb": "remove", "name": "tripletap", "from": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
+    elif "/packages/appload/readme" in u:
+        mods_previews.append("readme")
+        body = {"html": "<h3>appload</h3><p>Opens apps.</p>", "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}
+    elif "/packages/" in u:
+        mods_previews.append(u.rsplit("/", 1)[1])
+        body = {"name": "appload", "maintainer": "Example Keeper", "donate": "https://example.com/give",
+                "readme": {"shown": True, "link": "https://raw.githubusercontent.com/example/appload/0123abcd/README.md"}, "changelog": {"shown": False, "link": "https://example.com/CHANGES"},
+                "versions": [{"version": "2.0-r0", "os": "3.28 or later", "models": [], "notModels": [], "size": 1, "built": 1, "fits": True, "why": ""}]}
+    elif u.startswith("/tablets/"):
+        body = mods_tab
+    else:
+        body = mods_over
+    r.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+page.route("**/ui/api/mods**", answer_mods)
+page.route("**/actions/install-*", lambda r: (link_ran.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, content_type="application/json", body="{}")))
+page.set_viewport_size({"width": 1280, "height": 800})
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+mod_names = lambda: page.locator(".mods-row .mods-name").all_inner_texts()
+# a plan's lines as the kit's Plan shows them: the word, then the text
+plan_text = lambda: " | ".join(page.locator("dialog .k-plan li").evaluate_all("ls => ls.map(l => [...l.children].map(c => c.textContent).join(' '))"))
+# the list: Vellum's mods only, what does not fit hidden until asked for, the most used first
+check(mod_names() == ["appload", "tailscale", "tripletap", "xovi"], "the list holds Vellum's mods that fit, the most used first, and no piece of this server: %s" % mod_names())
+appload_row = page.locator(".mods-row", has_text="appload for the tablet")
+check(appload_row.evaluate("e => !!e.firstElementChild.querySelector('.k-check') && !!e.firstElementChild.querySelector('.k-star')"), "the box and the star sit to the left of the name")
+check(page.locator(".mods-row", has_text="tailscale").locator(".k-tag").inner_text() == "Update" and page.locator(".mods-row", has_text="xovi for").locator(".k-tag").inner_text() == "Installed",
+      "a row says in one tag whether it is installed or has an update")
+page.get_by_label("Only what fits 3.29.1.0").uncheck()
+page.wait_for_selector(".mods-row:has-text('old-mod')", timeout=15000)
+check("Does not fit" in page.locator(".mods-row", has_text="old-mod").inner_text(), "switched off, what does not fit shows, marked")
+page.get_by_label("Only what fits 3.29.1.0").check()
+page.get_by_role("button", name="Order").click()
+page.get_by_role("option", name="Name").click()
+check(mod_names() == sorted(mod_names(), key=str.lower), "the one select orders the list: %s" % mod_names())
+page.get_by_role("button", name=re.compile("^Updates")).click()
+check(mod_names() == ["tailscale"], "Updates lists what has an update")
+page.get_by_role("button", name=re.compile("^Installed")).click()
+check(sorted(mod_names()) == ["tailscale", "tripletap", "xovi"], "Installed lists what the tablet has")
+page.get_by_role("button", name=re.compile("^All")).click()
+page.get_by_label("Search mods").fill("launchers")
+check(mod_names() == ["appload"], "the search finds a mod by its category too")
+page.get_by_label("Search mods").fill("")
+# a star is kept on the server, and Starred lists it
+appload_row.get_by_role("button", name="Star appload").click()
+page.wait_for_selector(".mods-row .k-star.on", timeout=15000)
+page.get_by_role("button", name=re.compile("^Starred")).click()
+check(mods_stars == [("/stars/appload", True)] and mod_names() == ["appload"], "a star is kept on the server and Starred lists it: %s" % mods_stars)
+page.get_by_role("button", name=re.compile("^All")).click()
+# a click opens the preview beside the list: what it does, whether it works on this tablet, its README read by the server
+elsewhere = []
+def note_elsewhere(q):
+    if not q.url.startswith(base):
+        elsewhere.append(q.url)
+page.on("request", note_elsewhere)
+appload_row.get_by_role("button", name="Preview appload").click()
+pane = page.locator(".k-pane")
+pane.get_by_text("Kept in Vellum by").wait_for(timeout=15000)
+about = pane.inner_text()
+check("Works on 3.29.1.0" in about and "Example Keeper" in about and "xovi, installed with it" in about and pane.get_by_role("button", name="Install").count() == 1,
+      "the preview says it works on this tablet, who keeps it, what it needs, and offers Install: %s" % about)
+pane.get_by_role("tab", name="Readme").click()
+pane.locator(".mods-readme").wait_for(timeout=15000)
+check("Opens apps." in pane.locator(".mods-readme").inner_text() and mods_previews == ["appload", "readme"], "the README is read through this server: %s" % mods_previews)
+pane.get_by_role("tab", name="Changes").click()
+check(pane.get_by_role("link", name="example.com").get_attribute("href") == "https://example.com/CHANGES" and mods_previews == ["appload", "readme"], "a changelog kept elsewhere is only a link")
+page.remove_listener("request", note_elsewhere)
+check(elsewhere == [], "the browser asked no other host: %s" % elsewhere)
+shot("mods-tab")
+# chosen mods gather in a bar; Install asks with the plan and what the tablet will do, and nothing runs before
+appload_row.get_by_label("Choose appload").check()
+check("1 chosen" in page.locator(".k-selbar").inner_text(), "a chosen mod shows in the bar")
+page.locator(".k-selbar").get_by_role("button", name="Install").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+dialog = " ".join(page.locator("dialog").inner_text().split())
+check("Install xovi-extensions 19.0.1-r1 · appload needs it" in plan_text() and page.get_by_label("Also install triple-tap").is_checked() and "Restarts its app once" in dialog and mods_ran == [] and link_ran == [],
+      "the plan names what it brings, offers triple-tap, ticked, says the app restarts once, and nothing runs yet")
+page.get_by_label("Also install triple-tap").uncheck()
+check("restart it from Tools afterwards" in " ".join(page.locator("dialog").inner_text().split()), "without an extra, the app keeps running and the dialog says to restart it later")
+page.get_by_label("Also install triple-tap").check()
+page.locator("dialog").get_by_role("button", name="Install", exact=True).click()
+page.wait_for_selector("text=Installed appload, Triple-tap", timeout=15000)
+check(mods_ran == ["add/appload?confirmed=add"] and link_ran == ["install-tripletap"] and mods_offers == [True],
+      "confirmed, Vellum's mod installs first, then triple-tap: %s %s %s" % (mods_ran, link_ran, mods_offers))
+page.unroute("**/actions/install-*")
+# Update all: one plan that names each mod and its versions, one run
+page.get_by_role("button", name="Update all").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+check("Update tailscale 1.0-r0 to 2.0-r0" in plan_text(), "Update all names each mod with its versions before it runs")
+page.locator("dialog").get_by_role("button", name="Update all").click()
+page.wait_for_selector("dialog", state="detached", timeout=15000)
+page.wait_for_timeout(300)
+check(mods_ran[-1] == "upgrade/all?confirmed=upgrade", "confirmed, Update all runs once: %s" % mods_ran[-1])
+# removing two: one plan, one run; the tablet holds the rest back, and a press runs it later on the server
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.get_by_label("Choose xovi").check()
+page.get_by_label("Choose tripletap").check()
+page.locator(".k-selbar").get_by_role("button", name="Remove").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+dialog = " ".join(page.locator("dialog").inner_text().split())
+check("Remove xovi, tripletap?" in dialog and "Remove xovi 2.0-r0 | Remove tripletap 2.0-r0" in plan_text() and "restart it from Tools afterwards" in dialog, "one dialog names every mod it removes and what the tablet will do")
+page.locator("dialog").get_by_role("button", name="Remove", exact=True).click()
+page.wait_for_selector("text=try again in 7 minutes", timeout=15000)
+check(mods_ran[-1] == "remove/xovi%2Ctripletap?confirmed=remove", "confirmed, the removals run as one action: %s" % mods_ran[-1])
+page.get_by_role("button", name=re.compile(r"^Run tripletap at \d{1,2}:\d\d")).click()
+page.wait_for_selector(".k-row:has-text('Runs at')", timeout=15000)
+check(mods_queued == [("PUT", "queue?confirmed=remove", {"verb": "remove", "names": ["tripletap"], "seconds": 401})] and "Remove tripletap" in page.locator(".k-row", has_text="Runs at").first.inner_text(),
+      "a press waits on the server for the rest, and the tab says when it runs: %s" % mods_queued)
+page.locator(".k-row", has_text="Runs at").first.get_by_role("button", name="Cancel").click()
+page.wait_for_selector(".k-row:has-text('when the tablet lets Vellum through')", state="detached", timeout=15000)
+check(mods_queued[-1][:2] == ("DELETE", "queue"), "Cancel drops the waiting action")
+# at 375 px the list fits the screen and the preview opens as a sheet
+page.set_viewport_size({"width": 375, "height": 800})
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+check(page.evaluate("() => document.documentElement.scrollWidth <= 375") and page.locator(".k-pane").count() == 0, "at 375 px nothing runs off the screen and no pane shows before a mod is opened")
+page.locator(".mods-row", has_text="appload for the tablet").get_by_role("button", name="Preview appload").click()
+page.wait_for_selector(".k-pane .mods-pv", timeout=15000)
+check(page.evaluate("() => document.documentElement.scrollWidth <= 375"), "the preview opens as a sheet that fits")
+shot("mods-tab-375")
+page.locator(".k-pane").get_by_role("button", name="Close").click()
+page.set_viewport_size({"width": 1280, "height": 800})
+page.unroute("**/ui/api/mods**")
 page.unroute("**/ui/api/tablets/*/update-plan**", plan_none)
