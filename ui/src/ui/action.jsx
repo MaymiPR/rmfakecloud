@@ -13,8 +13,12 @@
 //   danger: false,   // a dangerous action's dialog opens with Cancel focused
 //   requires: "The documents on the tablet are replaced", // a tick the dialog's main button waits for; unticked
 //                    // each time the dialog opens
+//   waitOn: { device: "abc", action: "restart", args: {} },
+//                    // what the server's queue runs for it: while the tablet can not take it now (asleep, busy,
+//                    // restarted too often), the dialog says why and its button queues it, with Cancel after; a
+//                    // press-only action only says why. The dialog is the confirmation the queue asks for.
 //   blocked: { why: "It is away. This runs by itself when it is back.", go: "Run when it is back", queue: () => api... },
-//                    // without queue the dialog only says why, with Close; a queue needs its go words
+//                    // a page's own: without queue the dialog only says why, with Close; a queue needs its go words
 //   steps: ["Reading the tablet", "Copying documents"],
 //   run: async (report) => { report(0); ...; report(1, 40); ...; return { done: "Backed up", sub: "1,280 documents" }; },
 // }} />
@@ -22,7 +26,22 @@ import { useState } from "react";
 import { Dialog } from "./Dialog";
 import { Button, Progress, Result, What } from "./kit";
 import { toast, reason } from "./toast";
-import { pressOnly, specProblem } from "./actionRules";
+import { blockerOf, pressOnly, specProblem } from "./actionRules";
+import { useReadiness } from "./readiness";
+import { cancelQueued, queueAction } from "../services/tablet.api";
+
+// `blocked` for a spec that waits on a tablet, from its readiness: queued on the server with the action's own args,
+// confirmed by name since its dialog asked
+function waitingOf(spec, ready) {
+  const w = spec.waitOn;
+  const stop = blockerOf(ready, !!spec.restart, pressOnly(spec));
+  if (!stop || !stop.go) return stop;
+  return {
+    ...stop,
+    queue: () => queueAction(w.device, w.action, { ...(w.args || {}), confirmed: w.action }, stop.when).then((r) => ({ id: r && r.id, when: stop.whenWords })),
+    cancel: (id) => cancelQueued(w.device, id),
+  };
+}
 
 export function Action({ spec, label, variant, small, icon, confirm = true, children }) {
   const [phase, setPhase] = useState("idle"); // idle, asking, running, done, failed, queued
@@ -33,13 +52,15 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
   const waits = !!spec.requires && !ticked;
   const steps = spec.steps || [spec.going || "Working"];
   const problem = specProblem(spec, confirm);
+  const ready = useReadiness(spec.waitOn && spec.waitOn.device ? spec.waitOn.device : "");
+  const blocked = spec.blocked || (spec.waitOn && !problem ? waitingOf(spec, ready) : null);
   // a spec that breaks a safety rule stops the page in development; built, it still always asks
   if (problem && import.meta.env.DEV) throw new Error(`Action: ${problem}`);
   const asks = confirm !== false || !!problem;
   // an action that runs only on a press is never queued: when the tablet can not do it now, the dialog says why
   // one with no queue to go to waits for a press too: the dialog says why, with Close only
-  const b = spec.blocked && !pressOnly(spec) && typeof spec.blocked.queue === "function" ? spec.blocked : null;
-  const held = spec.blocked && !b ? spec.blocked : null;
+  const b = blocked && !pressOnly(spec) && typeof blocked.queue === "function" ? blocked : null;
+  const held = blocked && !b ? blocked : null;
 
   const start = async () => {
     setPhase("running");
@@ -59,10 +80,12 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
   const queue = async () => {
     setPhase("running");
     try {
-      const q = (await spec.blocked.queue()) || {};
-      setOut({ title: `Queued: runs ${q.when || spec.blocked.when || "when it can"}`, id: q.id });
+      // what queues and cancels it is kept with the result: the tablet's readiness may change meanwhile
+      const q = (await b.queue()) || {};
+      const words = q.when || b.whenWords || b.when || "when it can";
+      setOut({ title: `Queued: runs ${words}`, id: q.id, cancel: b.cancel });
       setPhase("queued");
-      toast.info(`Queued: runs ${q.when || spec.blocked.when || "when it can"}`);
+      toast.info(`Queued: runs ${words}`);
     } catch (e) {
       setOut({ title: `Could not queue it: ${reason(e)}` });
       setPhase("failed");
@@ -70,7 +93,7 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
   };
   const cancel = async () => {
     try {
-      if (spec.blocked && spec.blocked.cancel) await spec.blocked.cancel(out && out.id);
+      if (out && out.cancel) await out.cancel(out.id);
       setPhase("idle");
       toast.info("Cancelled");
     } catch (e) {
@@ -79,7 +102,7 @@ export function Action({ spec, label, variant, small, icon, confirm = true, chil
   };
   const press = () => {
     setTicked(false);
-    if (!asks && !spec.blocked && !spec.requires) start();
+    if (!asks && !blocked && !spec.requires) start();
     else setPhase("asking");
   };
 

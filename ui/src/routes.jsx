@@ -16,7 +16,7 @@ export const tabletPath = (id, tab) => `/tablet/${encodeURIComponent(id)}${tab ?
 
 const LAST = "rm-tablet";
 export const rememberTablet = (id) => { try { localStorage.setItem(LAST, id); } catch { /* private mode */ } };
-const lastTablet = () => { try { return localStorage.getItem(LAST) || ""; } catch { return ""; } };
+export const lastTablet = () => { try { return localStorage.getItem(LAST) || ""; } catch { return ""; } };
 
 // An older address with a new prefix: the rest of the path, the query and the #part stay.
 export function Moved({ from, to }) {

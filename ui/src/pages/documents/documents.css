@@ -1,0 +1,22 @@
+/* My files and the trash in the new design: the list sits in a kit group, its rows as tall as the kit's; tokens only. */
+.docs-head { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; margin-bottom: var(--s-3); }
+.docs-head .docs-lead { flex: 1; min-width: 220px; margin: 0; }
+.docs .docs-search { flex: 1; min-width: 180px; max-width: 420px; width: auto; }
+.docs .docs-search input { width: 100%; }
+.docs > .crumbs { margin: 0 0 var(--s-3); font-size: var(--fs-md); }
+.docs-busy { margin-bottom: var(--s-3); }
+.docs-list { overflow: visible; }
+.docs-list .ruled { width: 100%; border: 0; margin: 0; }
+.docs-list .ruled th { font-size: var(--fs-xs); color: var(--c-faint); }
+.docs-list .ruled td { height: var(--h-row); border-top: 1px solid var(--c-line); }
+.docs-list .ruled tbody tr:hover { background: var(--c-hover); }
+.docs-list .ruled tr.picked { background: var(--c-accent-soft); }
+.docs .text-hits { margin-top: var(--s-6); }
+.docs .text-hits ul { background: var(--c-surface); border: 1px solid var(--c-line); border-radius: var(--r-md); list-style: none; padding: 0; margin: 0; }
+.docs .text-hits li { padding: var(--s-3) var(--s-4); }
+.docs .text-hits li + li { border-top: 1px solid var(--c-line); }
+.docs-foot { margin-top: var(--s-3); font-size: var(--fs-sm); }
+.docs .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 480px) {
+  .docs .docs-search { flex-basis: 100%; max-width: none; }
+}

@@ -29,12 +29,14 @@ import Drawing from "./pages/settings/Drawing";
 import ScreenShare from "./pages/ScreenShare";
 import Design from "./pages/Design";
 import Settings from "./pages/settings/Settings";
+import Glance from "./pages/tablet/Glance";
 import { DeviceMoved, ModsMoved, Moved, ToTablet } from "./routes";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 // Pages for signed-in people; `roles` narrows a page to admins.
-function Private({ component: Component, roles, ...rest }) {
+// `bare`: the page is the whole screen, without the top bar (Glance)
+function Private({ component: Component, roles, bare, ...rest }) {
   const { state: { user }, dispatch } = useAuthState();
   return (
     <Route {...rest} render={(props) => {
@@ -43,7 +45,7 @@ function Private({ component: Component, roles, ...rest }) {
         logout(dispatch);
         return <Redirect to="/login" />;
       }
-      return <Shell><Component {...props} /></Shell>;
+      return bare ? <Component {...props} /> : <Shell><Component {...props} /></Shell>;
     }} />
   );
 }
@@ -69,6 +71,7 @@ export default function App() {
         <Switch>
           <Redirect exact from="/" to="/tablet" />
           {/* Tablet: its five tabs; Mods has pages of its own */}
+          <Private path="/glance" bare component={Glance} />
           <Private exact path="/tablet" component={ToTablet} />
           <Private path="/tablet/:deviceId/mods/:page?" component={TabletMods} />
           <Private path="/mods/:page?" component={ModsMoved} />
