@@ -448,6 +448,42 @@ input[type="radio"] {
   padding: var(--s-6) 2rem 0;
 }
 
+/* the documents bar stays at the top of the page while a long list scrolls under it. It scrolls sideways, so in main's
+   column a long list squeezed it to a sliver: it keeps its height. */
+.doc-tabs {
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--paper);
+}
+
+/* Activity and Archive (Documents B): a short lead line, the lists as kit groups, a row's time */
+.docs-lead {
+  margin: 0 0 var(--s-4);
+  color: var(--c-muted);
+}
+
+.docs-b .k-chips {
+  margin-bottom: var(--s-4);
+}
+
+.docs-when {
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+/* on a phone an archived document's buttons go under its name, so the name keeps the row's width */
+@media (max-width: 560px) {
+  .docs-b .k-row .x {
+    grid-column: 3 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+    margin-top: var(--s-2);
+  }
+}
+
 .doc-tabs,
 .tablet-tabs {
   display: flex;
@@ -1035,28 +1071,51 @@ html.moving-rows * {
   flex-direction: column;
 }
 
+.reader-head {
+  padding: var(--s-4) var(--s-5) var(--s-3);
+  border-bottom: 1px solid var(--c-line);
+}
+
+.reader-head .k-back {
+  margin-bottom: var(--s-2);
+}
+
 .reader-bar {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.6rem 1rem;
-  border-bottom: 1px solid var(--rule);
+  gap: var(--s-2);
 }
 
 .reader-bar h1 {
-  font-size: 1.125rem;
   flex: 1;
   min-width: 0;
+  margin: 0;
+  font-size: var(--fs-xl);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.reader-bar .pages {
-  color: var(--ink-soft);
-  min-width: 4.5rem;
+.reader-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.reader-pages .pages {
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+  min-width: 4rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+.reader-keys {
+  margin: 0;
+  padding: var(--s-2);
+  color: var(--c-faint);
+  font-size: var(--fs-sm);
+  text-align: center;
 }
 
 .desk {
