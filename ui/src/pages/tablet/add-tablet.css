@@ -7,7 +7,6 @@
 .add-steps h2 { font-size: var(--fs-md); margin: 0 0 var(--s-3); }
 .add-steps .field { margin-bottom: var(--s-3); }
 .add-steps .muted { margin: var(--s-2) 0; }
-.add-steps .k-row .x { flex-shrink: 0; }
 .add-wait, .add-steps .k-result { margin-top: var(--s-3); }
 .add-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s-2); }
 .add-kinds .k-row { border: 1px solid var(--c-line); border-radius: var(--r-md); }
@@ -15,5 +14,4 @@
 @media (max-width: 480px) {
   .add-steps > li { padding-left: 0; }
   .add-steps > li::before { position: static; display: inline-grid; margin-bottom: var(--s-2); }
-  .add-steps .k-row { flex-wrap: wrap; }
 }

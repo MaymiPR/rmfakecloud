@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { Link, useHistory } from "react-router-dom";
+import { useHistory } from "react-router-dom";
 import apiService from "../../services/api.service";
 import Icon from "../../ui/Icon";
 import { confirm } from "../../ui/Dialog";
@@ -8,6 +8,7 @@ import TabletBackups from "../../ui/TabletBackups";
 import { useTabletBusy } from "../../ui/tabletBusy";
 import { NavRow, StateRow } from "../../ui/integration";
 import useWhileVisible from "../../ui/useWhileVisible";
+import { BackLink, PageHead } from "../../ui/kit";
 import PieceRow from "../../ui/PieceRow";
 import { SLUG_OF, tabletPath } from "../../routes";
 import { folderMarks, linkMark, nameOf, SECTIONS, status, tabletView } from "./shared";
@@ -74,12 +75,9 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
   const shown = admin && link ? Object.keys(SECTIONS) : ["manage"];
   const open = shown.includes(section) || (section === "backups" && admin && link) ? section : null;
 
-  const crumbs = (
-    <div className="crumbs" role="heading" aria-level="1">
-      <Link to="/settings/devices">Devices</Link>
-      {open ? <><span><i>/</i> <Link to={base}>{name}</Link></span><span><i>/</i> {(SECTIONS[open] || { name: "Backups" }).name}</span></> : <span><i>/</i> {name}</span>}
-    </div>
-  );
+  // the sections that are tabs of their own (Software, Tools, Backups), besides the Overview
+  const TABS = ["os", "tools", "backups"];
+  const openName = open ? (SECTIONS[open] || { name: "Backups" }).name : "";
 
   const props = { device, admin, link, busy, name, state, onLinks, onChanged, onUnpaired };
   const pages = admin && link ? {
@@ -93,12 +91,11 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
 
   return (
     <div className="page ob">
-      <div className="page-head">
-        <div>
-          {crumbs}
-          {open && <button type="button" className="btn quiet ob-back" onClick={() => go(null)}><Icon name="left" />Back</button>}
-        </div>
-      </div>
+      {/* no trail: under the tablet's tabs the tab says where you are; a folder that opens as a page of its own has a way
+          back to the tablet and its name, and a device with no tabs a way back to the list. The header names the tablet. */}
+      {admin && link && (!open || TABS.includes(open)) ? <h1 className="sr-only">{open ? `${name}: ${openName}` : name}</h1>
+        : open ? <><BackLink to={base}>{name}</BackLink><PageHead title={openName} /></>
+          : <><BackLink to="/settings/devices">Devices and apps</BackLink><h1 className="sr-only">{name}</h1></>}
 
       {!open && (
         <>

@@ -276,7 +276,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
             p.field === "converter" && piece && piece.state !== "none" && sys.webui === "false" ? "Needs the USB web interface on, in its Storage settings." : "",
           ].filter(Boolean).join(" ");
           return (
-            <Piece key={p.field} icon={{ tripletap: "power", obsidian: "vault", paprika: "recipe", converter: "refresh" }[p.field]} title={p.name} name={name} busy={busy}
+            <Piece key={p.field} icon={{ tripletap: "power", obsidian: "rmobsidian", paprika: "rmpaprika", converter: "refresh" }[p.field]} title={p.name} name={name} busy={busy}
               piece={piece} desc={p.desc} extra={extra} optional config={p.client ? configs[p.client] : undefined}
               untested={untried && link.anyway ? link.version : undefined} tried={link.tries?.[p.field]}
               repair={current && p.client ? repair(p.client) : undefined} device={id} client={p.client} queueAs={p.action} removeAs={p.remove}

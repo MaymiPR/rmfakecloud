@@ -162,7 +162,7 @@ export default function Paprika() {
       <div className="page narrow">
         <Back />
         <Group>
-          <Empty icon="recipe" title="No Paprika account connected" action={<LinkButton to="/connections/add/paprika" variant="primary">Connect Paprika</LinkButton>}>
+          <Empty icon="rmpaprika" title="No Paprika account connected" action={<LinkButton to="/connections/add/paprika" variant="primary">Connect Paprika</LinkButton>}>
             Bring your pantry and grocery lists to the tablet.
           </Empty>
         </Group>
@@ -182,7 +182,7 @@ export default function Paprika() {
       {st.error && !paused && <Notice kind="bad"><b>The last check failed.</b> {st.error}</Notice>}
       {paused && <Notice kind="info">Paprika asked for a pause until {clock(st.pausedUntil)}. The lists are read again then.</Notice>}
       <Group className="pk-status">
-        <Row icon="recipe" title={o.email} sub={readLine(st)} meta={<Status mood={state.mood === "ok" ? "ok" : state.mood === "warn" ? "warn" : ""}>{state.mood === "ok" ? (st.appOpen ? "The app is open" : "Works") : state.title}</Status>}>
+        <Row icon="rmpaprika" title={o.email} sub={readLine(st)} meta={<Status mood={state.mood === "ok" ? "ok" : state.mood === "warn" ? "warn" : ""}>{state.mood === "ok" ? (st.appOpen ? "The app is open" : "Works") : state.title}</Status>}>
           <Action label="Check now" small confirm={false} spec={{
             title: "Check Paprika now", go: "Check now", steps: ["Asking Paprika"], toast: false, failed: (e) => reason(e),
             run: async () => { await apiService.paprikaCheck(); load(); return { done: "Read just now" }; },

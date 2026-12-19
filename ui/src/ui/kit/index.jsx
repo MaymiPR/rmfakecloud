@@ -1,8 +1,9 @@
 // The component set of docs/design/spec.html (Components): one of each, with its states. Pages build from these
 // instead of their own markup, so every page looks and behaves alike. The rules for when to use each are in the spec.
-import { Fragment, useId } from "react";
+import { Fragment, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../Icon";
+import Brand, { isBrand } from "../Brand";
 import Select from "../Select";
 import "./kit.css";
 
@@ -46,18 +47,23 @@ export function PageHead({ title, lead, children }) {
 // folder row: the whole row opens a page and ends in a chevron. With `onClick` and no `to` the whole row is a button.
 // `lead`: controls before the icon and title (the check box and star of a list to choose from), only on a row that is
 // neither a link nor a button, since a control can not sit inside one.
+// A row's icon: a kit icon in its tile, or one of the owner's projects' own icons (Brand) in its place.
+const RowIcon = ({ name }) => (isBrand(name)
+  ? <span className="ri brand"><Brand name={name} /></span>
+  : <span className="ri"><Icon name={name} /></span>);
+
 export function Row({ lead, icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
   const inner = (
     <>
       {lead && <span className="lead">{lead}</span>}
-      {icon && <span className="ri"><Icon name={icon} /></span>}
+      {icon && <RowIcon name={icon} />}
       <div className="main">
         {who && <div className="who">{who}</div>}
         <div className="t">{title}</div>
         {sub && <div className="s">{sub}</div>}
       </div>
-      {meta && <div className="m">{meta}</div>}
       {children && <div className="x">{children}</div>}
+      {meta && <div className="m">{meta}</div>}
       {(to || onClick) && <span className="k-chev"><Icon name="chev" /></span>}
     </>
   );
@@ -75,13 +81,40 @@ export function Fold({ icon, title, sub, meta, open, children }) {
   return (
     <details className="k-fold" open={open}>
       <summary className="k-row">
-        {icon && <span className="ri"><Icon name={icon} /></span>}
+        {icon && <RowIcon name={icon} />}
         <div className="main"><div className="t">{title}</div>{sub && <div className="s">{sub}</div>}</div>
         {meta && <div className="m">{meta}</div>}
         <span className="k-chev"><Icon name="chev" /></span>
       </summary>
       <div className={cx("k-inside", !icon && "flush")}>{children}</div>
     </details>
+  );
+}
+
+// Groups that open one at a time, as a tablet's Tools has them: each closed group is one row that says its state in a
+// few words; the group that needs the person opens by itself, and so does the one the address names (#its-id). Each
+// item: { id, icon, title, sub, mood, word, children }, its children the group's rows. A closed group's rows stay
+// mounted, so a dialog or a run in progress inside it is kept.
+export function Folds({ items, open: shown, onOpen }) {
+  const needs = items.find((i) => i.mood === "warn" || i.mood === "bad");
+  const named = typeof window !== "undefined" ? items.find((i) => `#${i.id}` === window.location.hash) : null;
+  const [own, setOwn] = useState(() => (named || needs || {}).id || null);
+  const open = shown !== undefined ? shown : own;
+  const pick = (id) => { const next = open === id ? null : id; setOwn(next); onOpen?.(next); };
+  return (
+    <div className="k-folds">
+      {items.map((i) => (
+        <section key={i.id} id={i.id} className={cx("k-group k-foldg", open === i.id && "open")}>
+          <button type="button" className="k-row k-foldg-head" aria-expanded={open === i.id} aria-controls={`${i.id}-rows`} onClick={() => pick(i.id)}>
+            {i.icon && <RowIcon name={i.icon} />}
+            <div className="main"><div className="t">{i.title}</div>{i.sub && <div className="s">{i.sub}</div>}</div>
+            <div className="m">{i.word ? <Status mood={i.mood}>{i.word}</Status> : null}</div>
+            <span className="k-chev"><Icon name="chev" /></span>
+          </button>
+          <div className="k-foldg-rows" id={`${i.id}-rows`} hidden={open !== i.id}>{i.children}</div>
+        </section>
+      ))}
+    </div>
   );
 }
 
@@ -120,7 +153,7 @@ export function Field({ label, help, error, multiline, mono, id, className, ...i
 export const Kinds = ({ items, label }) => (
   <ul className="k-kinds" aria-label={label}>
     {items.map((k) => (
-      <li key={k.to}><Link className="k-kind" to={k.to}><span className="ri"><Icon name={k.icon} /></span><b>{k.name}</b><span className="s">{k.sub}</span></Link></li>
+      <li key={k.to}><Link className="k-kind" to={k.to}><RowIcon name={k.icon} /><b>{k.name}</b><span className="s">{k.sub}</span></Link></li>
     ))}
   </ul>
 );
@@ -288,7 +321,7 @@ export function What({ icon = "tablet", warn, children }) {
 export function Empty({ icon, title, children, action }) {
   return (
     <div className="k-empty">
-      <div className="big"><Icon name={icon || "folder"} /></div>
+      <div className={cx("big", isBrand(icon) && "brand")}>{isBrand(icon) ? <Brand name={icon} size={44} /> : <Icon name={icon || "folder"} />}</div>
       <h3>{title}</h3>
       {children && <p>{children}</p>}
       {action}

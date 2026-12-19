@@ -5,7 +5,7 @@ later), and, from software 3.17, messaging services that receive a page. Add the
 **Add a connection**, which shows every kind; each kind opens a page of numbered steps that ends in **Save** or
 **Connect**. They appear on every reMarkable of the account.
 
-![Integrations, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
+![Connections, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
 
 Every integration's row says how it is doing, a coloured dot and a word: **On**, **Works**, **Can not connect** (with
 why), **Sign in again**. A row opens the integration's own page: its settings, **Save**, and **Remove**, which asks

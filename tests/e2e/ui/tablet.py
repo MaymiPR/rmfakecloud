@@ -53,7 +53,8 @@ page.wait_for_url("**/tablet/*", timeout=15000)
 # the head names the tablet once its list is read
 page.locator(".tablet-head .tablet-name", has_text="desktop").wait_for(timeout=15000)
 check(page.locator(".tablet-tabs a.on").inner_text() == "Overview", "a tablet's page has its name over its tabs")
-check(page.get_by_role("link", name="Devices").count() >= 1 and page.locator(".crumbs", has_text="desktop").count() == 1, "a device opens its own page, under Devices")
+check(page.locator("a.k-back", has_text="Devices and apps").count() == 1 and page.locator(".crumbs").count() == 0 and page.get_by_role("heading", name="desktop", level=1).count() == 1,
+      "a device opens its own page, with a way back to Devices and apps and no trail")
 firsts = [t.strip() for t in page.locator(".ob-row .ob-row-text strong").all_inner_texts()[:2]]
 check(firsts[0].startswith("desktop") and firsts[1] == "Tablet link" and page.get_by_text("Paired", exact=True).count() == 0, "the device page opens with a header line and its link state: %s" % firsts)
 check(page.locator(".tablet-page .state-row").first.locator(".mark.good").inner_text().strip() == "Active", "a device that synced just now says Active in its header, in green")
@@ -62,7 +63,7 @@ page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=5000)
 page.locator("details.k-fold summary", has_text="Details").click()
 facts = [t.strip() for t in page.locator("details.k-fold .k-facts dt").all_inner_texts()]
 check(facts[:1] == ["Model"] and "Device id" in facts and page.get_by_role("button", name="Rename", exact=True).count() == 1, "Manage opens to the name, its Details folded (Model and Device id), and Unpair: %s" % facts)
-check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.locator(".crumbs", has_text="Manage").count() == 1, "an unlinked tablet's Manage is a page of its own")
+check([t.split("\n")[0] for t in page.locator("button.ob-nav").all_inner_texts()] == [] and page.get_by_role("heading", name="Manage", level=1).count() == 1 and page.locator("a.k-back", has_text="desktop").count() == 1, "an unlinked tablet's Manage is a page of its own, with a way back to the tablet")
 # Unpair: an unlinked tablet shows it at its next sync; a failure stays on the row, a success takes the row away
 manage = page.url
 gone = manage.split("/tablet/")[1].split("/")[0]
@@ -90,7 +91,7 @@ page.unroute("**/ui/api/devices/*")
 page.unroute("**/ui/api/devices")
 page.goto(manage)
 page.get_by_role("button", name="Unpair", exact=True).wait_for(timeout=10000)
-page.get_by_role("button", name="Back").click()
+page.locator("a.k-back").click()
 check([t.split("\n")[0] for t in page.locator(".tablet-page button.ob-nav").all_inner_texts()] == ["Manage"], "an unlinked tablet has Manage only")
 check(page.get_by_role("button", name="Link", exact=True).count() == 1 and "unlink" not in page.locator("button.ob-nav", has_text="Manage").inner_text() and page.get_by_role("button", name="Fetch templates").count() == 0, "an unlinked tablet offers Link only")
 shot("device")
@@ -284,11 +285,11 @@ shot("tablet-closed")
 page.locator("button.ob-nav", has_text="Cloud").click()
 page.wait_for_url("**/cloud", timeout=15000)
 page.locator(".tools-tab .k-status").first.wait_for(timeout=15000)
-check(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^Home cloud patches$"))).locator(".k-status").all_inner_texts() == ["Changed"] and page.locator(".crumbs", has_text="Cloud").count() == 1 and page.get_by_role("button", name="Back").count() == 1, "a folder opens as a page of its own, under the tablet, with Back")
+check(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^Home cloud patches$"))).locator(".k-status").all_inner_texts() == ["Changed"] and page.get_by_role("heading", name="Cloud", level=1).count() == 1 and page.locator("a.k-back").count() == 1 and page.locator(".crumbs").count() == 0, "a folder opens as a page of its own, with a way back to the tablet and no trail")
 page.reload()
 page.locator(".tools-tab .k-status").first.wait_for(timeout=15000)
 check(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^Home cloud patches$"))).locator(".k-status").all_inner_texts() == ["Changed"], "a folder's page has its own address: a reload stays on it")
-page.get_by_role("button", name="Back").click()
+page.locator("a.k-back").click()
 page.get_by_text("15 to 16.").wait_for(timeout=15000)
 check(page.locator(".ob-row", has_text="Link software").get_by_role("button", name="Update").count() == 1, "an older dispatcher is an update of the link's software, with one Update button")
 # the Tools tab: the older Cloud, Interface and Tools folders open it; rows in the kit, each its title, state and buttons
@@ -647,6 +648,28 @@ page.locator(".update-everything").wait_for(timeout=15000)
 check(page.locator(".tablet-overview .tablet-health").count() == 0, "the Overview does not repeat the health check")
 folder("Tools")
 page.locator(".tablet-health").wait_for(timeout=15000)
+# under the tablet's tabs the tab says where you are: no trail and no Back, as in the prototype; on a phone all five tabs
+# fit the screen
+check(page.locator(".crumbs").count() == 0 and page.locator("button.ob-back").count() == 0 and page.locator("h1.sr-only", has_text="Tools").count() == 1,
+      "a tab of the tablet has no trail and no Back, and still names itself to a screen reader")
+page.set_viewport_size({"width": 375, "height": 812})
+page.wait_for_timeout(300)
+tab_edge = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tablet-tabs a')].map((a) => a.getBoundingClientRect().right))")
+check(tab_edge <= 375, "at 375 px the five tabs fit the screen: the last ends at %s px" % tab_edge)
+page.set_viewport_size({"width": 1280, "height": 800})
+# in a list every state sits in one column at the right edge and every row's buttons end at one line left of it, on the
+# row's middle; the extras show their projects' own icons
+page.wait_for_timeout(300)
+lines = page.evaluate("""() => [...document.querySelectorAll('.tools-tab .k-group')].map((g) => {
+  const at = (sel) => [...g.querySelectorAll(':scope > .k-row > ' + sel)].map((e) => e.getBoundingClientRect());
+  const row = (e) => e.closest('.k-row').getBoundingClientRect();
+  const mid = (sel) => [...g.querySelectorAll(':scope > .k-row > ' + sel)].map((e) => Math.abs((e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 2 - (row(e).top + row(e).bottom) / 2));
+  return { st: [...new Set(at('.m').map((r) => Math.round(r.right)))], x: [...new Set(at('.x').map((r) => Math.round(r.right)))], off: Math.max(0, ...mid('.x'), ...mid('.m')) };
+})""")
+check(all(len(g["st"]) <= 1 and len(g["x"]) <= 1 and g["off"] <= 2 for g in lines) and any(g["st"] for g in lines),
+      "Tools' states line up at one right edge per list, its buttons at one line left of them, all centred: %s" % lines)
+check(page.locator(".tools-tab .k-row .ri.brand svg[data-brand=rmobsidian]").count() == 1 and page.locator(".tools-tab .k-row .ri.brand svg[data-brand=rmpaprika]").count() == 1,
+      "Send to vault and the rMPaprika app show their projects' own icons")
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
 # is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
 health_asks = []
@@ -1557,9 +1580,9 @@ page.get_by_role("button", name="Rename", exact=True).wait_for(timeout=15000)
 page.get_by_role("button", name="Rename", exact=True).click()
 page.locator("dialog input[type=text]").fill("Work laptop")
 page.locator("dialog[open]").get_by_role("button", name="Save").click()
-page.wait_for_selector(".crumbs:has-text('Work laptop')", timeout=15000)
+page.wait_for_selector(".tablet-head .tablet-name:has-text('Work laptop')", timeout=15000)
 check(True, "a device is renamed")
-page.get_by_role("link", name="Devices").first.click()
+page.goto(base + "/settings/devices")
 page.wait_for_selector(".device-row:has-text('Work laptop')", timeout=15000)
 check(True, "the list shows the new name")
 page.get_by_role("link", name="Pair an app or a tablet with a code").click()

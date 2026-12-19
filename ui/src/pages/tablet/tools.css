@@ -11,11 +11,5 @@
 .tools-tab [id^="tools-"] { scroll-margin-top: var(--s-6); }
 .tools-needs .t { color: var(--c-text); font-weight: var(--fw-strong); }
 .tools-updateall .t { color: var(--c-muted); font-size: var(--fs-sm); }
-.tools-tab .k-row .x { flex-wrap: wrap; justify-content: flex-end; }
 .tools-also { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-3); }
 .tools-checked { margin-top: var(--s-3); }
-@media (max-width: 480px) {
-  .tools-tab .k-row { flex-wrap: wrap; }
-  .tools-tab .k-row .main { flex: 1 1 calc(100% - 48px); }
-  .tools-tab .k-row .m, .tools-tab .k-row .x { margin-left: auto; }
-}

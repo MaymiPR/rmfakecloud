@@ -24,6 +24,8 @@ def add(name):
 page.get_by_role("link", name="Add a connection").first.click()
 page.wait_for_url("**/connections/add", timeout=15000)
 kinds = page.locator(".k-kind b").all_inner_texts()
+check([page.locator(".k-kind", has_text=n).first.locator("svg[data-brand]").get_attribute("data-brand") for n in ("Obsidian", "Paprika")] == ["rmobsidian", "rmpaprika"],
+      "Obsidian and Paprika show their projects' own icons among the kinds")
 check(len(kinds) >= 12 and "Mods" in kinds and "Obsidian" in kinds and "Paprika" in kinds, "Add a connection shows every kind as a tile, Mods too for an admin: %s" % kinds)
 check(not [k for k in kinds if "inbox" in k or "files" in k.lower()], "the vault inbox is gone and the vault under Import files is a switch on the Obsidian page, not a kind")
 add("A folder on this server")
