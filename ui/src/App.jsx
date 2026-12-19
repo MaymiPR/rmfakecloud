@@ -1,12 +1,12 @@
 import { useEffect } from "react";
-import { BrowserRouter as Router, Redirect, Route, Switch } from "react-router-dom";
+import { BrowserRouter as Router, Link, Redirect, Route, Switch } from "react-router-dom";
+import { Empty, Group } from "./ui/kit";
 import { pdfjs } from "react-pdf";
 // the worker that reads PDFs off the main thread, bundled as a file of its own
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import apiService from "./services/api.service";
 import { AuthProvider, useAuthState } from "./common/useAuthContext";
-import { logout } from "./common/actions";
 import Role from "./common/Role";
 import Shell from "./ui/Shell";
 import LiveEvents from "./ui/live";
@@ -37,16 +37,22 @@ pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 // Pages for signed-in people; `roles` narrows a page to admins.
 // `bare`: the page is the whole screen, without the top bar (Glance)
 function Private({ component: Component, roles, bare, ...rest }) {
-  const { state: { user }, dispatch } = useAuthState();
+  const { state: { user } } = useAuthState();
   return (
     <Route {...rest} render={(props) => {
       if (!user) return <Redirect to={{ pathname: "/login", state: { from: props.location } }} />;
-      if (roles && user.Roles && roles.indexOf(user.Roles[0]) === -1) {
-        logout(dispatch);
-        return <Redirect to="/login" />;
-      }
+      // a page for admins, opened by someone else: it says so, and the person stays signed in
+      if (roles && user.Roles && roles.indexOf(user.Roles[0]) === -1) return <Shell><NotAllowed /></Shell>;
       return bare ? <Component {...props} /> : <Shell><Component {...props} /></Shell>;
     }} />
+  );
+}
+
+function NotAllowed() {
+  return (
+    <div className="page read">
+      <Group><Empty icon="shield" title="Only admins see this page" action={<Link className="btn primary" to="/settings">Your settings</Link>}>Ask an admin, or go to your own settings.</Empty></Group>
+    </div>
   );
 }
 
