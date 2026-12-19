@@ -11,7 +11,7 @@ import { Group, Row, TabletField, TABLET_HELP, TERMINAL_WHERE } from "../../ui/i
 import { ANYWAY_TEXT, triedText } from "../../ui/PieceRow";
 import { misfit, nameOf } from "./shared";
 import { Action } from "../../ui/action";
-import { Button, Chips, Fold, Group as KitGroup, LinkButton, PageHead, Progress, Result, Row as KitRow } from "../../ui/kit";
+import { BackLink, Button, Chips, Fold, Group as KitGroup, LinkButton, PageHead, Progress, Result, Row as KitRow } from "../../ui/kit";
 import { tabletPath } from "../../routes";
 import "./add-tablet.css";
 
@@ -39,14 +39,8 @@ export function OtherWays() {
 
   return (
     <div className="page ob">
-      <div className="page-head">
-        <div>
-          <div className="crumbs" role="heading" aria-level="1">
-            <Link to="/settings/devices">Devices</Link>
-            <span><i>/</i> Other ways to connect</span>
-          </div>
-        </div>
-      </div>
+      <BackLink to="/settings/devices">Devices and apps</BackLink>
+      <PageHead title="Pair with a code" />
       <Group>
         <Way name="Pair with a code" desc="For apps and tools, or a tablet that is already set up" open={open === "code"} onToggle={() => toggle("code")}>
           <div className="way-head">

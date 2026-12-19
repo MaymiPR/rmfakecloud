@@ -467,6 +467,18 @@ input[type="radio"] {
   border-bottom-color: var(--c-accent);
 }
 
+/* five tabs fit a phone, as in the prototype, instead of the last one hiding past the edge */
+@media (max-width: 420px) {
+  .tablet-tabs {
+    gap: 0;
+  }
+
+  .tablet-tabs a {
+    padding: var(--s-2) 9px;
+    font-size: var(--fs-sm);
+  }
+}
+
 /* as wide as the page under them */
 .doc-tabs:has(+ .ob),
 .tablet-frame:has(+ .ob) {
@@ -2916,6 +2928,11 @@ dialog.find-box li .s,
   justify-items: start;
   padding: var(--s-4) var(--s-5);
   margin-bottom: var(--s-3);
+}
+
+/* its fields are one form, not rows: no line between them */
+.account-password.k-group > * + * {
+  border-top: 0;
 }
 
 .account-password .k-field {

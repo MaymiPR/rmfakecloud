@@ -473,16 +473,18 @@ export default function Documents() {
               <Icon name="search" />
               <input type="search" placeholder="Search names and text" aria-label="Search all documents" value={query} onChange={(e) => setQuery(e.target.value)} />
             </label>
-            <Button variant="quiet" icon="plus" onClick={() => setDialog({ kind: "folder" })}><span className="hide-small">New folder</span></Button>
+            <Button variant="quiet" icon="plus" onClick={() => setDialog({ kind: "folder" })}>New folder</Button>
             {uploadButton}
           </>
         )}
         <input ref={fileInput} type="file" multiple hidden accept={ACCEPT}
           onChange={(e) => { upload(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
-      {!inTrash && (
+      {/* at the top the tab above already says My files: the path shows only inside a folder */}
+      {!inTrash && crumbs.length === 0 && <h1 className="sr-only">My files</h1>}
+      {!inTrash && crumbs.length > 0 && (
         <div className="crumbs" role="heading" aria-level="1">
-          {crumbs.length === 0 ? "My files" : <Link to="/documents" className={dropClass("")} {...dropInto("", "My files")}>My files</Link>}
+          <Link to="/documents" className={dropClass("")} {...dropInto("", "My files")}>My files</Link>
           {crumbs.map((c, i) => (
             <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`} className={dropClass(c.id)} {...dropInto(c.id, c.name)}>{c.name}</Link>}</span>
           ))}

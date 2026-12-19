@@ -6,7 +6,8 @@ import { toast, reason } from "../../ui/toast";
 import { ago, size } from "../../ui/time";
 import { useTabletBusy } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
-import { Button, Chips, Check, Empty, ErrorBox, Facts, Group, LinkButton, Loading, Notice, Plan, Row, Select, SelectionBar, Split, Star, Status, Switch, Tag, What } from "../../ui/kit";
+import { useReadiness } from "../../ui/readiness";
+import { BackLink, Button, Chips, Check, Empty, ErrorBox, Facts, Group, LinkButton, PageHead, Loading, Notice, Plan, Row, Select, SelectionBar, Split, Star, Status, Switch, Tag, What } from "../../ui/kit";
 import "./mods.css";
 import UpdateEverything from "./UpdateEverything";
 
@@ -16,7 +17,10 @@ import UpdateEverything from "./UpdateEverything";
 // updates or removes, and what the tablet will do. An action the tablet holds back offers to run later, and the
 // waiting action shows at the top with Cancel.
 
-const VIEWS = [["all", "All"], ["installed", "Installed"], ["updates", "Updates"], ["starred", "Starred"]];
+// the views of the list: Vellum's mods, then this server's own extras (Convert, triple-tap and the like) apart
+const VIEWS = [["all", "All"], ["installed", "Installed"], ["updates", "Updates"], ["starred", "Starred"], ["extras", "Extras"]];
+// a category's slug as a word: "ui" and "os" in capitals, the others with a capital first
+const kindName = (slug) => (["ui", "os"].includes(slug) ? slug.toUpperCase() : slug.charAt(0).toUpperCase() + slug.slice(1).replace(/-/g, " "));
 const ORDERS = { popular: "Popular", recent: "Recently updated", added: "New", name: "Name" };
 const byTime = (key) => (a, b) => String(b[key] || "").localeCompare(String(a[key] || ""));
 const ORDER = {
@@ -32,8 +36,9 @@ function shown(r) { return r.title || r.name; }
 const isItem = (r) => r.source === "homecloud";
 const isOld = (r) => r.status === "unmaintained" || r.status === "deprecated";
 const onTablet = (r) => !["none", "unknown", "unavailable"].includes(r.state);
-const installable = (r) => r.fits && r.state === "none";
-const removable = (r) => onTablet(r) && !r.kept;
+// an extra of this server installs and updates in the same plan as Vellum's mods; it is removed from its own page
+const installable = (r) => r.fits && (r.state === "none" || (isItem(r) && r.state === "update"));
+const removable = (r) => !isItem(r) && onTablet(r) && !r.kept;
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const named = (names) => (names.length <= 3 ? names.join(", ") : `${names.length} mods`);
 const web = (u) => /^https?:\/\//i.test(u || "");
@@ -41,7 +46,8 @@ const day = (t) => (t ? new Date(t).toLocaleDateString() : "");
 
 // What the tablet will do, in the grey line: Vellum may stop the app while it works and start it again (a package's
 // hook); an extra restarts it once at the end; a mod that loads into the app needs a restart the person starts.
-export const tabletLine = (extras, loads) => (extras
+export const tabletLine = (extras, loads, still) => (still ? "No restart"
+  : extras
   ? "Its app may stop and start again while Vellum works, and restarts once at the end · about 1 minute"
   : loads ? "Its app may stop and start again while Vellum works: then restart it from Tools to load the change · about 1 minute"
     : "Its app may stop and start again while Vellum works · about 1 minute");
@@ -49,11 +55,21 @@ export const tabletLine = (extras, loads) => (extras
 // What the server's queue runs for this press when the tablet can not take it now, or null when the queue can not run
 // all the dialog describes: an install with extras or triple-tap, or of several mods at once, runs only on a press.
 // Before the plan is read it names the press as chosen, so the tablet's readiness is known when the dialog opens.
+// A plan from the tablet's last read queues only the mods it lists, never "all": the queue can not run more than that
+// older list showed. An update takes one mod at a time, so several from the last read run only on a press.
 export function waitOnOf(device, verb, names, plan, extras) {
-  if (verb !== "add") return { device, action: `mods:${verb}`, args: { names } };
-  if (!plan) return names.length === 1 ? { device, action: "mods:add", args: { names } } : null;
+  if (plan && plan.lastRead !== undefined) {
+    const listed = plan.steps.map((s) => s.name);
+    if (!listed.length || (verb === "upgrade" && listed.length !== 1)) return null;
+    return { device, action: `mods:${verb}`, args: { names: listed, expect: listed } };
+  }
+  // `expect`: every mod the dialog's plan shows, the leftovers Vellum takes away included (its notes say them); the
+  // server plans again before it runs and runs nothing beyond them
+  const expect = plan ? [...plan.steps.map((s) => s.name), ...(plan.also || [])] : names;
+  if (verb !== "add") return { device, action: `mods:${verb}`, args: { names, expect } };
+  if (!plan) return names.length === 1 ? { device, action: "mods:add", args: { names, expect } } : null;
   if (extras.length || plan.offerTripletap || plan.vellum.length !== 1) return null;
-  return { device, action: "mods:add", args: { names: plan.vellum } };
+  return { device, action: "mods:add", args: { names: plan.vellum, expect } };
 }
 
 // The sentence after an action, from what the tablet's app did.
@@ -83,10 +99,32 @@ function RunLater({ device, held, onDone }) {
   return <Button small variant="primary" onClick={go}>Run {named(held.names)} at {when}</Button>;
 }
 
+// An update or removal as the tablet's last read showed it, for a tablet that does not answer now: each named mod (or,
+// for "all", each with an update) with the versions of that read. Installs are never planned from it: what they bring
+// with them needs the tablet. Empty when the last read shows nothing to do.
+export function lastPlan(verb, names, rows) {
+  const all = names.length === 1 && names[0] === "all";
+  const mods = rows.filter((r) => !isItem(r));
+  if (verb === "upgrade") {
+    return mods.filter((r) => r.state === "update" && (all || names.includes(r.name))).map((r) => ({ verb: "upgrade", name: r.name, from: r.installed, to: r.version }));
+  }
+  if (verb === "remove") {
+    // complete only when no other installed mod of that read needs one of them: a removal takes those too, and an
+    // older list can not show what it would take
+    const needed = mods.some((r) => r.installed && !names.includes(r.name) && (r.needs || []).some((n) => names.includes(n)));
+    if (needed) return [];
+    return names.map((n) => mods.find((r) => r.name === n)).filter((r) => r && r.installed).map((r) => ({ verb: "remove", name: r.name, from: r.installed }));
+  }
+  return [];
+}
+
 // A change of mods through the action pattern: the press reads the plan from the tablet first, then asks with it.
+// When the tablet is asleep or away, an update or removal asks with the last read instead, says so, and can wait on
+// the server's queue; the server plans it again from the tablet before it runs.
 // `verb` add (one or several names, with what they need and the extras), upgrade (one or "all") or remove.
-function ModsAction({ device, verb, names, label, variant, small, clearAt, onDone }) {
+function ModsAction({ device, verb, names, label, variant, small, clearAt, rows, readAt, onDone }) {
   const [plan, setPlan] = useState(null);
+  const ready = useReadiness(device);
   const [problem, setProblem] = useState(null);
   const [tripletap, setTripletap] = useState(true);
   const all = names.length === 1 && names[0] === "all";
@@ -96,12 +134,19 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
       if (p.problems.length) setProblem(p);
       else { setPlan(p); setTimeout(press, 0); }
     } catch (e) {
-      toast.error(reason(e));
+      const last = ready && ready.reachable === false && verb !== "add" ? lastPlan(verb, names, rows || []) : [];
+      const fromLast = { steps: last, problems: [], notes: [], restart: false, lastRead: readAt || "" };
+      // only when that list can wait on the queue: a dialog the tablet could not run now has nothing to offer
+      if (!waitOnOf(device, verb, names, fromLast, [])) { toast.error(reason(e)); return; }
+      setPlan(fromLast);
+      setTimeout(press, 0);
     }
   };
-  const extras = plan && verb === "add" ? [...plan.items, ...(plan.offerTripletap && tripletap ? [{ name: "homecloud-tripletap", title: "Triple-tap", install: "install-tripletap" }] : [])] : [];
-  // Vellum may stop and start the app while it works, so each change counts as a restart for when it can run
-  const restart = true;
+  const extras = plan && verb === "add" ? [...plan.items, ...(plan.offerTripletap && tripletap ? [{ name: "homecloud-tripletap", title: "Triple-tap", install: "install-tripletap", restarts: true }] : [])] : [];
+  // Vellum may stop and start the app while it works, so each change counts as a restart for when it can run; only
+  // extras that leave the app running (Keep awake) and nothing of Vellum's do not
+  const still = verb === "add" && !!plan && plan.vellum.length === 0 && extras.length > 0 && !extras.some((i) => i.restarts);
+  const restart = !still;
   const waitOn = waitOnOf(device, verb, names, plan, extras);
   const held = clearAt && new Date(clearAt) > new Date();
   const count = plan ? plan.steps.length : 0;
@@ -129,7 +174,7 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
         report(at++);
         await apiService.runTabletAction(device, it.install);
         done.push(it.title);
-        out.ui = "started";
+        if (it.restarts) out.ui = "started";
       }
     } else {
       report(0);
@@ -152,8 +197,8 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
     : [all ? "Updating the mods" : `${verb === "remove" ? "Removing" : "Updating"} ${named(names)}`];
   const spec = {
     title,
-    does: verb === "remove" ? "Their files leave the tablet." : verb === "add" ? "Each from Vellum, checked by the tablet against its keys." : "The newest version of each that fits this tablet.",
-    tablet: tabletLine(extras.length > 0, !!plan?.restart),
+    does: verb === "remove" ? "Their files leave the tablet." : verb === "add" && plan && plan.vellum.length === 0 ? "Each from this server." : verb === "add" ? "Each from Vellum, checked by the tablet against its keys." : "The newest version of each that fits this tablet.",
+    tablet: tabletLine(extras.some((i) => i.restarts), !!plan?.restart, still),
     restart,
     ...(waitOn ? { waitOn } : {}),
     danger: verb === "remove",
@@ -162,7 +207,13 @@ function ModsAction({ device, verb, names, label, variant, small, clearAt, onDon
     extra: plan && (
       <>
         {held && <What icon="clock" warn>Its app was started several times in the last 10 minutes, so the tablet holds Vellum back until {clock(clearAt)}. What it holds back can run then.</What>}
+        {plan.lastRead !== undefined && (
+          <What icon="clock" warn>
+            The tablet does not answer now, so this list is from its last read{plan.lastRead ? ` at ${new Date(plan.lastRead).toLocaleString()}` : ""}. The server reads the tablet again before it runs.
+          </What>
+        )}
         <Plan label="What it does, in order" steps={planSteps(plan.steps, verb === "add" ? extras : [])} />
+        {extras.filter((i) => i.note).map((i) => <What key={i.name} icon="alert" warn>{i.note}</What>)}
         {plan.notes.map((n) => <p key={n} className="sheet-text muted">{n}</p>)}
         {verb === "add" && plan.offerTripletap && (
           <label className="mods-offer"><Check checked={tripletap} onChange={setTripletap} label="Also install triple-tap" />
@@ -215,7 +266,7 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
   }, [tablet.device, r.name]);
   const tabs = [["about", "About"], ["readme", "Readme"], ["changelog", "Changes"]].filter(([id]) => id === "about" || p?.[id]?.link);
   const fit = p?.versions.find((v) => v.fits);
-  const act = (verb, label, variant) => <ModsAction device={tablet.device} verb={verb} names={[r.name]} label={label} variant={variant} clearAt={tablet.startsClearAt} onDone={onDone} />;
+  const act = (verb, label, variant) => <ModsAction device={tablet.device} verb={verb} names={[r.name]} label={label} variant={variant} clearAt={tablet.startsClearAt} rows={tablet.rows} readAt={tablet.readAt} onDone={onDone} />;
   return (
     <div className="mods-pv">
       <div className="mods-pv-head">
@@ -268,10 +319,13 @@ function ModRow({ r, chosen, onChoose, starred, onStar, open, onOpen }) {
     <Row keep className={`mods-row${chosen ? " sel" : ""}${open ? " open" : ""}`}
       lead={<>
         {can ? <Check checked={chosen} onChange={() => onChoose(r.name)} label={`Choose ${shown(r)}`} /> : <span className="mods-nobox" />}
-        <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />
+        {isItem(r) ? <span className="mods-nobox" /> : <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />}
       </>}
-      title={<button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>} sub={r.description}
+      title={isItem(r) ? shown(r) : <button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>}
+      sub={r.repair ? `${r.description} A software update took its files: repair it on the Tools tab.` : r.description}
       meta={<>
+        {r.state === "unavailable" && <Tag>Not available here</Tag>}
+        {r.repair && <Tag kind="warn">Needs repair</Tag>}
         {r.state === "update" ? <Tag kind="accent">Update</Tag> : onTablet(r) ? <Tag>Installed</Tag> : null}
         {isOld(r) && <Tag kind="warn">Not kept up</Tag>}
         {!r.fits && !onTablet(r) && <Tag kind="bad">Does not fit</Tag>}
@@ -290,6 +344,8 @@ export default function Mods() {
   const [search, setSearch] = useState("");
   const [fitOnly, setFitOnly] = useState(true);
   const [developer, setDeveloper] = useState("");
+  const [kind, setKind] = useState("");
+  const [hideOld, setHideOld] = useState(true);
   const [chosen, setChosen] = useState([]);
   const [starred, setStarred] = useState([]);
   const [open, setOpen] = useState(null);
@@ -328,18 +384,20 @@ export default function Mods() {
   const rows = useMemo(() => {
     if (!tablet) return [];
     const q = search.trim().toLowerCase();
+    if (view === "extras") return tablet.rows.filter(isItem).filter((r) => !q || `${shown(r)} ${r.description}`.toLowerCase().includes(q));
     return tablet.rows
       .filter((r) => !isItem(r))
       .filter((r) => view === "all" || (view === "installed" && onTablet(r)) || (view === "updates" && r.state === "update") || (view === "starred" && starred.includes(r.name)))
       .filter((r) => !developer || r.author === developer)
-      // what is on the tablet always shows; of the rest, what fits it, unless asked otherwise
-      .filter((r) => onTablet(r) || !fitOnly || (r.fits && !isOld(r)))
+      .filter((r) => !kind || (r.categories || []).includes(kind))
+      // what is on the tablet always shows; of the rest, what fits it and is still kept up, unless asked otherwise
+      .filter((r) => onTablet(r) || ((!fitOnly || r.fits) && (!hideOld || !isOld(r))))
       .filter((r) => !q || `${r.name} ${shown(r)} ${r.description} ${r.author || ""} ${(r.categories || []).join(" ")}`.toLowerCase().includes(q))
       .sort((a, b) => ORDER[order](a, b) || a.name.localeCompare(b.name));
-  }, [tablet, view, developer, fitOnly, search, order, starred]);
+  }, [tablet, view, developer, kind, fitOnly, hideOld, search, order, starred]);
 
   // the old folders' addresses
-  if (page) return <Redirect to={`/tablet/${encodeURIComponent(device)}/mods`} />;
+  if (page && page !== "settings") return <Redirect to={`/tablet/${encodeURIComponent(device)}/mods`} />;
   if (loadError) return <div className="page"><ErrorBox what="the mods" why={loadError} onRetry={load} /></div>;
   if (!o) return <div className="page"><Loading rows={6} label="Reading the mods" /></div>;
   if (!o.added) {
@@ -361,9 +419,11 @@ export default function Mods() {
     }
     setChecking(false);
   };
+  const back = `/tablet/${encodeURIComponent(device)}/mods`;
   const settings = (
-    <>
-      <h2 className="mods-h">Settings for mods</h2>
+    <div className="page mods-page">
+      <BackLink to={back}>Mods</BackLink>
+      <PageHead title="Settings for mods" lead="For every tablet of this server." />
       <Group>
         <Row title="Look for updates every day" sub="Reads Vellum's mod list once a day. Nothing about your tablets is sent.">
           <Switch checked={o.autoCheck} label="Look for updates every day" onChange={(v) => apiService.modsSettings({ autoCheck: v }).then(setO).catch((e) => toast.error(reason(e)))} />
@@ -384,11 +444,13 @@ export default function Mods() {
           }} />
         </Row>
       </Group>
-    </>
+    </div>
   );
+  if (page === "settings") return settings;
+  const toSettings = <LinkButton to={`${back}/settings`} small icon="gear">Settings</LinkButton>;
   const done = () => { readTablet(false); load(); };
   if (!known) {
-    return <div className="page"><Group><Empty icon="link" title="Not linked yet">Link this tablet on its Tools tab to add mods to it from here.</Empty></Group>{settings}</div>;
+    return <div className="page"><Group><Empty icon="link" title="Not linked yet" action={toSettings}>Link this tablet on its Tools tab to add mods to it from here.</Empty></Group></div>;
   }
 
   const star = (name, on) => apiService.modsStar(name, on).then((r) => { setStarred(r.starred); toast.info(on ? "Starred" : "Unstarred"); }).catch((e) => toast.error(reason(e)));
@@ -396,10 +458,19 @@ export default function Mods() {
   const openRow = (r) => setOpen(r);
   const all = tablet ? tablet.rows.filter((r) => !isItem(r)) : [];
   const updates = all.filter((r) => r.state === "update");
-  const picked = all.filter((r) => chosen.includes(r.name));
+  // what is chosen, Vellum's mods and this server's extras alike
+  const picked = tablet ? tablet.rows.filter((r) => chosen.includes(r.name)) : [];
   const toInstall = picked.filter(installable).map((r) => r.name);
   const toRemove = picked.filter(removable).map((r) => r.name);
-  const counts = { all: all.length, installed: all.filter(onTablet).length, updates: updates.length, starred: all.filter((r) => starred.includes(r.name)).length };
+  const counts = { all: all.length, installed: all.filter(onTablet).length, updates: updates.length, starred: all.filter((r) => starred.includes(r.name)).length, extras: tablet ? tablet.rows.filter(isItem).length : 0 };
+  // the kinds (Vellum's categories) and the developers, each with how many mods, the most first
+  const tally = (pick) => {
+    const n = {};
+    for (const r of all) for (const k of pick(r)) n[k] = (n[k] || 0) + 1;
+    return Object.entries(n).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  };
+  const kinds = tally((r) => r.categories || []);
+  const developers = tally((r) => (r.author ? [r.author] : []));
   // the open mod as the tablet was read last
   const fresh = open && (all.find((r) => r.name === open.name) || open);
   const preview = fresh && tablet && <Preview r={fresh} tablet={tablet} starred={starred.includes(fresh.name)} onStar={star} onDeveloper={setDeveloper} onDone={done} />;
@@ -425,16 +496,23 @@ export default function Mods() {
           <div className="mods-tools">
             <label className="mods-find"><input type="search" placeholder="Search mods" aria-label="Search mods" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
             <Select label="Order" value={order} options={Object.entries(ORDERS).map(([value, label]) => ({ value, label }))} onChange={setOrder} />
+            {toSettings}
           </div>
-          <div className="mods-tools spread">
+          <div className="mods-tools">
             <Chips label="Show" value={view} onChange={setView} options={VIEWS.map(([value, label]) => ({ value, label, count: counts[value] }))} />
-            {developer && <button type="button" className="k-chip on" onClick={() => setDeveloper("")} aria-label={`By ${developer}: show every developer`}>By {developer} ×</button>}
-            <label className="mods-fit"><Switch checked={fitOnly} onChange={setFitOnly} label={`Only what fits ${tablet.os}`} />Only what fits {tablet.os}</label>
           </div>
+          {view !== "extras" && (
+            <div className="mods-tools mods-narrow" role="group" aria-label="Narrow the list">
+              <Select label="Kind" value={kind} options={[{ value: "", label: "Any kind" }, ...kinds.map(([c, n]) => ({ value: c, label: `${kindName(c)} (${n})` }))]} onChange={setKind} />
+              <Select label="Developer" value={developer} options={[{ value: "", label: "Any developer" }, ...developers.map(([d, n]) => ({ value: d, label: `${d} (${n})` }))]} onChange={setDeveloper} />
+              <label className="mods-fit"><Switch checked={fitOnly} onChange={setFitOnly} label={`Only what fits ${tablet.os}`} />Only what fits {tablet.os}</label>
+              <label className="mods-fit"><Switch checked={hideOld} onChange={setHideOld} label="Hide what is not kept up" />Hide what is not kept up</label>
+            </div>
+          )}
           {updates.length > 0 && (
             <Group className="mods-gap">
               <Row icon="refresh" title={updates.length === 1 ? "1 update" : `${updates.length} updates`} sub={`${named(updates.map(shown))} · one run`}>
-                <ModsAction device={device} verb="upgrade" names={["all"]} label="Update all" variant="primary" small clearAt={tablet.startsClearAt} onDone={done} />
+                <ModsAction device={device} verb="upgrade" names={["all"]} label="Update all" variant="primary" small clearAt={tablet.startsClearAt} rows={tablet.rows} readAt={tablet.readAt} onDone={done} />
               </Row>
             </Group>
           )}
@@ -442,8 +520,8 @@ export default function Mods() {
           <UpdateEverything device={{ id: device }} name={o?.tablets?.find((t) => t.device === device)?.name || tablet.model} />
           <Split pane={preview || null} paneLabel="Preview" onClose={() => setOpen(null)}>
             {rows.length === 0 ? (
-              <Group><Empty icon="search" title="No mod matches" action={<Button onClick={() => { setView("all"); setSearch(""); setDeveloper(""); setFitOnly(true); }}>Clear the filters</Button>}>
-                {view === "starred" ? "Star a mod with its star to find it here." : view === "updates" ? "Everything is up to date." : "Try another word, or All."}
+              <Group><Empty icon="search" title="No mod matches" action={<Button onClick={() => { setView("all"); setSearch(""); setDeveloper(""); setKind(""); setFitOnly(true); setHideOld(true); }}>Clear the filters</Button>}>
+                {view === "starred" ? "Star a mod with its star to find it here." : view === "updates" ? "Everything is up to date." : view === "extras" ? "This server has no extras for this tablet." : "Try another word, or All."}
               </Empty></Group>
             ) : (
               <Group className="mods-list">
@@ -451,13 +529,12 @@ export default function Mods() {
               </Group>
             )}
             <SelectionBar count={chosen.length} onClear={() => setChosen([])}>
-              {toRemove.length > 0 && <ModsAction device={device} verb="remove" names={toRemove} label={toInstall.length ? `Remove ${toRemove.length}` : "Remove"} small clearAt={tablet.startsClearAt} onDone={(keep) => { if (!keep) setChosen([]); done(); }} />}
+              {toRemove.length > 0 && <ModsAction device={device} verb="remove" names={toRemove} label={toInstall.length ? `Remove ${toRemove.length}` : "Remove"} small clearAt={tablet.startsClearAt} rows={tablet.rows} readAt={tablet.readAt} onDone={(keep) => { if (!keep) setChosen([]); done(); }} />}
               {toInstall.length > 0 && <ModsAction device={device} verb="add" names={toInstall} label={toRemove.length ? `Install ${toInstall.length}` : "Install"} variant="primary" small clearAt={tablet.startsClearAt} onDone={(keep) => { if (!keep) setChosen([]); done(); }} />}
             </SelectionBar>
           </Split>
         </>
       )}
-      {settings}
     </div>
   );
 }

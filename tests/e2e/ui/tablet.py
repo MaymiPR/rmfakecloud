@@ -610,6 +610,15 @@ page.locator(".update-everything").wait_for(timeout=15000)
 check(page.locator(".tablet-overview .tablet-health").count() == 0, "the Overview does not repeat the health check")
 folder("Tools")
 page.locator(".tablet-health").wait_for(timeout=15000)
+# under the tablet's tabs the tab says where you are: no trail and no Back, as in the prototype; on a phone all five tabs
+# fit the screen
+check(page.locator(".crumbs").count() == 0 and page.locator("button.ob-back").count() == 0 and page.locator("h1.sr-only", has_text="Tools").count() == 1,
+      "a tab of the tablet has no trail and no Back, and still names itself to a screen reader")
+page.set_viewport_size({"width": 375, "height": 812})
+page.wait_for_timeout(300)
+tab_edge = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tablet-tabs a')].map((a) => a.getBoundingClientRect().right))")
+check(tab_edge <= 375, "at 375 px the five tabs fit the screen: the last ends at %s px" % tab_edge)
+page.set_viewport_size({"width": 1280, "height": 800})
 # the health check: one press reads the tablet and changes nothing on it; a tablet busy with another action says so and
 # is not asked again by itself; each problem's fix opens the folder whose row asks for it, and runs nothing
 health_asks = []
@@ -1299,6 +1308,7 @@ focused = page.evaluate("() => document.activeElement.innerText.trim()")
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
 check("Syncing goes on" in asked and "this server's key comes off the tablet" in asked and unlinks == [], "Unlink asks first, saying what the tablet will do, and Cancel unlinks nothing: %s" % asked)
 check(focused == "Cancel", "Unlink is dangerous: its dialog opens with Cancel focused, so Enter runs nothing: %s" % focused)
+check(managerow("Forget this tablet").count() == 0, "a tablet that answers has no Forget: Unlink and Unpair reach it")
 page.unroute("**/ui/api/tablets/*")
 # Manage at 375 px: nothing runs off the side
 page.set_viewport_size({"width": 375, "height": 800})
@@ -1327,6 +1337,39 @@ check(tmarks("Run without mods") == ["Mods: not running"] and tmarks("Mods stopp
 check(tab.locator(".k-notice", has_text="is away").count() == 1, "a tablet that does not answer: the Tools tab says it is away")
 front()
 check(head() == ["Not reachable"] and page.locator(".tablet-page .state-row").first.locator(".mark.unknown").count() == 1, "a tablet that does not answer is Not reachable, in grey")
+# Forget this tablet, for one that does not answer: a dangerous press-only action whose dialog says nothing is sent,
+# what stays on the tablet and what to do if it comes back; Unpair it too is its own tick, ticked each time, with what
+# leaving it unticked allows next to it
+forgets = []
+answers = {"status": 409, "body": {"error": "the tablet answers now, so it is not forgotten: Unlink and Unpair take this server's key and its pairing off the tablet itself", "reach": "error"}}
+page.route("**/ui/api/tablets/*/forget", lambda r: (forgets.append(r.request.post_data_json), r.fulfill(status=answers["status"], content_type="application/json", body=json.dumps(answers["body"]))))
+manage = folder("Manage")
+managerow("Forget this tablet").get_by_role("button", name="Forget").click()
+forgetting = page.locator("dialog[open]")
+asked = forgetting.inner_text()
+page.wait_for_function("() => document.activeElement && document.activeElement.closest('dialog[open]')", timeout=5000)
+focused = page.evaluate("() => document.activeElement.innerText.trim()")
+check(focused == "Cancel", "Forget is dangerous: its dialog opens with Cancel focused: %s" % focused)
+check("Nothing is sent to the tablet" in asked and "keeps this server's key and the cloud patches" in asked and "If it comes back" in asked and "backups and its timeline stay" in asked,
+      "Forget says nothing is sent, what the tablet keeps, what stays here and what to do if it comes back: %s" % asked)
+check(forgetting.locator("input[type=checkbox]").is_checked(), "Unpair it too starts ticked")
+check("Without this, whoever has the tablet can still read and change your documents here." in asked, "next to the tick, the dialog says whoever has the tablet can still read and change the documents without it: %s" % asked)
+forgetting.get_by_role("button", name="Cancel").click()
+check(forgets == [], "Cancel forgets nothing")
+managerow("Forget this tablet").get_by_role("button", name="Forget").click()
+page.locator("dialog[open]").get_by_role("button", name="Forget").click()
+manage.get_by_text("Could not forget it: the tablet answers now").wait_for(timeout=15000)
+check(forgets == [{"unpair": True}], "Forget sends the Unpair tick, and a tablet that answers is refused: %s" % forgets)
+answers.update(status=200, body={"forgotten": True, "unpaired": False, "queuedDropped": 0})
+manage.get_by_role("button", name="Try again").click()
+check(page.locator("dialog[open] input[type=checkbox]").is_checked(), "Try again starts ticked again")
+page.locator("dialog[open] input[type=checkbox]").uncheck()
+check("whoever has the tablet can still read and change your documents here" in page.locator("dialog[open]").inner_text(), "unticked, the sentence on what that allows is still there")
+page.locator("dialog[open]").get_by_role("button", name="Forget").click()
+manage.get_by_text("Forgotten here").wait_for(timeout=15000)
+check(forgets[-1] == {"unpair": False} and "whoever has it can still read and change your documents here" in manage.inner_text(), "forgotten without the tick: the result says it is still paired, and what that allows: %s" % forgets)
+page.unroute("**/ui/api/tablets/*/forget")
+front()
 mine["system"].pop("hashtabos")
 mine["system"]["hashtab"] = "no"
 # another host key answered: the page says so and offers only the deliberate Forget this tablet
@@ -1416,11 +1459,13 @@ folder("Tools")
 page.wait_for_timeout(300)
 check(TOOLS_ROW("Reconnect").locator(".k-status").count() == 0 and TOOLS_ROW("Reconnect").locator("button.primary").count() == 0, "once nothing waits, Reconnect is a plain row again")
 page.unroute(re.compile(r".*/actions/(install-patches|reapply|restart|vellum-reenable)(\?.*)?$"))
+# leave the tablet's page before its stubs go: its page reads the tablet every 15 seconds
+page.goto(base + "/settings/devices")
+page.locator(".device-row").first.wait_for(timeout=15000)
 page.unroute("**/ui/api/tablets/*/check*")
 page.unroute("**/ui/api/tablets")
 # Add a tablet: a page of three steps. Nothing is made on the server until Add, which asks once and says what the
 # tablet will do, links with the key that answered, sets it up and waits for the one step left on the tablet
-page.get_by_role("link", name="Devices").first.click()
 added = []
 note_add = lambda r: added.append(r.url) if r.method == "POST" and r.url.endswith("/ui/api/tablets") else None
 page.on("request", note_add)
@@ -1547,17 +1592,28 @@ def mods_row(name, state, installed=""):
 mods_tab = {"device": device, "model": "Paper Pro Move", "os": "3.29.1.0", "osver": "3.29.1.0", "vellum": True, "reenable": "unneeded", "readAt": "", "error": "", "busy": False,
             "rows": [mods_row("appload", "none"), mods_row("xovi", "installed", "2.0-r0"), mods_row("tailscale", "update", "1.0-r0"), mods_row("tripletap", "changed", "2.0-r0"),
                      {**mods_row("homecloud-converter", "none"), "source": "homecloud", "title": "Convert"},
+                     {**mods_row("homecloud-keepawake", "none"), "source": "homecloud", "title": "Keep awake"},
+                     {**mods_row("homecloud-tripletap", "installed", "1.0.0"), "source": "homecloud", "title": "Triple-tap", "repair": True},
                      {**mods_row("old-mod", "none"), "fits": False, "why": "needs software before 3.29", "status": "unmaintained"}], "starred": []}
 mods_plan = {"steps": [{"verb": "add", "name": "xovi-extensions", "to": "19.0.1-r1", "why": "appload needs it"}, {"verb": "add", "name": "appload", "to": "2.0-r0"}], "problems": [], "notes": [], "restart": True}
 mods_ran, mods_offers, link_ran, mods_stars, mods_queued, mods_previews = [], [], [], [], [], []
 mods_held = {"ok": False, "changed": [], "lines": [], "ui": "running",
              "error": "Removed xovi. The tablet's app was started 2 times in the last 10 minutes, so the tablet holds the rest back: try again in 7 minutes.",
              "held": {"verb": "remove", "names": ["tripletap"], "seconds": 401, "exact": True, "queueable": True}}
+mods_away = {"on": False}
+
+
 def answer_mods(r):
     u = r.request.url.split("/ui/api/mods")[1]
+    # an away tablet: what reads the tablet now gets no answer, the server's last read stays
+    if mods_away["on"] and r.request.method == "GET" and ("/upgrade/" in u or "/remove/" in u) or mods_away["on"] and u.endswith("/selection"):
+        return r.abort("timedout")
     if u.startswith("/stars/"):
         mods_stars.append((u, json.loads(r.request.post_data)["starred"]))
         body = {"starred": ["appload"] if json.loads(r.request.post_data)["starred"] else []}
+    elif u.endswith("/selection") and "homecloud-keepawake" in r.request.post_data:
+        body = {"steps": [], "problems": [], "notes": [], "restart": False, "vellum": [], "offerTripletap": False,
+                "items": [{"name": "homecloud-keepawake", "title": "Keep awake", "install": "install-keepawake", "restarts": False, "note": "The tablet stays unlocked and uses battery while this is on."}]}
     elif u.endswith("/selection"):
         body = {**mods_plan, "vellum": ["appload"], "offerTripletap": True, "items": []}
     elif u.endswith("/offer"):
@@ -1609,9 +1665,58 @@ check(appload_row.evaluate("e => !!e.firstElementChild.querySelector('.k-check')
 check(page.locator(".mods-row", has_text="tailscale").locator(".k-tag").inner_text() == "Update" and page.locator(".mods-row", has_text="xovi for").locator(".k-tag").inner_text() == "Installed",
       "a row says in one tag whether it is installed or has an update")
 page.get_by_label("Only what fits 3.29.1.0").uncheck()
+page.wait_for_timeout(300)
+check(page.locator(".mods-row:has-text('old-mod')").count() == 0, "what is not kept up stays hidden on its own switch")
+page.get_by_label("Hide what is not kept up").uncheck()
 page.wait_for_selector(".mods-row:has-text('old-mod')", timeout=15000)
-check("Does not fit" in page.locator(".mods-row", has_text="old-mod").inner_text(), "switched off, what does not fit shows, marked")
+check("Does not fit" in page.locator(".mods-row", has_text="old-mod").inner_text() and "Not kept up" in page.locator(".mods-row", has_text="old-mod").inner_text(),
+      "switched off, what does not fit and is not kept up shows, marked")
 page.get_by_label("Only what fits 3.29.1.0").check()
+page.get_by_label("Hide what is not kept up").check()
+# the filters of the list, at its top: the kind (Vellum's categories) and the developer, each with how many
+page.get_by_role("button", name="Kind").click()
+page.get_by_role("option", name="Launchers (1)").click()
+check(mod_names() == ["appload"], "Kind narrows the list to one of Vellum's categories: %s" % mod_names())
+page.get_by_role("button", name="Kind").click()
+page.get_by_role("option", name="Any kind").click()
+page.get_by_role("button", name="Developer").click()
+page.get_by_role("option", name="dev-b (2)").click()
+check(mod_names() == ["tripletap", "xovi"], "Developer narrows the list to one developer's mods: %s" % mod_names())
+page.get_by_role("button", name="Developer").click()
+page.get_by_role("option", name="Any developer").click()
+# this server's own extras are a view of their own, chosen and installed in the same plan, with no preview
+page.get_by_role("button", name=re.compile("^Extras")).click()
+tap_row = page.locator(".mods-row", has_text="Triple-tap")
+check("Needs repair" in tap_row.inner_text() and "repair it on the Tools tab" in tap_row.inner_text() and tap_row.get_by_role("button").count() == 0,
+      "an extra a software update broke says Needs repair and points to Tools, with no button of its own: %s" % tap_row.inner_text())
+check(page.locator(".mods-row").count() == 3 and page.get_by_label("Choose Convert").count() == 1 and page.get_by_label("Choose Keep awake").count() == 1
+      and page.get_by_role("button", name="Preview Convert").count() == 0,
+      "Extras lists this server's own pieces, choosable, with no preview: %s" % page.locator(".mods-row").all_inner_texts())
+page.get_by_label("Choose Convert").check()
+check(page.locator(".k-selbar").get_by_role("button", name="Install").count() == 1, "a chosen extra is installed from the selection bar")
+page.locator(".k-selbar").get_by_role("button", name="Clear").click()
+# Keep awake: offered, never chosen by default; it needs nothing of Vellum's, says what it costs, and restarts nothing
+check(not page.get_by_label("Choose Keep awake").is_checked(), "Keep awake is not chosen by default")
+page.get_by_label("Choose Keep awake").check()
+page.locator(".k-selbar").get_by_role("button", name="Install").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+dialog = " ".join(page.locator("dialog").inner_text().split())
+check("No restart" in dialog and "The tablet stays unlocked and uses battery while this is on." in dialog and "Vellum works" not in dialog and link_ran == [],
+      "installing Keep awake says No restart and what it costs, and nothing runs yet: %s" % dialog)
+page.locator("dialog").get_by_role("button", name="Install", exact=True).click()
+page.wait_for_selector("text=Installed Keep awake. Its app kept running.", timeout=15000)
+check(link_ran == ["install-keepawake"] and mods_ran == [], "confirmed, only its own action runs: %s %s" % (link_ran, mods_ran))
+link_ran.clear()
+page.get_by_role("button", name=re.compile("^All")).click()
+# the settings are not under the list: Settings, at its top, opens them as a page of their own
+check(page.get_by_text("Look for updates every day").count() == 0, "nothing of the settings is under the list")
+page.locator(".mods-tools").get_by_role("link", name="Settings").click()
+page.wait_for_url("**/mods/settings", timeout=15000)
+page.get_by_text("Look for updates every day").wait_for(timeout=15000)
+check(page.get_by_role("button", name="Read again").count() == 1 and page.get_by_role("button", name="Turn off").count() == 1 and page.locator(".mods-row").count() == 0,
+      "Settings for mods is its own page: the daily check, the mod list, Turn off, and no list")
+page.get_by_role("link", name="Mods").first.click()
+page.wait_for_selector(".mods-row", timeout=15000)
 page.get_by_role("button", name="Order").click()
 page.get_by_role("option", name="Name").click()
 check(mod_names() == sorted(mod_names(), key=str.lower), "the one select orders the list: %s" % mod_names())
@@ -1728,11 +1833,56 @@ away = " ".join(page.locator("dialog").inner_text().split())
 check("asleep or away" in away and "Update tailscale 1.0-r0 to 2.0-r0" in plan_text(), "an away tablet's dialog says why and still shows the plan: %s" % away)
 page.locator("dialog").get_by_role("button", name="Run when it is back").click()
 page.wait_for_selector("text=Queued: runs when it is back", timeout=15000)
-check(queue_asks == [("POST", {"action": "mods:upgrade", "args": {"names": ["all"], "confirmed": "mods:upgrade"}, "when": "back"})] and mods_ran == [],
+check(queue_asks == [("POST", {"action": "mods:upgrade", "args": {"names": ["all"], "expect": ["tailscale"], "confirmed": "mods:upgrade"}, "when": "back"})] and mods_ran == [],
       "Run when it is back queues exactly the dialog's update, confirmed, and runs nothing now: %s" % queue_asks)
 page.get_by_role("button", name="Cancel").first.click()
 page.wait_for_timeout(500)
 check(queue_asks[-1] == ("DELETE", None), "Cancel takes it off the queue: %s" % queue_asks)
+# away, the plan can not be read from the tablet: an update asks with the server's last read, says so, and queues only
+# the mod that list names; an install, whose plan needs the tablet, only says why
+mods_away["on"] = True
+errors_before_away = len(errors)
+queue_asks.clear()
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.wait_for_timeout(500)
+page.get_by_role("button", name="Update all").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+stale = " ".join(page.locator("dialog").inner_text().split())
+check("this list is from its last read" in stale and "reads the tablet again before it runs" in stale and plan_text() == "Update tailscale 1.0-r0 to 2.0-r0",
+      "an away tablet's update asks with its last read and says so: %s" % stale)
+page.locator("dialog").get_by_role("button", name="Run when it is back").click()
+page.wait_for_selector("text=Queued: runs when it is back", timeout=15000)
+check(queue_asks == [("POST", {"action": "mods:upgrade", "args": {"names": ["tailscale"], "expect": ["tailscale"], "confirmed": "mods:upgrade"}, "when": "back"})],
+      "from the last read, the queue gets only the mod that list names, never all: %s" % queue_asks)
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+# a removal from the last read is offered only when no other installed mod needs it: xovi is needed by appload's row
+# only when installed, so here tripletap, which nothing needs, asks; xovi, which an installed mod needs, does not
+page.get_by_label("Choose tripletap").check()
+page.locator(".k-selbar").get_by_role("button", name="Remove").click()
+page.wait_for_selector("dialog .k-plan", timeout=15000)
+check(plan_text() == "Remove tripletap 2.0-r0" and "from its last read" in page.locator("dialog").inner_text(), "a removal nothing needs asks from the last read: %s" % plan_text())
+page.locator("dialog").get_by_role("button", name="Cancel").click()
+page.get_by_label("Choose tripletap").uncheck()
+mods_tab["rows"][0] = mods_row("appload", "installed", "2.0-r0")
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.get_by_label("Choose xovi").check()
+page.locator(".k-selbar").get_by_role("button", name="Remove").click()
+page.wait_for_timeout(1500)
+check(page.locator("dialog[open]").count() == 0, "a removal another installed mod needs is not asked from an older list, which can not show what it takes")
+page.get_by_label("Choose xovi").uncheck()
+mods_tab["rows"][0] = mods_row("appload", "none")
+page.goto(base + "/tablet/" + device + "/mods")
+page.wait_for_selector(".mods-row", timeout=15000)
+page.get_by_label("Choose appload").check()
+page.locator(".k-selbar").get_by_role("button", name="Install").click()
+page.wait_for_timeout(1500)
+check(page.locator("dialog[open]").count() == 0 and queue_asks[1:] == [], "an install is not planned from an older list: no dialog, nothing queued")
+mods_away["on"] = False
+# the reads aborted above are the browser's own console lines, not the page's: only those are let go
+errors[errors_before_away:] = [e for e in errors[errors_before_away:] if e != "Failed to load resource: net::ERR_TIMED_OUT"]
 page.unroute("**/ui/api/tablets/*/queue**")
 page.unroute("**/ui/api/tablets/*/readiness")
 page.unroute("**/ui/api/mods**")

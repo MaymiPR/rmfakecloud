@@ -222,6 +222,7 @@ fn a_removal_takes_what_needs_it_first() {
     let plan = w.remove("appload");
     assert_eq!(steps(&plan), ["remove appload 0.6.0-r2"]);
     assert_eq!(plan.notes, ["Vellum also removes qt-resource-rebuilder, which nothing else needs", "Vellum also removes xovi-extensions, which nothing else needs"]);
+    assert_eq!(plan.also, ["qt-resource-rebuilder", "xovi-extensions"], "and named as data, for what was shown to be checked");
 }
 
 #[test]
@@ -883,6 +884,43 @@ fn several_names_make_one_plan() {
     assert!(sel.plan.problems.iter().any(|p| p == "Send to vault is installed"), "{:?}", sel.plan.problems);
     assert!(sel.plan.problems.iter().any(|p| p.contains("not a package name")), "{:?}", sel.plan.problems);
     assert!(!sel.offer_tripletap);
+}
+
+#[test]
+fn keep_awake_is_offered_alone_with_its_battery_line_and_no_restart() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    let names = ["homecloud-keepawake".to_string()];
+    // with no release of it pinned on this server, it is not offered
+    let mut st = pieces(&[]);
+    let mut k = st.values().next().unwrap().clone();
+    k.state = "unavailable";
+    st.insert("keepawake", k);
+    let sel = items::select(&w, &st, &names, false);
+    assert!(sel.plan.problems.iter().any(|p| p == "Keep awake is not offered by this server for this tablet"), "{:?}", sel.plan.problems);
+    // offered, it needs nothing of Vellum's, offers no triple-tap, restarts nothing and says what it costs
+    st.get_mut("keepawake").unwrap().state = "none";
+    let sel = items::select(&w, &st, &names, false);
+    assert!(sel.plan.problems.is_empty() && sel.vellum.is_empty() && sel.plan.steps.is_empty(), "{sel:?}");
+    assert!(!sel.offer_tripletap && !sel.plan.restart);
+    let it = sel.items[0];
+    assert!(!it.restarts && it.note == Some("The tablet stays unlocked and uses battery while this is on."));
+    let row = items::rows(&st).into_iter().find(|r| r["name"] == "homecloud-keepawake").unwrap();
+    assert_eq!((row["title"].as_str(), row["state"].as_str(), row["repair"].as_bool()), (Some("Keep awake"), Some("none"), Some(false)));
+    // a software update took its files: the row says so
+    let mut k = st["keepawake"].clone();
+    k.state = "current";
+    k.repair = true;
+    st.insert("keepawake", k);
+    let row = items::rows(&st).into_iter().find(|r| r["name"] == "homecloud-keepawake").unwrap();
+    assert_eq!((row["state"].as_str(), row["repair"].as_bool()), (Some("installed"), Some(true)));
+}
+
+#[test]
+fn an_items_restart_is_the_links() {
+    for it in items::ITEMS {
+        assert_eq!(it.restarts, crate::link::api::restarts_interface(it.install), "{}", it.name);
+    }
 }
 
 #[test]

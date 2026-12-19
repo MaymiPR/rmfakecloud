@@ -2,7 +2,7 @@
 // so that `pnpm test` can check them without a browser.
 
 // Actions that run only on a press: never queued, never without their dialog.
-export const PRESS_ONLY = ["unlink", "unpair", "putBack", "softwareInstall", "slotSwitch", "reboot"];
+export const PRESS_ONLY = ["unlink", "forget", "unpair", "putBack", "softwareInstall", "slotSwitch", "reboot"];
 
 export const pressOnly = (spec) => PRESS_ONLY.includes(spec.kind);
 

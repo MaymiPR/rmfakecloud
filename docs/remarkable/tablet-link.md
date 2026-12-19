@@ -129,6 +129,29 @@ pinned host key and sends its newer dispatcher over that key (from dispatcher 45
 take one, so the link dialog opens to link it with the password. A key the tablet no longer takes, or a host key
 that changed, links from the start.
 
+### Forget this tablet
+
+**Forget this tablet** is for a linked tablet that does not answer: lost, sold or wiped. **Manage** shows it while
+the last read did not reach the tablet. `POST /ui/api/tablets/<device>/forget`, with `{"unpair": true}` when the
+dialog's **Unpair it too** is ticked (it starts ticked each time the dialog opens), takes it off this server without
+sending it anything:
+
+- **Who:** only the administrator whose tablet it is (the account the link belongs to); for another account the
+  tablet is not found.
+- **Refused while it answers:** the server holds the tablet, so no action starts meanwhile, then tries its address
+  and its Tailscale address for at most 10 seconds. When the tablet answers with its pinned host key, Forget is
+  refused (409) and **Unlink** and **Unpair** apply, as they reach it. Nothing is signed in to and nothing is sent: the
+  connection ends after the key exchange. Another host key at its address is another device, so it is forgotten.
+- **What goes here:** the link (its key, its address and pinned host key, its token for the Home cloud page), the
+  actions waiting in the queue for it, and the last read. With **Unpair it too**, the
+  pairing goes as **Unpair** takes it: its device token and every user token made from it are revoked, and what it has
+  open is closed.
+- **What stays here:** its backups, and its timeline, with the forget in it, as the tablet's record.
+- **What stays on the tablet:** this server's key in its `authorized_keys`, the dispatcher, the cloud patches and,
+  without **Unpair it too**, its device token, which still works: whoever has the tablet can still read and change the
+  account's documents here until it is unpaired. The dialog says so next to the tick. To take them off, link it again
+  (**Add a tablet**) and remove the old key under **Other link keys**, or reset it to its factory settings.
+
 ## Actions
 
 A linked tablet's page (**Tablet**, its **Overview** tab) is a header line (its name, model and software, and the link's state) and five
@@ -140,8 +163,8 @@ screen with **Choose**, and the **Extras** with **Choose**), **Software**
 (what runs now and **Your way back**, a newer version with **Install**, **Install updates by itself** with
 **Turn off** or **Turn on**, a waiting update, and **Other versions** in a fold), **Tools** (**Settings**,
 **Files**, **Check software**, the system partition mods with **Re-enable**, xovi-extensions with **Debug**,
-Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**,
-**Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
+Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**, **Forget this
+tablet** while it does not answer, **Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
 its name with at most one line, then its action, then its state in one column at the right, so the states line
 up. Each state is a word with its
 colour, the same on every page: green when it is there and right, yellow for an update or something to do, red
@@ -189,6 +212,7 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Install updates by itself** (Software, **Turn off** or **Turn on**) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed, and its progress shows in place of the button; a failure says why and offers **Try again** |
 | **Unpair** (Manage) | Not only a link action: the server revokes the device's token and every user token made from it, so the tablet's next request is refused and no sync brings the device back; only pairing again does. For a tablet linked here it then keeps a copy of `/home/root/.config/remarkable/xochitl.conf` (the five newest stay) and, when the file holds a `devicetoken` or `usertoken` line, stops the interface under the guard, takes those two lines away without reading their values and starts the interface again, so the tablet shows itself as not paired. A tablet that is not linked, or not reached, shows as disconnected at its next sync. The link and the tablet's backups stay |
 | **Unlink** | Takes the key off the tablet (see below) |
+| **Forget this tablet** (Manage, while it does not answer) | Forgets the link here, and its pairing when asked, without sending the tablet anything (see [Forget this tablet](#forget-this-tablet)) |
 | **Other link keys** (Manage, **Remove**) | Shown when the tablet holds link keys (`rmfakecloud-link-<id>` lines) that no link of this server has: an old link's that was forgotten here, or another server's. **Remove**, once confirmed, takes off those the tablet names at that moment; another server still linked to the tablet with one loses its link and must link again. This server's own key and every key that is not a link key's stay. Keys of links replaced before this change carry no record, so they show here once |
 
 The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://github.com/ddvk/rmfakecloud-proxy)
@@ -729,7 +753,7 @@ mod or a software version, what it is about. The server records an event as it d
   refusal before the tablet is reached, or while another action holds it, is no event.
 - each Vellum install, removal or update of a mod, by name; one held back by the start guard is no event until it
   runs.
-- a backup or a put back, once it ends; a restart into the other slot; Link and Unlink.
+- a backup or a put back, once it ends; a restart into the other slot; Link, Unlink and Forget this tablet.
 - a read that finds another software version than the last read did.
 - a sync by the account the link belongs to (the one that paired the tablet through it): the documents the tablet's
   new root has that the root before did not, counted into one event while the syncs are less than 30 minutes apart.
@@ -815,4 +839,4 @@ action does not take. A test runs every action with hostile words and checks tha
   put-back is proven on a tablet.
 - **Unlink** removes the key from the tablet, and the dispatcher when no other server's key uses it, then forgets the
   link. When the tablet is not reachable the link is forgotten here and the key stays on the tablet until it is
-  linked again.
+  linked again. **Forget this tablet** sends the tablet nothing, and is refused while it answers.
