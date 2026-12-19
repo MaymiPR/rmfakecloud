@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, useHistory, useLocation } from "react-router-dom";
 import apiService from "../services/api.service";
 import { needs as readNeeds } from "../services/tablet.api";
@@ -14,7 +14,8 @@ import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
 import { THEMES, useTheme } from "./theme";
 
-const themeIcon = { auto: "auto", light: "sun", dark: "moon" };
+// the look as it is now: a sun or a moon, or the plain word while it follows the device
+const themeIcon = { light: "sun", dark: "moon" };
 const themeLabel = { auto: "Theme: same as this device", light: "Theme: light", dark: "Theme: dark" };
 
 // Passcode resets asked for on a tablet wait here until someone approves them.
@@ -85,7 +86,7 @@ function ServerVersion({ admin }) {
         </Tip>
       </div>
       {v.channel && <div className="server-channel">{when ? `${v.channel}, ${when}` : v.channel}</div>}
-      {update && <Link className="server-update" to="/settings/server#updates"><span className="update-dot" aria-hidden="true" />Update available: {update}</Link>}
+      {update && <Link className="server-update" to="/settings/server#updates" aria-label={`Update available: ${update}`} title={`Update available: ${update}`}><span className="update-dot" aria-hidden="true" /><span className="update-text">Update available: {update}</span></Link>}
     </div>
   );
 }
@@ -123,7 +124,33 @@ function useNeedsCount() {
   return n;
 }
 
+// The top bar never scrolls sideways: when what it holds does not fit the window (a half-screen window, a long name,
+// an update to tell), it steps down until it does. 1: no name by the account button and the update as its dot;
+// 2: the four places move to the bar at the bottom, as on a phone; 3: no server version.
+function useBarFit() {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const shell = ref.current;
+    const top = shell && shell.querySelector(".top");
+    if (!top) return undefined;
+    const fit = () => {
+      for (let level = 0; level <= 3; level += 1) {
+        shell.dataset.fit = String(level);
+        if (top.scrollWidth <= top.clientWidth) return;
+      }
+    };
+    fit();
+    const size = new ResizeObserver(fit);
+    size.observe(top);
+    const content = new MutationObserver(fit);
+    content.observe(top, { childList: true, subtree: true, characterData: true });
+    return () => { size.disconnect(); content.disconnect(); };
+  }, []);
+  return ref;
+}
+
 export default function Shell({ children }) {
+  const shellRef = useBarFit();
   const { state: { user }, dispatch } = useAuthState();
   const [theme, setTheme] = useTheme();
   const cycleTheme = () => setTheme(THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length]);
@@ -142,7 +169,7 @@ export default function Shell({ children }) {
     </NavLink>
   ));
   return (
-    <div className="shell">
+    <div className="shell" ref={shellRef}>
       <header className="top">
         <Link className="brand" to="/tablet"><Logo />rmfakecloud</Link>
         <nav className="places" aria-label="Main">{place(false)}</nav>
@@ -150,7 +177,7 @@ export default function Shell({ children }) {
         <FindAnything admin={admin} />
         <ServerVersion admin={admin} />
         <div className="who">
-          <Tip text={themeLabel[theme]}><button className="btn quiet icon" onClick={cycleTheme} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button></Tip>
+          <Tip text={themeLabel[theme]}><button className="btn quiet icon" onClick={cycleTheme} aria-label={themeLabel[theme]}>{themeIcon[theme] ? <Icon name={themeIcon[theme]} /> : <span className="theme-word">Auto</span>}</button></Tip>
           <Menu className="btn quiet" label="Account menu" button={<><Icon name="user" /><span className="who-name">{user.UserID}</span></>}
             items={[
               { label: "Your account", onClick: () => history.push("/settings/account") },

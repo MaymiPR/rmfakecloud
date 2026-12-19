@@ -5,12 +5,13 @@ import { BackLink, Button, LinkButton, Row, Status } from "../../ui/kit";
 import { tabletPath } from "../../routes";
 import apiService from "../../services/api.service";
 import { reason, toast } from "../../ui/toast";
+import { writeClipboard } from "../../ui/clientFiles";
 import "./connections.css";
 
 export const Back = ({ to = "/connections", children = "Connections" }) => <BackLink to={to}>{children}</BackLink>;
 
 export function Copy({ text, label = "Copy" }) {
-  const copy = () => navigator.clipboard.writeText(text)
+  const copy = () => writeClipboard(text)
     .then(() => toast.success("Copied"))
     .catch(() => toast.error("The browser did not allow copying. Select the text and copy it instead."));
   return <Button small onClick={copy}>{label}</Button>;
