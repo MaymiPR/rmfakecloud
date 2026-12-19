@@ -219,7 +219,7 @@ for the PDF.
 rmObsidian's patch for reMarkable software 3.29.1 (it needs [xovi](https://github.com/asivery/xovi) with
 qt-resource-rebuilder) adds **Convert to notebook** and **Convert to PDF** under **More** for a held document, with
 **Send to vault as PDF** and **Send to vault as PNG**; **Archive to server** is this server's Home cloud patch's, which
-the menu entry needs (**Tablet**, its **Tools** tab, **Cloud**, **Install patches**). It asks this server, at your address
+the menu entry needs (**Tablet**, its **Tools** tab, **Link to this server**, **Home cloud patches**). It asks this server, at your address
 followed by `/obsidian`. With several documents selected, the entries take all of them: the server is asked for one
 document after the other, and one notice at the end counts them and gives the reason for any that did not go. The
 convert entries show when every selected document is of one kind.

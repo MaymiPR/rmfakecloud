@@ -23,9 +23,7 @@ pub const SIZES: [(&str, u32); 2] = [("s", 160), ("l", 480)];
 /// The name Paprika gives the cookbook a recipe without `cookbook_uid` is in.
 const DEFAULT_COOKBOOK: &str = "My Cookbook";
 
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or("")
-}
+use super::model::s;
 
 /// What is crossed off and highlighted on a recipe; kept here only, never sent to Paprika.
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]

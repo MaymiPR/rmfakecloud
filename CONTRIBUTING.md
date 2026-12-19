@@ -112,7 +112,8 @@ and paired reMarkables depend on them.
 - The helm chart (`helm/`) is YAML templates, because Kubernetes reads them.
 - `tests/livesync/*.ts` is TypeScript, because it runs inside LiveSync's own library to check that the server writes
   what LiveSync reads.
-- `tests/e2e/mqtt.cjs` is JavaScript, because it checks the server with the MQTT library the web ui uses.
+- `tests/e2e/mqtt.cjs` is JavaScript, because it checks the server's broker with the MQTT library for Node.js
+  (`mqtt`), pinned in its own package in `tests/e2e`.
 - `tests/e2e/ui.py` and `scripts/make_screenshots.py` are Python, because they drive a browser with Playwright.
 - `tests/e2e/features.py` and `tests/e2e/fake_paprika.py` are Python for now; they become a Rust test after the first
   release.
@@ -133,5 +134,8 @@ and paired reMarkables depend on them.
   (gathered by `scripts/changelog.sh`, checked by `scripts/check.sh` and Lint, reverted as
   [its README](changelog.d/README.md) says), because many pull requests open at once all edited the same lines of
   `CHANGELOG.md` and each merge put the others in conflict.
+- Until release 1.2.0 is out, the ruleset on `main` does not require a branch to be up to date before it merges, for
+  the same reason: each merge put every other open pull request behind. A branch is updated by merge only on a real
+  conflict, and `main`'s CI is watched after each merge.
 - CI also runs once a week, for the two dependency jobs and the fuzz job alone, because an advisory can be published
   against a dependency without any change here, and to fuzz each target for ten minutes instead of one.
