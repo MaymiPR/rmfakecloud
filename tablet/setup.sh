@@ -109,10 +109,10 @@ if [ "$repair" = no ]; then
                 say "Written."
             fi
         done
-        # rMPaprika's sidebar entry: appended only when the server has the package of the rMPaprika release it is
+        # rmPaprika's sidebar entry: appended only when the server has the package of the rmPaprika release it is
         # made for. The app is written first, as the entry opens it.
         if [ "$mode" = ask ] && [ -n "$(part rmpaprika-sidebar-3.29.qmd)" ] && [ -n "$(part rmpaprika.qml)" ] &&
-            ask "Write rMPaprika's sidebar entry: $PAPRIKA/rmpaprika.qml and $XOVI/rmpaprika-sidebar-3.29.qmd (Paprika in the sidebar opens the app; AppLoad is not needed)."; then
+            ask "Write rmPaprika's sidebar entry: $PAPRIKA/rmpaprika.qml and $XOVI/rmpaprika-sidebar-3.29.qmd (Paprika in the sidebar opens the app; AppLoad is not needed)."; then
             mkdir -p "$PAPRIKA"
             part rmpaprika.qml >"$PAPRIKA/rmpaprika.qml.new" && mv "$PAPRIKA/rmpaprika.qml.new" "$PAPRIKA/rmpaprika.qml"
             part rmpaprika-sidebar-3.29.qmd >"$XOVI/rmpaprika-sidebar-3.29.qmd.new" &&

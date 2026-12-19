@@ -1,9 +1,9 @@
 # Paprika
 
 The server puts the pantry, the grocery lists and the recipes of a [Paprika](https://www.paprikaapp.com) account on the reMarkable.
-It is the server of the [rMPaprika](https://github.com/MaymiPR/rMPaprika) app:
+It is the server of the [rmPaprika](https://github.com/MaymiPR/rmPaprika) app:
 
-- **The lists on the reMarkable.** The rMPaprika app (an [AppLoad](https://github.com/asivery/rm-appload) app) shows
+- **The lists on the reMarkable.** The rmPaprika app (an [AppLoad](https://github.com/asivery/rm-appload) app) shows
   the pantry and one tab per grocery list, grouped by Paprika's aisles.
 - **Ticks both ways.** A tick on the reMarkable is a tick in Paprika on your phone a moment later; a change on a
   phone shows on the reMarkable by itself.
@@ -34,8 +34,8 @@ from its own sidebar entry without AppLoad ([below](#the-sidebar-entry)). On a t
 is an extra: the tablet's **Tools** installs, updates and repairs it. Without a linked tablet, the Paprika page's fold
 **Without a linked tablet** walks through putting it there by hand:
 
-1. **Download rMPaprika** saves the app's zip from the release of
-   [rMPaprika](https://github.com/MaymiPR/rMPaprika/releases) this server is made for, so the app and the server
+1. **Download rmPaprika** saves the app's zip from the release of
+   [rmPaprika](https://github.com/MaymiPR/rmPaprika/releases) this server is made for, so the app and the server
    cannot drift apart. The step links the release's page, with its notes and checksums.
 2. **Download config.qml** saves the app's settings file. It holds this server's address followed by `/paprika`, and
    a key made for the app. The key is shown once; the server keeps a fingerprint of it, not the key.
@@ -55,13 +55,13 @@ is an extra: the tablet's **Tools** installs, updates and repairs it. Without a 
 
    The `tar` of Windows and macOS opens a zip. On Linux, use [unzip](https://linux.die.net/man/1/unzip) for the
    first line.
-4. Open rMPaprika from AppLoad on the reMarkable. If it was open, close it and open it again.
+4. Open rmPaprika from AppLoad on the reMarkable. If it was open, close it and open it again.
 
 ### The sidebar entry
 
-On software 3.29.1 with xovi, rMPaprika also opens from **Paprika** in the reMarkable's sidebar, without AppLoad. The
+On software 3.29.1 with xovi, rmPaprika also opens from **Paprika** in the reMarkable's sidebar, without AppLoad. The
 entry is a patch in xovi's `qt-resource-rebuilder` folder and the app is one file,
-`/home/root/.local/share/rmpaprika/rmpaprika.qml`; both come from the sidebar package of the rMPaprika release this
+`/home/root/.local/share/rmpaprika/rmpaprika.qml`; both come from the sidebar package of the rmPaprika release this
 server is made for. The server fetches that package from the release once, and the tablet's setup script
 (**Settings**, **Devices and apps**, **Other ways to connect**, **Set up from a computer**, as [Setting up a reMarkable](../remarkable/setup.md) says) then offers to write both
 files in its first step. The guide's third step says so when the server has the package; a release without one
@@ -79,7 +79,7 @@ bottom; long lists scroll instead of pages); a choice made in the app wins.
 
 The app talks to the server at `/paprika/api/`, on the server's own address; it needs no other port.
 
-Items are typed in the app. An app that still offers the pen (rMPaprika up to 1.0.0-rc.1) is told that adding with the
+Items are typed in the app. An app that still offers the pen (rmPaprika up to 1.0.0-rc.1) is told that adding with the
 pen was removed when it sends a written line; everything else in it keeps working.
 
 ## The Paprika page
@@ -166,16 +166,16 @@ Disconnecting Paprika first sends the changes from the reMarkable that Paprika h
 sent, it does not disconnect and says why. Otherwise it removes the recipes, photos and timers with the rest. If
 reading the recipes fails, the lists go on as before and the recipes are tried again ten minutes later.
 
-## Moving from the rMPaprika Server
+## Moving from the rmPaprika Server
 
-The rMPaprika Server was the Python server this integration replaces. The two can run side by side: each is a client
+The rmPaprika Server was the Python server this integration replaces. The two can run side by side: each is a client
 of Paprika of its own. Running both doubles the requests to Paprika, so stop the old one once the app uses this
 server.
 
 1. Connect Paprika here and put the new `config.qml` on the reMarkable, as above. The app's `url` changes from the
-   rMPaprika Server's address to this server's address followed by `/paprika`, and its token to the one made here.
+   rmPaprika Server's address to this server's address followed by `/paprika`, and its token to the one made here.
 2. Open the app and tick an item; it is ticked in Paprika on your phone a moment later.
-3. Stop the rMPaprika Server, in its folder on the machine that runs it, with
+3. Stop the rmPaprika Server, in its folder on the machine that runs it, with
    [`docker compose down`](https://docs.docker.com/reference/cli/docker/compose/down/):
 
    ```sh

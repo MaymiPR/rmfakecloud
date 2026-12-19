@@ -322,7 +322,7 @@ mod tests {
 #[cfg(test)]
 mod compare {
     /// RM_XC_MERGE=<json [[base, ours, theirs], ...]>: prints merge3 and merge of each, for a comparison with
-    /// rMObsidian's Python.
+    /// rmObsidian's Python.
     #[test]
     #[ignore]
     fn merges_for_comparison() {

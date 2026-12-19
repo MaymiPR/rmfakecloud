@@ -1,4 +1,4 @@
-//! One user's integration: a port of the rMObsidian Server's pass (rmobsidian_server.py). Each pass reads the
+//! One user's integration: a port of the rmObsidian Server's pass (rmobsidian_server.py). Each pass reads the
 //! settings, carries out what was asked for, sends notes, keeps notebooks that were switched to editing in step,
 //! brings handwriting back, imports notebooks and sends edits of their page notes, then settles conflicts and
 //! removals and writes the status file. The flows live in `notebooks` (reMarkable to vault) and `notes` (vault to
@@ -31,7 +31,7 @@ pub fn in_inbox(path: &str) -> bool {
     path == top || path.starts_with(&format!("{top}/"))
 }
 /// Folders on the reMarkable that are never brought into the vault: the notes sent from the vault, and the recipes
-/// of rMPaprika (as rMObsidian has it).
+/// of rmPaprika (as rmObsidian has it).
 pub const EXCLUDED_TOP: [&str; 2] = ["Obsidian", "Kitchen"];
 pub const REMOVAL_BRAKE: usize = 5;
 const STATUS_EVERY: f64 = 300.0;

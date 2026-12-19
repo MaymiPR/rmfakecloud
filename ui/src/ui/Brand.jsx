@@ -1,5 +1,5 @@
 // The owner's own projects' icons, the same drawings as in each project's repository (docs/branding/<name>-icon.svg in
-// MaymiPR/rMObsidian and MaymiPR/rMPaprika): a tablet with the project's sign on its colour. Each has its own
+// MaymiPR/rmObsidian and MaymiPR/rmPaprika): a tablet with the project's sign on its colour. Each has its own
 // background, so it reads the same in light and dark. A kit row, fold or empty state takes one by its name as `icon`.
 const TABLET = <rect x="19" y="7" width="58" height="82" rx="11" stroke="#FFFFFF" strokeWidth="5" />;
 

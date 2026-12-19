@@ -59,7 +59,7 @@ check(re.match(r"^Folder · (Empty|\d+ files? · [\d.,]+ \S+)( · |$)", line) is
 page.get_by_role("button", name=re.compile("^Sort by")).click()
 sorts = page.locator("[role=listbox] [role=option]").all_inner_texts()
 page.keyboard.press("Escape")
-check("Size" in [t.strip() for t in sorts], "the list can be sorted by size: %s" % sorts)
+check({"Files", "Size"} <= {t.strip() for t in sorts}, "the list can be sorted by files and by size: %s" % sorts)
 more = page.locator(".doc-row", has_text="Books").locator("svg.icon-more")
 check(more.count() == 1 and more.bounding_box()["width"] >= 20, "the more button is large enough to hit")
 check(page.locator(".top .server-line [class*='dot']").count() == 1, "the top bar has one dot, the server's, before the version")

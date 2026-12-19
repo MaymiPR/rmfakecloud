@@ -25,7 +25,7 @@ sit beside the setting's name; longer ones are listed below it.
 | Dropbox, Google Drive, OneDrive | Your account there, connected by signing in (see below) |
 | Slack | Posts a page to a channel of your workspace (see below) |
 | Obsidian vault | Keeps the reMarkable and an Obsidian vault in step ([obsidian.md](obsidian.md)) |
-| Paprika | Shows the pantry, grocery lists and recipes of a Paprika account in the rMPaprika app on the reMarkable ([paprika.md](paprika.md)) |
+| Paprika | Shows the pantry, grocery lists and recipes of a Paprika account in the rmPaprika app on the reMarkable ([paprika.md](paprika.md)) |
 | Mods (for the tablet) | Vellum's mods for a linked tablet, for administrators (see below) |
 
 WebDAV is tested against Nextcloud, FTP against vsftpd with and without TLS, on every change. For a server with a
@@ -84,7 +84,7 @@ Its page has three folders, **Discover**, **Installed** and **Upgrades**, with *
 **Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
 tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
 or are removed, after one confirmation that names them all. Its **Home cloud** view lists the pieces this server
-installs itself (Triple-tap, Send to vault, the rMPaprika app, Convert, Keep awake): they install in the same plan as
+installs itself (Triple-tap, Send to vault, the rmPaprika app, Convert, Keep awake): they install in the same plan as
 Vellum's packages and are removed on the tablet's page ([tablet-link.md](../remarkable/tablet-link.md#extras)). Keep
 awake is never chosen by default: the tablet stays unlocked and uses battery while it is on, and installing it restarts
 nothing.

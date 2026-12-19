@@ -16,7 +16,7 @@ const HOMECLOUD_OLDER: &[&str] = &[
     "60186598114ae3003e4a16e5be5c72aba88f39e4fdb2fc78b57aa3b726394289",
     "d1ba04de566a751dc1a68cf2d2ed8df07b3f7f4061eba2e223c221c7f0d6236e",
 ];
-/// rMObsidian's menu entries this server pinned before, by sha256, with their commit.
+/// rmObsidian's menu entries this server pinned before, by sha256, with their commit.
 const RMOBSIDIAN_OLDER: &[(&str, &str)] = &[
     ("e1c9774bea71aa751358326edf520e18b5465a3f244544755395adf0d02dda27", "7e2981fb"),
     ("27d837af319c77a5186a6a6706cc43a468f76a293020b27448ef632f61e5ae0a", "999b9f4c"),
@@ -261,7 +261,7 @@ mod tests {
         }
         // one patch missing beside the other is an update, not a change
         assert_eq!(states(&said(&[("homecloud", &ours), ("pairing", "none")]), CURRENT_DISPATCHER)["patches"].state, "update");
-        // the sidebar entry alone is rMPaprika installed
+        // the sidebar entry alone is rmPaprika installed
         assert_eq!(states(&said(&[("rmpaprika", "none"), ("sidebar", &"5".repeat(64))]), CURRENT_DISPATCHER)["paprika"].state, "current");
     }
 

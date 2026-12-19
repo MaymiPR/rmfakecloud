@@ -38,7 +38,7 @@ pub struct Request {
     pub to: Option<String>,
 }
 
-/// The plugin's settings, with rMObsidian's defaults for whatever a file leaves out.
+/// The plugin's settings, with rmObsidian's defaults for whatever a file leaves out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub paused: bool,
@@ -263,7 +263,7 @@ pub struct State {
     pub done: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting: Option<Waiting>,
-    /// removals allowed from the web ui or the plugin (rMObsidian kept these in memory)
+    /// removals allowed from the web ui or the plugin (rmObsidian kept these in memory)
     pub approved: Vec<String>,
     /// folders made for a note and its ink ("Trip/" for "Trip.md"): they stay the note's, also without an ink note
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
