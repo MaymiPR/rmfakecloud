@@ -1525,7 +1525,8 @@ check(osgroup.locator(".sw-slot").count() == 1 and osgroup.locator(".k-row").cou
 tab = folder("Tools")
 TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").click()
 page.locator("dialog[open]").get_by_role("button", name="Reconnect").click()
-link_buttons = "() => [...document.querySelectorAll('.tablet-section button')]"
+# a folder's head only opens and closes it, so it is not one of the buttons that wait
+link_buttons = "() => [...document.querySelectorAll('.tablet-section button:not(.k-foldg-head)')]"
 page.wait_for_function("() => (%s)().length > 0 && [...(%s)()].every((b) => b.disabled)" % (link_buttons, link_buttons), timeout=10000)
 check(len(held_action) == 1, "while an action runs on the tablet, every button of the link waits")
 held_action[0].fulfill(status=200, content_type="application/json", body='{}')
