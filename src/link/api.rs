@@ -25,6 +25,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/relink", post(relink))
         .route("/ui/api/tablets/{device}/tailscale", post(tailscale))
         .route("/ui/api/tablets/{device}/check", post(check))
+        .route("/ui/api/tablets/{device}/other-keys/drop", post(other_keys_drop))
         .route("/ui/api/tablets/{device}/actions/{action}", get(plan).post(act))
         .route("/ui/api/tablets/{device}/sleep-screen", put(sleep_screen).layer(axum::extract::DefaultBodyLimit::max(super::SLEEP_SCREEN_LARGEST + 4096)))
         .route("/ui/api/tablets/{device}/config", get(conf_read).put(conf_set))
@@ -240,6 +241,8 @@ fn info_json(device: &str, i: &LinkInfo) -> Value {
         // a key only once it is the tablet's: linked, or proven; a candidate's is shown at Connect only, where the
         // password may go
         "fingerprint": if i.linked || i.proven { fingerprint(&i.host_key) } else { String::new() },
+        // the link keys on the tablet this server does not know, as the last check found them
+        "otherKeys": i.other_keys.len(),
         // the root password is offered over USB only, from a server cabled to the tablet
         "usb": super::over_usb(&i.address) && super::usb_network(),
         "product": crate::product::name("remarkable", device, &i.board),
@@ -1347,6 +1350,23 @@ fn recheck(app: S, device: String) {
         }
         tracing::info!(target: "audit", "tablet link: device {device} did not come back within 5 minutes of a restart");
     });
+}
+
+/// Takes the link keys this server does not know off the tablet, those the tablet names at the press.
+async fn other_keys_drop(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
+    if let Err(r) = own_device(&app, &admin, &device) {
+        return r;
+    }
+    match app.links.drop_other_keys(&device).await {
+        Ok(n) => {
+            audit(&admin, "other-keys-drop", &device, &format!("{n} link keys this server does not know taken off the tablet"));
+            Json(json!({"removed": n})).into_response()
+        }
+        Err(e) => {
+            audit(&admin, "other-keys-drop", &device, &e.to_string());
+            failed(&e)
+        }
+    }
 }
 
 async fn unlink(State(app): State<S>, admin: Admin, Path(device): Path<String>) -> Response {
