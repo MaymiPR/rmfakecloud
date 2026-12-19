@@ -1,25 +1,25 @@
-import { useHistory, useLocation } from "react-router-dom";
-import { Users } from "./Users";
+// Settings > Server (docs/design/spec.html, Settings): the version that runs and how to update it, then the server's
+// log. Users and the drawing pages have pages of their own; the older #users and #fonts addresses go there.
+import { useEffect } from "react";
+import { Redirect, useLocation } from "react-router-dom";
+import { BackLink, Label, PageHead } from "../../ui/kit";
 import { ServerLog } from "./ServerLog";
-import { FontsAndTemplates } from "./FontsAndTemplates";
 import { Updates } from "./Updates";
 
-const TABS = [["users", "Users"], ["fonts", "Fonts and templates"], ["updates", "Updates"], ["log", "Server log"]];
+const MOVED = { "#users": "/settings/users", "#fonts": "/settings/drawing" };
 
-export default function Admin() {
-  // the tab is in the address (#updates), so the sidebar's "Update available" line opens the right one
+export default function Server() {
   const { hash } = useLocation();
-  const history = useHistory();
-  const tab = TABS.some(([id]) => id === hash.slice(1)) ? hash.slice(1) : "users";
+  useEffect(() => {
+    if (hash === "#log" || hash === "#updates") document.getElementById(hash.slice(1))?.scrollIntoView();
+  }, [hash]);
+  if (Object.hasOwn(MOVED, hash)) return <Redirect to={MOVED[hash]} />;
   return (
-    <div className="page">
-      <div className="page-head"><div><h1>Users and server</h1></div></div>
-      <div className="tabs" role="tablist">
-        {TABS.map(([id, name]) => (
-          <button key={id} role="tab" aria-selected={tab === id} onClick={() => history.replace(id === "users" ? "/settings/server" : `/settings/server#${id}`)}>{name}</button>
-        ))}
-      </div>
-      {tab === "users" ? <Users /> : tab === "fonts" ? <FontsAndTemplates /> : tab === "updates" ? <div className="ob"><Updates /></div> : <ServerLog />}
+    <div className="page narrow">
+      <BackLink to="/settings">Settings</BackLink>
+      <PageHead title="Server" lead="Its version, its updates and its log." />
+      <div className="ob" id="updates"><Updates /></div>
+      <div id="log"><Label>Log</Label><ServerLog /></div>
     </div>
   );
 }

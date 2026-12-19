@@ -8,6 +8,7 @@ import Icon from "./Icon";
 import Logo from "./Logo";
 import Menu from "./Menu";
 import Tip from "./Tip";
+import FindAnything from "./FindAnything";
 import { ago } from "./time";
 import { confirm } from "./Dialog";
 import { toast, reason } from "./toast";
@@ -68,7 +69,7 @@ function ServerDot({ up, at }) {
 // its channel and when it was built, on one line that does not wrap.
 function ServerVersion({ admin }) {
   const [v, setV] = useState(null);
-  // for an admin, a newer release or image: one quiet line that opens Users and server at Updates
+  // for an admin, a newer release or image: one quiet line that opens Settings, Server at its updates
   const [update, setUpdate] = useState(null);
   useEffect(() => {
     if (!admin) return undefined;
@@ -161,6 +162,7 @@ export default function Shell({ children }) {
         <Link className="brand" to="/tablet"><Logo />rmfakecloud</Link>
         <nav className="places" aria-label="Main">{place(false)}</nav>
         <span className="top-space" />
+        <FindAnything admin={admin} />
         <ServerVersion admin={admin} />
         <div className="who">
           <Tip text={themeLabel[theme]}><button className="btn quiet icon" onClick={cycleTheme} aria-label={themeLabel[theme]}><Icon name={themeIcon[theme]} /></button></Tip>

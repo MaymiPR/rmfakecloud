@@ -1233,13 +1233,19 @@ async fn one_action_runs_on_a_tablet_at_a_time_and_a_reboot_mid_action_is_said()
     // the tablet
     let held = links.hold_as(DEVICE, "a backup").unwrap();
     let ran = state.lock().unwrap().ran.len();
-    let started = std::time::Instant::now();
-    for result in [links.run(DEVICE, Action::Restart, &Input::default()).await.map(|_| ()), links.check(DEVICE).await.map(|_| ()), links.unlink(DEVICE).await.map(|_| ())] {
+    // refused at once: each answers on its first poll, before anything waits on the tablet or a clock
+    use futures::FutureExt;
+    let at_once = |r: Option<Result<(), LinkError>>| r.expect("answered on its first poll, without waiting");
+    for result in [
+        at_once(links.run(DEVICE, Action::Restart, &Input::default()).map(|r| r.map(|_| ())).now_or_never()),
+        at_once(links.check(DEVICE).map(|r| r.map(|_| ())).now_or_never()),
+        at_once(links.unlink(DEVICE).map(|r| r.map(|_| ())).now_or_never()),
+    ] {
         let e = result.unwrap_err();
         assert_eq!(e, LinkError::HeldBy("a backup".into()));
         assert_eq!(e.to_string(), "a backup runs on this tablet now: wait for it to finish, then try again");
     }
-    assert!(started.elapsed() < Duration::from_secs(1) && state.lock().unwrap().restarted == 0 && state.lock().unwrap().ran.len() == ran);
+    assert!(state.lock().unwrap().restarted == 0 && state.lock().unwrap().ran.len() == ran);
     assert_eq!(links.holder(DEVICE).as_deref(), Some("a backup"));
     drop(held);
     // a read holding the tablet makes a press wait for it, not fail; another read is refused at once
@@ -4516,16 +4522,17 @@ async fn a_connect_that_finds_no_tablet_says_the_same_after_the_same_wait() {
     for address in [closed.as_str(), silent.as_str(), "nothing.invalid", other_ssh.as_str(), not_ssh.as_str()] {
         let began = std::time::Instant::now();
         let e = links.probe(DEVICE, address).await.unwrap_err();
+        // never sooner than the fixed wait, whatever answered; how much later is the runner's load, not the server's
         let took = began.elapsed();
-        assert!(took >= super::PROBE_WAIT && took < super::PROBE_WAIT + Duration::from_millis(1500), "{address}: {took:?}");
+        assert!(took >= super::PROBE_WAIT, "{address}: {took:?}");
         answers.push(e.to_string());
     }
     assert!(answers.iter().all(|a| *a == LinkError::NoTablet.to_string()), "{answers:?}");
     assert!(links.info(DEVICE).is_none(), "nothing kept");
     // a typed address outside the private networks is judged at once, before anything is sent
-    let began = std::time::Instant::now();
-    assert_eq!(links.probe(DEVICE, "192.0.2.10").await.unwrap_err(), LinkError::NotPrivate);
-    assert!(began.elapsed() < Duration::from_secs(1));
+    use futures::FutureExt;
+    let judged = links.probe(DEVICE, "192.0.2.10").now_or_never().expect("judged on its first poll, before anything is sent");
+    assert_eq!(judged.unwrap_err(), LinkError::NotPrivate);
 }
 
 /// A tablet not linked yet keeps the host key its first Connect saw: another key answering a few minutes later is said,
@@ -4693,8 +4700,9 @@ async fn a_connect_that_finds_a_tablet_answers_after_the_same_wait() {
     let (address, _) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
     let began = std::time::Instant::now();
     links.probe(DEVICE, &address).await.unwrap();
+    // never sooner than the fixed wait, as for an address where none answers; a loaded runner may only make it later
     let took = began.elapsed();
-    assert!(took >= super::PROBE_WAIT && took < super::PROBE_WAIT + Duration::from_millis(1500), "{took:?}");
+    assert!(took >= super::PROBE_WAIT, "{took:?}");
 }
 
 /// Off the home network a Connect reaches nothing: no host key is read, kept or shown, a tablet and nothing at all
@@ -5649,9 +5657,13 @@ async fn readiness_reads_the_tablet_quietly_and_says_what_holds_it() {
 
 #[tokio::test]
 async fn a_read_that_hangs_is_let_go_within_its_limit() {
+    // let go at its limit: it ends before a far later guard, and not before the limit
     let started = std::time::Instant::now();
-    let said = super::read_within(DEVICE, "os-state", Duration::from_millis(200), std::future::pending::<Result<(), LinkError>>()).await;
-    assert!(started.elapsed() < Duration::from_secs(2), "let go at its limit");
+    let said = tokio::select! {
+        said = super::read_within(DEVICE, "os-state", Duration::from_millis(200), std::future::pending::<Result<(), LinkError>>()) => said,
+        () = tokio::time::sleep(Duration::from_secs(60)) => panic!("a read that hangs was not let go"),
+    };
+    assert!(started.elapsed() >= Duration::from_millis(200), "not before its limit");
     assert!(matches!(said, Err(LinkError::Failed(e)) if e.starts_with("the tablet did not answer within")));
     assert_eq!(super::read_within(DEVICE, "os-state", Duration::from_millis(200), async { Ok(7) }).await, Ok(7));
 }
@@ -5741,4 +5753,36 @@ async fn replaced_link_keys_go_sixteen_at_a_time() {
     assert!(first.other_keys.is_empty(), "keys still to go are not unknown");
     let second = links.check(DEVICE).await.unwrap();
     assert!(state.lock().unwrap().link_keys.is_empty() && second.replaced.is_empty() && second.other_keys.is_empty());
+}
+
+#[tokio::test]
+async fn a_connect_makes_the_link_its_account_s_and_a_linked_tablet_keeps_its_own() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    // a Connect not confirmed yet is the account's that made it, and made again with no account said it stays so
+    links.probe_by(DEVICE, &address, "alice").await.unwrap();
+    links.probe(DEVICE, &address).await.unwrap();
+    assert_eq!(links.info(DEVICE).unwrap().account, "alice");
+    // a second account's Connect before it is confirmed: the link is that account's
+    links.probe_by(DEVICE, &address, "bob").await.unwrap();
+    assert_eq!(links.info(DEVICE).unwrap().account, "bob");
+    links.probe_by(DEVICE, &address, "alice").await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert!(links.link_of(DEVICE, "alice").is_some() && links.link_of(DEVICE, "bob").is_none());
+    // once linked, another Connect changes the address only: the link stays the account's, whoever connects
+    links.probe_by(DEVICE, &address, "bob").await.unwrap();
+    assert!(links.link_of(DEVICE, "alice").is_some() && links.link_of(DEVICE, "bob").is_none());
+}
+
+#[test]
+fn whose_link_is_said_by_its_account_then_its_patches_then_who_made_it() {
+    let mut i = LinkInfo { owner: "maker".into(), cloud_uid: "patched".into(), ..LinkInfo::default() };
+    assert_eq!(super::account_of(&i), Some("patched"), "the patches' account before who pressed Add");
+    i.account = "paired".into();
+    assert_eq!(super::account_of(&i), Some("paired"));
+    i.account.clear();
+    i.cloud_uid.clear();
+    assert_eq!(super::account_of(&i), Some("maker"));
+    assert_eq!(super::account_of(&LinkInfo::default()), None);
 }

@@ -1593,8 +1593,8 @@ pub struct LinkInfo {
     /// A link made before the tablet was paired: who made it. Its folder is `new-<id>` until the tablet pairs.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
-    /// The account whose pairing code paired the tablet through this link; empty for a link paired before it was kept.
-    /// See [`account_of`].
+    /// The account whose pairing code paired the tablet through this link, or that linked it again since; empty for a
+    /// link paired before it was kept. See [`account_of`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
     /// The pairing code Pair wrote on the tablet: the tablet that pairs with it is this link's.
@@ -1742,11 +1742,16 @@ pub(crate) async fn read_within<T>(device: &str, what: &str, limit: Duration, re
     }
 }
 
-/// The account a link belongs to: the one that paired its tablet through it, the one that made it while the tablet is
-/// not paired yet, or, for a link paired before that was kept, the account its patches were installed for; none when
-/// none of these is known.
+/// The account a link belongs to: the one that paired its tablet through it or linked it last, else, for a link kept
+/// from before, the account its patches were installed for, else the one that made it while the tablet was not paired
+/// yet; none when none of these is known. This is the one answer to whose tablet a link is.
 pub fn account_of(info: &LinkInfo) -> Option<&str> {
-    [&info.account, &info.owner, &info.cloud_uid].into_iter().map(String::as_str).find(|a| !a.is_empty())
+    [&info.account, &info.cloud_uid, &info.owner].into_iter().map(String::as_str).find(|a| !a.is_empty())
+}
+
+/// The account of a link made again over an old one: the account that makes it, or the old link's when none is said.
+fn relinked_account(old: &LinkInfo, uid: &str) -> String {
+    if uid.is_empty() { old.account.clone() } else { uid.to_string() }
 }
 
 /// A device id as a folder name: letters, digits and dashes only.
@@ -2006,7 +2011,13 @@ impl Links {
 
     /// First contact: connects without a pin, keeps the tablet's host key to be pinned and makes this server's key.
     /// Nothing is written on the tablet.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn probe(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
+        self.probe_by(device, address, "").await
+    }
+
+    /// [`Links::probe`] made by an account: the link it makes is that account's.
+    pub async fn probe_by(&self, device: &str, address: &str, uid: &str) -> Result<LinkInfo, LinkError> {
         let _held = self.hold(device)?;
         // the tablet's SSH port only, so the form cannot time other ports
         let (host, port) = parse_address(address)?;
@@ -2068,7 +2079,7 @@ impl Links {
         let mut secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
         let proof = secret.iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = LinkInfo { address: address.trim().to_string(), host_key, owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
+        let mut info = LinkInfo { address: address.trim().to_string(), host_key, account: relinked_account(&old, uid), owner: old.owner, tag_id: old.tag_id, proof, ..LinkInfo::default() };
         self.save(device, &info)?;
         info.password = password;
         info.home = home;
@@ -2079,7 +2090,13 @@ impl Links {
     /// allow it (none auth), the dispatcher and the key are written as linking writes them, and the link's own SSH
     /// port on the tailnet (2222) is started; its host key is pinned there, over the tailnet, which only that node
     /// answers, and every later connection uses the key alone.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn link_tailscale(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
+        self.link_tailscale_by(device, address, "").await
+    }
+
+    /// [`Links::link_tailscale`] made by an account: the link it makes is that account's.
+    pub async fn link_tailscale_by(&self, device: &str, address: &str, uid: &str) -> Result<LinkInfo, LinkError> {
         let (host, port) = parse_address(address)?;
         // the tests' stand-ins answer on ports of their own
         if port != 22 && !cfg!(test) {
@@ -2152,7 +2169,7 @@ impl Links {
             return Err(LinkError::Refused("the tablet's SSH did not start on Tailscale: it needs xovi and developer mode".into()));
         };
         let old = self.info(device).unwrap_or_default();
-        let info = LinkInfo { address: own.clone(), tailnet: own, host_key, owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
+        let info = LinkInfo { address: own.clone(), tailnet: own, host_key, account: relinked_account(&old, uid), owner: old.owner, tag_id: old.tag_id, proven: true, ..LinkInfo::default() };
         self.save(device, &info)?;
         tracing::info!(target: "audit", "tablet link: device {device}: linked over Tailscale SSH, no password");
         self.check_held(device).await

@@ -62,6 +62,10 @@ pub struct App {
     pub links: Arc<crate::link::Links>,
     /// The package manager for the tablets' mods.
     pub mods: Arc<crate::mods::Manager>,
+    /// Actions that wait until a tablet can take them.
+    pub queue: Arc<crate::queue::Queue>,
+    /// each tablet's run of its update plan
+    pub update_runs: Arc<crate::queue::plan::Runs>,
     /// Failed sign-ins, by address and by account, for the limits on new tries.
     pub logins: ui::LoginLimits,
     /// The requests open at once from each client behind a trusted proxy.
@@ -151,7 +155,8 @@ impl App {
             Arc::new(move |device| links.info(device).map_or(0, |i| i.dispatcher))
         };
         mods.set_checks(crate::mods::Checks { gate, dispatcher });
-        Ok(Arc::new(App {
+        let queue = crate::queue::Queue::kept_in(&cfg.data_dir, chrono::Utc::now());
+        let app = Arc::new(App {
             cfg,
             st,
             hub,
@@ -159,6 +164,8 @@ impl App {
             paprika,
             links,
             mods,
+            queue,
+            update_runs: Arc::default(),
             proxied: Default::default(),
             codes: CodeConnector::default(),
             passcodes: PasscodeStore::default(),
@@ -170,7 +177,9 @@ impl App {
             create_first_user: AtomicBool::new(no_users),
             setup_code,
             logins: ui::LoginLimits::default(),
-        }))
+        });
+        app.queue.start(Arc::new(crate::queue::api::AppBackend(Arc::downgrade(&app))));
+        Ok(app)
     }
 }
 
@@ -718,6 +727,7 @@ pub fn router(app: S) -> axum::Router {
         .merge(crate::smb::routes())
         .merge(crate::tablet::routes())
         .merge(crate::link::api::routes())
+        .merge(crate::queue::api::routes())
         .merge(crate::updates::routes())
         .merge(crate::needs::routes())
         .merge(crate::find::routes())

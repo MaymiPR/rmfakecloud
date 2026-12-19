@@ -11,7 +11,9 @@ export default function Settings() {
       {admin && <Label>Server</Label>}
       {admin && (
         <Group>
-          <Row icon="users" title="Users and server" sub="People, fonts and templates, updates, the server's log" to="/settings/server" />
+          <Row icon="users" title="Users" sub="Each person's documents and tablets" to="/settings/users" />
+          <Row icon="gear" title="Server" sub="Its version, its updates and its log" to="/settings/server" />
+          <Row icon="font" title="Drawing pages" sub="Fonts and templates, so PDFs look as on the tablet" to="/settings/drawing" />
         </Group>
       )}
       <Label>You</Label>
