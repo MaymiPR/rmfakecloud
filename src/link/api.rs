@@ -197,7 +197,7 @@ pub(crate) fn tablet_needs(app: &S, uid: &str) -> Vec<Value> {
                 let fix = if i.dispatcher >= CURRENT_DISPATCHER {
                     json!({"action": "repair-config", "label": "Repair", "args": {"client": client}})
                 } else {
-                    json!({"href": format!("/devices/{device}"), "label": "Open"})
+                    json!({"href": format!("/tablet/{}", urlencoding::encode(device)), "label": "Open"})
                 };
                 out.push(json!({"id": format!("repair:{device}:{client}"), "who": who, "kind": "repair", "title": format!("{what} stopped working on the tablet"), "why": why, "fix": fix, "tabletId": device}));
             }
