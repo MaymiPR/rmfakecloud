@@ -1071,7 +1071,7 @@ fn analytics_summary(body: &[u8]) -> String {
 const NO_EMAIL: &str = "email is not set up on this server";
 
 /// The name an attachment sent to the vault gets: its own file name, else the email's subject, else a dated name;
-/// with the extension its content type or its first bytes say when the name has none. rMObsidian's "Send to vault"
+/// with the extension its content type or its first bytes say when the name has none. rmObsidian's "Send to vault"
 /// sends an empty file name and no subject.
 fn inbox_name(filename: &str, subject: &str, content_type: &str, data: &[u8]) -> String {
     let own = filename.trim();

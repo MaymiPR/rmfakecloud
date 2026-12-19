@@ -56,7 +56,7 @@ original Go server stays in the repository as the reference: every change is che
 - **Your tablet from the browser.** **Settings**, **Devices and apps**, **Add a tablet** links a reMarkable over SSH with a key that runs only
   fixed actions, writes the interface patches, the cloud proxy and a pairing code, and pairs it. The tablet's own page
   then shows its sync, link, software, mods and automatic updates as they are, in folders, and installs or updates
-  each piece it offers (the patches, the cloud proxy, triple-tap, Send to vault, the rMPaprika app, the converter)
+  each piece it offers (the patches, the cloud proxy, triple-tap, Send to vault, the rmPaprika app, the converter)
   with one button. It checks each client's token on the tablet and repairs a refused one with **Repair**, and says
   whether the tablet's software is **Tested** or **Not tested**. **Tools** has the tablet's own **Settings**,
   **Backups** kept on the server, and **Files**, which keeps keys, passwords and the link's own files back; a Paper
@@ -75,7 +75,7 @@ original Go server stays in the repository as the reference: every change is che
   handwriting, and edits go both ways, with the vault synced by Self-hosted LiveSync. On the reMarkable, any PDF or
   notebook switches form, **Send to vault** and **Send by email** put a document into the vault's inbox, and the
   vault shows under **Import files** ([usage/obsidian.md](docs/usage/obsidian.md)).
-- **Paprika.** The pantry and grocery lists of a Paprika account in the rMPaprika app on the reMarkable, ticks going
+- **Paprika.** The pantry and grocery lists of a Paprika account in the rmPaprika app on the reMarkable, ticks going
   both ways, and the account's recipes: steps with their durations and timers kept on the server, scaled and in US or
   metric units, a recipe's lines onto a grocery list minus what the pantry has, and small edits saved back to Paprika
   ([usage/paprika.md](docs/usage/paprika.md)).
@@ -240,7 +240,7 @@ from the server's log. The server does not start with a signing key shorter than
 placeholder; without one it makes a key and keeps it in the data folder. Only administrators share documents with
 other accounts, unless `RM_SHARING=all`, and an account's integrations reach this server's own network only when
 it is an administrator's or `RM_OUTBOUND_ALLOW` names the host. Each linked tablet has an SSH key of its own that runs only the link's fixed actions.
-What the server puts on a tablet (the cloud proxy, triple-tap, Send to vault, the rMPaprika app) is downloaded at a
+What the server puts on a tablet (the cloud proxy, triple-tap, Send to vault, the rmPaprika app) is downloaded at a
 pinned version and checked against its sha256. The image is built by GitHub Actions with a provenance attestation
 ([SECURITY.md](SECURITY.md) has the command that checks it).
 

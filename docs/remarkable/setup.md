@@ -105,7 +105,7 @@ the pairing code. The second command first checks the copy against the script's 
 it matches. The script prints each change and makes it only after `y`:
 
 1. the Home cloud panel and pairing patches into xovi's `qt-resource-rebuilder` folder, when xovi is there, and,
-   when the server has it, rMPaprika's sidebar entry (see [Paprika](../usage/paprika.md#the-sidebar-entry));
+   when the server has it, rmPaprika's sidebar entry (see [Paprika](../usage/paprika.md#the-sidebar-entry));
 2. the cloud proxy's step, `/home/root/rmfakecloud/install.sh install <address>`, which writes the hosts entries, the
    certificate authority and the proxy's service, then, where Vellum is installed, `/home/root/.vellum/bin/mount-restore`,
    which makes the system partition read-only again after the installer; the address is the one it asks for, or
@@ -122,7 +122,7 @@ It never touches the bootloader, the partitions, the update mechanism or the fir
 step 2 only, `sh /home/root/homecloud-setup.sh --repair`: a software update replaces the hosts file and the
 certificate store, and keeps `/home`.
 
-Two options run it without questions, for the cloud only (never rMPaprika's sidebar entry):
+Two options run it without questions, for the cloud only (never rmPaprika's sidebar entry):
 
 - `--plan` prints each change it would make and makes none;
 - `--yes` makes the changes under `/home/root` (the patches and the pairing code) without asking, and leaves the

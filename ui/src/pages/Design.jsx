@@ -79,7 +79,7 @@ export default function Design() {
             <>
               <Row icon="power" title="Triple-tap" sub="Opens what you pick with three taps." meta={<Status mood="warn">Update</Status>}><Button small>Update</Button></Row>
               <Row icon="rmobsidian" title="Send to vault" sub="Puts a page in your Obsidian vault." meta={<Status mood="ok">Installed</Status>}><Button small variant="quiet">Remove</Button></Row>
-              <Row icon="rmpaprika" title="rMPaprika app" sub="Your pantry and lists on the tablet."><Button small>Install</Button></Row>
+              <Row icon="rmpaprika" title="rmPaprika app" sub="Your pantry and lists on the tablet."><Button small>Install</Button></Row>
             </>
           ) },
           { id: "design-off", icon: "wrench", title: "When something is off", sub: "Nothing needs you", children: (
