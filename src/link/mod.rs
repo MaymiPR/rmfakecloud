@@ -45,7 +45,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 72;
+pub const DISPATCHER_VERSION: u32 = 73;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -102,8 +102,9 @@ pub const DISPATCHER_VERSION: u32 = 72;
 /// interface when the masks cannot hold, and 70 takes back the Rust proxy's settings when its install fails midway,
 /// by its own install with the address it passed on to before, and 71 keeps the tablet awake with the pen's input
 /// events (see [`KEEP_AWAKE_DISPATCHER`]), and 72 restarts the tablet on the owner's press once a new slot waits for
-/// it (`os-reboot`), through the crash guard.
-pub const CURRENT_DISPATCHER: u32 = 72;
+/// it (`os-reboot`), through the crash guard, and 73 judges the interface alone after a Vellum action when it ran
+/// without the mods before and was not started again: what Vellum added loads at its next start.
+pub const CURRENT_DISPATCHER: u32 = 73;
 
 /// From dispatcher 71 the link keeps a tablet awake (`keep-awake`): the pen comes into range and goes again.
 pub const KEEP_AWAKE_DISPATCHER: u32 = 71;

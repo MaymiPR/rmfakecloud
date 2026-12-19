@@ -728,7 +728,7 @@ async fn an_upgrade_runs_and_a_failure_says_why() {
     let m = Manager::with_index(&dir.0, failing, "http://127.0.0.1:9", ("test.rsa.pub", TEST_KEY));
     let r = m.act("dev1", "add", "xovi").await.unwrap();
     assert_eq!(r["ok"], false);
-    assert_eq!(r["error"], "Vellum could not install xovi (exit 1).");
+    assert_eq!(r["error"], "Could not install xovi: Vellum ended with exit code 1.");
     assert_eq!(r["lines"], json!(["ERROR: network error"]));
 }
 
@@ -743,7 +743,7 @@ async fn a_take_back_that_failed_is_said() {
             if action == tablet::STATE {
                 return Ok(fake.answer(action, &arg));
             }
-            Ok(Output { code: Some(0), data: Vec::new(), stdout: format!("homecloud-link vellum {action} {arg} code=7 ui=held back=failed\n"), stderr: String::new() })
+            Ok(Output { code: Some(0), data: Vec::new(), stdout: format!("homecloud-link: the interface did not settle after {action} {arg}; it is taken back\nhomecloud-link vellum {action} {arg} code=7 ui=held back=failed\n"), stderr: String::new() })
         })
     });
     let dir = tempdir::Dir::new();
@@ -754,6 +754,7 @@ async fn a_take_back_that_failed_is_said() {
     assert_eq!(r["ok"], false);
     let e = r["error"].as_str().unwrap();
     assert!(e.contains("taking it back failed: the tablet's packages are not as they were") && e.contains("5th start in 10 minutes"), "{e}");
+    assert!(e.starts_with("Could not install xovi: the tablet's interface did not keep running with it,"), "the reason the tablet gave: {e}");
     assert_eq!(r["ui"], "held");
 }
 
