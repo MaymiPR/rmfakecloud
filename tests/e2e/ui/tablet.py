@@ -348,10 +348,15 @@ asked.get_by_role("button", name="Install").click()
 awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
 check([u for m, u, _ in awake_calls if m == "POST"] == [device + "/actions/install-keepawake"], "confirmed, Install runs install-keepawake once and the switch shows: %s" % awake_calls[-2:])
 awake_now.update({"installed": False, "version": ""})
-mine.setdefault("pieces", {})["keepawake"] = {"state": "unavailable", "installed": "", "pinned": "0.1.0"}
+mine.setdefault("pieces", {})["keepawake"] = {"state": "unavailable", "installed": "", "pinned": ""}
 tab = folder("Tools")
-awake.get_by_text("Keep awake is not released for this tablet yet.").wait_for(timeout=15000)
+awake.get_by_text("Keep awake is not released yet.").wait_for(timeout=15000)
 check(awake.get_by_role("button").count() == 0, "with no release on this server, Keep awake says so and offers nothing")
+mine["pieces"]["keepawake"]["pinned"] = "0.1.0"
+tab = folder("Tools")
+awake.get_by_text("Keep awake is for the Paper Pro family.").wait_for(timeout=15000)
+check(awake.get_by_role("button").count() == 0, "on a tablet that can not run it, Keep awake says it is for the Paper Pro family and offers nothing")
+mine["pieces"]["keepawake"]["pinned"] = ""
 # installed by the mod's own installer while this server has no release yet: the tablet's line comes first, so the
 # switch works
 awake_now.update({"installed": True, "version": "0.1.0", "switch": "off", "holding": False, "reasons": [], "until": 0})
@@ -367,7 +372,7 @@ asked = page.locator("dialog[open]")
 check("No restart" in asked.inner_text() and asked.evaluate("d => document.activeElement && document.activeElement.textContent.trim()") == "Cancel" and [m for m, _, _ in awake_calls].count("POST") == 1,
       "Remove asks first with Cancel focused, says it restarts nothing, and sends nothing yet")
 asked.get_by_role("button", name="Remove").click()
-awake.get_by_text("Keep awake is not released for this tablet yet.").wait_for(timeout=10000)
+awake.get_by_text("Keep awake is not released yet.").wait_for(timeout=10000)
 check([u for m, u, _ in awake_calls if m == "POST"][-1:] == [device + "/actions/remove-keepawake"], "confirmed, Remove runs remove-keepawake and the row reads the tablet again: %s" % awake_calls[-2:])
 awake_now.update({"installed": False, "version": "", "switch": "off", "holding": False, "reasons": []})
 mine["pieces"].pop("keepawake")

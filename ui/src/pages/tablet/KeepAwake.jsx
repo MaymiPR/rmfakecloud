@@ -48,8 +48,13 @@ export default function KeepAwake({ device, link, busy, name }) {
 
   // the tablet's own line comes first: installed, the switch works whatever this server's pin says. Only a tablet
   // that says it has none, with the link's piece unavailable (no release here, or no build for it), hears so
-  const unavailable = link?.pieces?.keepawake?.state === "unavailable";
-  if ((s && !s.installed && unavailable) || NOT_RELEASED.test(failed)) return <Row icon="sun" title="Keep awake" sub={`${WHAT} Keep awake is not released for this tablet yet.`} />;
+  // an empty pin: this server has no release yet; a pin: this tablet's board can not run it (reMarkable 1 and 2)
+  const piece = link?.pieces?.keepawake;
+  const unavailable = piece?.state === "unavailable";
+  if ((s && !s.installed && unavailable) || NOT_RELEASED.test(failed)) {
+    const why = !unavailable || !piece.pinned ? "Keep awake is not released yet." : "Keep awake is for the Paper Pro family.";
+    return <Row icon="sun" title="Keep awake" sub={`${WHAT} ${why}`} />;
+  }
   if (failed) {
     return (
       <Row icon="sun" title="Keep awake" sub={`Could not read it: ${failed}`}>
