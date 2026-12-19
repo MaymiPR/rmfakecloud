@@ -600,8 +600,8 @@ case $action in
     rs-proxy)
         case $arg in
             install) upstream "$want" ;;
-            repair | uninstall) [ -z "$want" ] || { echo "homecloud-link: rs-proxy $arg takes no address" >&2; exit 2; } ;;
-            *) echo "homecloud-link: rs-proxy takes install and an address, repair or uninstall" >&2; exit 2 ;;
+            repair) [ -z "$want" ] || { echo "homecloud-link: rs-proxy repair takes no address" >&2; exit 2; } ;;
+            *) echo "homecloud-link: rs-proxy takes install and an address, or repair" >&2; exit 2 ;;
         esac
         ;;
     sleep-screen)
@@ -910,7 +910,7 @@ case $action in
         # the cloud proxy by rmfakecloud-proxy-rs's own commands. install ADDRESS: by the pinned build rs-file kept,
         # which copies itself into its place, over the Go proxy's program and service on a tablet that has them; with
         # none kept, by the Rust tool in place, kept and pointed at the address. repair: its system files back after
-        # a software update. uninstall: it takes itself off. It writes /etc/hosts, its service and its certificate
+        # a software update. Its uninstall is never run here. It writes /etc/hosts, its service and its certificate
         # authority in the trust store itself, and restarts the interface once, through xovi's start, only when the
         # names it resolves or the authorities it trusts changed: under the guard, the start limit reset first, and
         # started again when the tool leaves it stopped. Only a build this link pins is run; any other is left
@@ -929,6 +929,16 @@ case $action in
             before=$(sed -n 's/^upstream: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$proxy_yml" | head -n 1)
             ( upstream "$before" ) >/dev/null 2>&1 || before=
         fi
+        # the first switch from the Go proxy: its whole folder (its program, certificates, key and installer) is kept
+        # aside, so that a Rust proxy that fails, or does not run once installed, is replaced by the Go proxy again
+        # through the Go installer it kept, as Reconnect ran it before
+        go_back=
+        if [ "$arg" = install ] && ! rs_proxy && [ -x "$proxy" ]; then
+            go_back=$staged/go-proxy
+            rm -rf "$go_back"
+            mkdir -p "$staged"
+            cp -a "${proxy%/*}" "$go_back" || { rm -rf "$go_back"; echo "homecloud-link: the Go proxy could not be kept aside, so nothing was changed" >&2; exit 1; }
+        fi
         # a plain http address is the server's own choice, which the Go proxy took as it is
         rs_run() {
             case "$1 $2" in
@@ -946,8 +956,33 @@ case $action in
             "rmfakecloud-proxy "*" restart="*) ;;
             *) [ -z "$ok" ] || said="rmfakecloud-proxy-rs did not say how it went"; ok= ;;
         esac
+        # over the Go proxy, done only once its own status says its service runs and its system files are in place
+        if [ -n "$ok" ] && [ -n "$go_back" ]; then
+            n=0
+            until "$proxy_rs" status </dev/null 2>/dev/null | grep -q '^rmfakecloud-proxy status .* system=yes .* active=yes'; do
+                n=$((n + 1))
+                [ $n -lt 10 ] || { ok=; said="rmfakecloud-proxy-rs was installed but does not run"; break; }
+                sleep 1
+            done
+        fi
         if [ -z "$ok" ]; then
             printf '%s\n' "$said" | tail -n 5 >&2
+            if [ -n "$go_back" ]; then
+                # the Go proxy back: its folder as it was, then its own installer with this server's address, which
+                # writes its service, /etc/hosts and its authority in the trust store again over what the Rust one
+                # wrote, and restarts the interface
+                systemctl stop rmfakecloud-proxy.service >/dev/null 2>&1
+                reset
+                if rm -rf "${proxy%/*}" && cp -a "$go_back" "${proxy%/*}" && "$proxy" install "$want" </dev/null >/dev/null 2>&1; then
+                    rm -rf "$go_back"
+                    echo "homecloud-link: the Go proxy was put back" >&2
+                else
+                    echo "homecloud-link: the Go proxy could not be put back; its folder is kept in $go_back" >&2
+                fi
+                # its installer starts the interface without xovi: xovi's start once more loads the mods
+                if [ -x "$restore" ]; then "$restore" >/dev/null 2>&1; fi
+                if xovi; then start_ui; fi
+            fi
             if [ -n "$before" ] && [ "$before" != "$want" ]; then
                 reset
                 bin=$proxy_rs
@@ -962,6 +997,7 @@ case $action in
         fi
         systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
         rm -f "$staged/rmfakecloud-proxy"
+        rm -rf "$go_back"
         echo "homecloud-link rs-proxy $line mods=$(loaded)$crashed"
         ;;
     rs-tripletap)

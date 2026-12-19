@@ -245,7 +245,18 @@ interface once, only when the names it resolves or the authorities it trusts cha
 it again when it did not, as the patches load at a start. On a tablet with the Go proxy it takes its place.
 **Reconnect** runs `rmfakecloud-proxy repair` instead when the proxy's status line says a software update took its
 system files. When an install fails midway, the dispatcher puts the address it passed on to before back by the same
-install, and the page says so.
+install, and the page says so. The proxy's own `uninstall` is never run through the link.
+
+The first switch from the Go proxy can be taken back. Before it, the dispatcher copies the Go proxy's whole folder
+`/home/root/rmfakecloud/` (its program, certificates, key and installer) to `/home/root/.homecloud/rs/go-proxy/`. The
+switch counts as done only once the Rust proxy's `status` line says `system=yes` and `active=yes`, within 10 seconds;
+the copy is then removed. When the install fails, or the proxy does not run, the dispatcher stops it, puts the folder
+back and runs the Go installer in it with this server's address, as **Reconnect** did before: that writes the Go
+proxy's service, `/etc/hosts` and its authority in the trust store again and restarts the interface, and the page
+says the Go proxy was put back. When the Go installer fails too, the folder stays in
+`/home/root/.homecloud/rs/go-proxy/` and the page says so: the tablet does not sync with this server until
+**Reconnect** works, and the documents on it stay. When the Rust proxy's install changed the trusted authorities, it
+first marked every document as not synced, as the Go installer does, so the change deletes nothing.
 
 The interface restarts only when its question is answered. Where xovi is installed it starts through xovi's own
 `/home/root/xovi/start`, so the mods load again, also after the cloud proxy's install; the result says when the mods

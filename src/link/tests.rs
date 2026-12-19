@@ -3927,6 +3927,19 @@ impl FakeTablet {
         let tools = std::fs::read_to_string(self.dir.path().join("tools.log")).unwrap_or_default();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), tools)
     }
+
+    /// The dispatcher run as `run` runs it: its exit code and what it said on stderr, where a refusal says why.
+    fn run_err(&self, tag: &str, command: &str) -> (Option<i32>, String) {
+        let out = std::process::Command::new("sh")
+            .arg(format!("{}/link.sh", self.root))
+            .arg(tag)
+            .env("SSH_ORIGINAL_COMMAND", command)
+            .current_dir(self.dir.path().join("work"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 #[test]
@@ -3990,7 +4003,7 @@ fn a_wrong_word_starts_no_recovery_of_an_open_trial_or_a_cut_off_swap() {
         "rs-file xovi-tripletap 0000000000000000000000000000000000000000000000000000000000000000",
         "rs-proxy install https://remarkable.com",
         "rs-proxy repair https://cloud.example.com",
-        "rs-proxy uninstall now",
+        "rs-proxy uninstall",
     ] {
         let (code, said, tools) = tablet.run("rmfakecloud-link-test", command);
         if code != Some(2) || !tools.is_empty() || tablet.listing() != before {
@@ -4308,7 +4321,7 @@ fn the_rust_tools_own_commands_run_only_pinned_builds_and_pass_on_their_last_lin
     script("home/root/rmfakecloud/rmfakecloud-proxy", &said_by("rmfakecloud-proxy", "unknown"));
     script("home/root/xovi-tripletap/xovi-tripletap", &said_by("xovi-tripletap", "unknown"));
     script("home/root/xovi/start", "exit 0");
-    for command in ["rs-proxy install https://cloud.example.com", "rs-proxy repair", "rs-proxy uninstall", "rs-tripletap repair", "rs-tripletap install"] {
+    for command in ["rs-proxy install https://cloud.example.com", "rs-proxy repair", "rs-tripletap repair", "rs-tripletap install"] {
         let (code, said, tools) = tablet.run("rmfakecloud-link-test", command);
         assert_eq!(code, Some(5), "{command}: {said}");
         assert!(!tools.contains("systemctl stop") && !tools.contains("mask"), "{command}: {tools}");
@@ -4351,8 +4364,9 @@ fn the_rust_tools_own_commands_run_only_pinned_builds_and_pass_on_their_last_lin
     // a build is kept only at a pinned sum, and whole
     assert_eq!(tablet.run("rmfakecloud-link-test", &format!("rs-file rmfakecloud-proxy {}", super::rstools::PROXY.builds[0].1)).0, Some(4), "no input is not the build");
     assert!(!at("home/root/.homecloud/rs/rmfakecloud-proxy.homecloud").exists() || std::fs::metadata(at("home/root/.homecloud/rs/rmfakecloud-proxy.homecloud")).unwrap().len() == 0);
-    // uninstall by the tool in place; without it, refused
-    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy uninstall").0, Some(0));
+    // the proxy's uninstall is no word of the link's; without the tool in place, repair is refused
+    assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy uninstall").0, Some(2));
+    assert!(!std::fs::read_to_string(&ran).unwrap().contains("uninstall"));
     std::fs::remove_file(at("home/root/rmfakecloud/proxy.yml")).unwrap();
     assert_eq!(tablet.run("rmfakecloud-link-test", "rs-proxy repair").0, Some(1));
 }
@@ -5493,6 +5507,94 @@ fn a_rust_proxy_install_that_fails_midway_is_taken_back() {
     assert_eq!(code, Some(0), "{said}");
     assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed upstream=https://other.example.com restart=no"), "{said}");
     assert_eq!(std::fs::read_to_string(at("calls")).unwrap(), "install https://other.example.com\n");
+}
+
+/// The first switch from the Go proxy: its folder is kept aside; a Rust proxy that fails midway, or is installed but
+/// does not run, is replaced by the Go proxy again (its folder back, its own installer run with the address), and
+/// the page is told; when even that fails, the folder stays kept and the page says so. A switch that runs is kept.
+#[test]
+fn a_first_switch_from_the_go_proxy_puts_the_go_proxy_back_when_the_rust_one_does_not_run() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let tablet = FakeTablet::new();
+    let root = tablet.root.clone();
+    let at = |p: &str| tablet.dir.path().join(p);
+    let exec = |p: &str, body: &str| {
+        std::fs::create_dir_all(at(p).parent().unwrap()).unwrap();
+        std::fs::write(at(p), body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    exec("bin/systemctl", &format!("#!/bin/sh\necho \"systemctl $*\" >> \"{root}/tools.log\"\ncase \"$1\" in is-failed) exit 1 ;; show) echo 0 ;; esac\nexit 0\n"));
+    exec("bin/sleep", "#!/bin/sh\nexit 0\n");
+    exec(
+        "bin/sha256sum",
+        &format!("#!/bin/sh\nif grep -q PINNED \"$1\" 2>/dev/null; then echo \"{} $1\"; exit 0; fi\nexec /usr/bin/env -i PATH=/usr/bin:/bin sha256sum \"$@\"\n", super::rstools::PROXY.builds[0].1),
+    );
+    let dir = format!("{root}/home/root/rmfakecloud");
+    // the Go proxy as its installer left it, the installer kept beside it
+    let go = || {
+        let _ = std::fs::remove_dir_all(at("home/root/rmfakecloud"));
+        exec("home/root/rmfakecloud/install.sh", &format!("#!/bin/sh\necho \"go $*\" >> \"{root}/calls\"\n[ ! -f \"{root}/gofails\" ]\n"));
+        std::fs::write(at("home/root/rmfakecloud/rmfakecloud-proxy"), "the Go proxy").unwrap();
+        std::fs::write(at("home/root/rmfakecloud/ca.key"), "the Go proxy's key").unwrap();
+        // the Rust build the server sent: its install copies itself over the Go program, writes proxy.yml and takes
+        // the Go key away before anything can fail; its status line is what the file `status` says
+        exec(
+            "home/root/.homecloud/rs/rmfakecloud-proxy",
+            &format!(
+                "#!/bin/sh\n# PINNED\ncase $1 in\n  install) echo \"rust $*\" >> \"{root}/calls\"; cp \"$0\" \"{dir}/rmfakecloud-proxy\"; printf 'upstream: \"%s\"\\n' \"$2\" > \"{dir}/proxy.yml\"; rm -f \"{dir}/ca.key\"\n    [ -f \"{root}/rustfails\" ] && {{ echo 'writing /etc/hosts failed'; exit 1; }}\n    echo 'rmfakecloud-proxy installed restart=done' ;;\n  status) cat \"{root}/status\" ;;\nesac\n"
+            ),
+        );
+        let _ = std::fs::remove_file(at("calls"));
+    };
+    let running = "rmfakecloud-proxy status version=1.0.0 installed=yes config=yes system=yes certs=ok active=yes repair=no\n";
+    let stopped = "rmfakecloud-proxy status version=1.0.0 installed=yes config=yes system=yes certs=ok active=no repair=no\n";
+    let is_go = || std::fs::read_to_string(at("home/root/rmfakecloud/rmfakecloud-proxy")).unwrap() == "the Go proxy" && at("home/root/rmfakecloud/ca.key").exists() && !at("home/root/rmfakecloud/proxy.yml").exists();
+
+    // the Rust install fails midway: the Go proxy is back, by its own installer with the address
+    go();
+    std::fs::write(at("status"), running).unwrap();
+    std::fs::write(at("rustfails"), "").unwrap();
+    let (code, said) = tablet.run_err("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    let calls = std::fs::read_to_string(at("calls")).unwrap();
+    assert_eq!(code, Some(4), "{said}");
+    assert!(said.contains("the Go proxy was put back"), "{said}");
+    assert_eq!(calls, "rust install https://cloud.example.com\ngo install https://cloud.example.com\n");
+    assert!(is_go(), "the Go proxy's folder as it was");
+    assert!(!at("home/root/.homecloud/rs/go-proxy").exists(), "nothing kept once it is back");
+    std::fs::remove_file(at("rustfails")).unwrap();
+
+    // installed, but its service does not run: put back the same way
+    go();
+    std::fs::write(at("status"), stopped).unwrap();
+    let (code, said) = tablet.run_err("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    assert_eq!(code, Some(4), "{said}");
+    assert!(said.contains("does not run") && said.contains("the Go proxy was put back"), "{said}");
+    assert!(is_go());
+
+    // the Go installer fails too: the page is told, and the Go proxy's folder stays kept for a hand to put back
+    go();
+    std::fs::write(at("gofails"), "").unwrap();
+    let (code, said) = tablet.run_err("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    assert_eq!(code, Some(4), "{said}");
+    assert!(said.contains("the Go proxy could not be put back"), "{said}");
+    assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/rs/go-proxy/rmfakecloud-proxy")).unwrap(), "the Go proxy");
+    std::fs::remove_file(at("gofails")).unwrap();
+
+    // a switch whose service runs is kept: nothing of the Go proxy is kept aside any more
+    go();
+    std::fs::write(at("status"), running).unwrap();
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed restart=done"), "{said}");
+    assert_eq!(std::fs::read_to_string(at("calls")).unwrap(), "rust install https://cloud.example.com\n");
+    assert!(at("home/root/rmfakecloud/proxy.yml").exists() && !at("home/root/.homecloud/rs/go-proxy").exists());
 }
 
 /// A stand-in for the tailnet's resolver: it answers one PTR query with `name`, with "no such name" for None, or not at

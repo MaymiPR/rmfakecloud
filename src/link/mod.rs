@@ -117,8 +117,9 @@ pub const DISPATCHER_VERSION: u32 = 78;
 pub const CURRENT_DISPATCHER: u32 = 78;
 
 /// From dispatcher 78 the link keeps a pinned build of a Rust tool the server sends (`rs-file`), and runs the
-/// tools' own install, repair and uninstall (`rs-proxy`, `rs-tripletap`): the Go proxy and the shell triple-tap are
-/// no longer installed, and a tablet that has them is moved to the Rust tools in place.
+/// tools' own install and repair (`rs-proxy`), and install, repair and uninstall (`rs-tripletap`): the Go proxy and
+/// the shell triple-tap are no longer installed, and a tablet that has them is moved to the Rust tools in place. The
+/// first switch from the Go proxy keeps its folder aside and puts it back when the Rust proxy does not run.
 pub const RS_DISPATCHER: u32 = 78;
 /// Where the link keeps a pinned build of a Rust tool until its own install copies it into its place.
 pub const RS_STAGED: &str = "/home/root/.homecloud/rs";
@@ -628,6 +629,7 @@ fn proxy_steps(upstream: &str) -> Vec<Step> {
     let p = &rstools::PROXY;
     vec![
         Step::Write { path: format!("{RS_STAGED}/{}", p.name), what: format!("{} {} from github.com/MaymiPR, checked against its pinned sha256, unless the tablet has it or a newer one", p.repository, p.version) },
+        Step::Write { path: format!("{RS_STAGED}/go-proxy"), what: "on a tablet with the Go proxy, its whole folder kept aside until the Rust proxy runs; when it fails or does not run, the folder goes back and the Go installer in it runs again with this server's address".into() },
         Step::Run { command: format!("{} install {upstream}", p.name), what: "the tool's own install: it copies itself into its place (over the Go proxy, on a tablet that has it) and writes the files below; the link's copy is then removed. After a software update, Re-apply runs its repair instead".into() },
         Step::Write { path: "/home/root/rmfakecloud/proxy.yml".into(), what: "the address the proxy passes everything on to".into() },
         Step::Write { path: "/etc/hosts".into(), what: "reMarkable's cloud names, pointed at the proxy".into() },
@@ -3517,6 +3519,10 @@ async fn rs_proxy(conn: &mut Conn, command: &str, restart_anyway: bool) -> Resul
         let err = said_err(&out);
         LinkError::Failed(if err.contains("settings before were put back") {
             "The cloud proxy could not point at this server, so its settings before were put back: try again.".into()
+        } else if err.contains("the Go proxy was put back") {
+            format!("{} did not run, so the Go proxy was put back and syncs as before: try again later.", rstools::PROXY.repository)
+        } else if err.contains("the Go proxy could not be put back") {
+            format!("{} did not run, and the Go proxy could not be put back: the tablet does not sync until Reconnect works. {err}", rstools::PROXY.repository)
         } else {
             format!("{} did not point at this server: {err}", rstools::PROXY.repository)
         })
