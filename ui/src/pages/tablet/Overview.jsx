@@ -61,7 +61,7 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
       button: <button type="button" className="btn small primary" disabled={busy} onClick={() => setLinking(true)}>Link</button> }]
       : link.reach === "changed" ? [{ id: "key-changed", title: "Another key answers at its address",
         why: "The tablet was reset or replaced, or another device has its address. Nothing was sent.",
-        button: <button type="button" className="btn small" disabled={busy} onClick={forget}>Forget this tablet</button> }]
+        button: <button type="button" className="btn small" disabled={busy} onClick={forget}>Forget its key</button> }]
       : link.reach === "relink" ? [{ id: "relink", title: "Another device answers at its address",
         why: "The tablet was reset, or its address went to another device. Nothing was sent.",
         button: <button type="button" className="btn small" disabled={busy} onClick={relink}>Link again</button> }]
@@ -98,6 +98,7 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
         <>
           <NeedsYou device={device} link={link} admin={admin} sync={state} own={own} onRelink={relink}
             onGo={(s) => (s === "mods" ? history.push(tabletPath(device.id, "mods")) : s ? go(s) : window.scrollTo(0, 0))} />
+          {admin && link && <UpdateEverything device={device} name={name} />}
           {/* the tabs open everything else; Manage has no tab, and an unlinked tablet's backups stay listed here */}
           <div className="tablet-more">
             <Label>This tablet</Label>
@@ -107,7 +108,6 @@ export default function TabletPage({ device, admin, link, section, onLinks, onCh
             </Group>
           </div>
           <WhatHappened device={device} />
-          {admin && link && <UpdateEverything device={device} name={name} />}
         </>
       )}
       {open && <div className="tablet-page tablet-section" data-section={open}>{pages[open]}</div>}

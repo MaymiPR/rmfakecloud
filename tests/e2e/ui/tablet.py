@@ -273,6 +273,8 @@ def folder(name):
 def front():
     page.goto(base + "/tablet/" + device)
     page.locator(".tablet-overview").wait_for(timeout=15000)
+order = page.evaluate("() => [...document.querySelectorAll('.tablet-overview, .update-everything, .tablet-more, .k-label')].map((e) => e.className.includes('update-everything') ? 'updates' : e.className.includes('k-label') ? e.innerText.trim().toLowerCase() : '')").__str__()
+check(order.index("updates") < order.index("what happened"), "Updates sits above What happened, after Needs you and the tiles: %s" % order)
 check(page.locator("button.ob-nav").count() == 0 and page.locator(".tablet-page .state-row").count() == 0 and page.locator(".tablet-more a.k-row .t").all_inner_texts() == ["Manage"],
       "a linked tablet's Overview has no header card and no folder rows: Manage, which has no tab, is its one row: %s" % page.locator(".tablet-more a.k-row .t").all_inner_texts())
 page.locator(".tablet-overview .k-tile").first.wait_for(timeout=15000)
@@ -1304,13 +1306,14 @@ page.unroute("**/ui/api/tablets/*/forget")
 front()
 mine["system"].pop("hashtabos")
 mine["system"]["hashtab"] = "no"
-# another host key answered: the page says so and offers only the deliberate Forget this tablet
+# another host key answered: the page says so and offers only the deliberate Forget its key, named apart from Manage's
+# Forget this tablet
 mine["reach"] = "changed"
 page.reload()
 need_key = page.locator("[data-need=key-changed]")
-need_key.get_by_role("button", name="Forget this tablet").wait_for(timeout=15000)
-check(need_key.get_by_role("button").all_inner_texts() == ["Forget this tablet"] and page.get_by_role("button", name="Link again").count() == 0 and page.locator(".tablet-head").get_by_role("button", name="Read the tablet now").count() == 0,
-      "a changed host key is a Needs you item with Forget this tablet only: no Link again and no read")
+need_key.get_by_role("button", name="Forget its key").wait_for(timeout=15000)
+check(need_key.get_by_role("button").all_inner_texts() == ["Forget its key"] and page.get_by_role("button", name="Link again").count() == 0 and page.locator(".tablet-head").get_by_role("button", name="Read the tablet now").count() == 0,
+      "a changed host key is a Needs you item with Forget its key only: no Link again and no read")
 mine["reach"] = "relink"
 page.reload()
 relink_need = page.locator("[data-need=relink]")
