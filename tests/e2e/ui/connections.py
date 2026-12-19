@@ -432,7 +432,9 @@ page.wait_for_url("**/mods", timeout=15000)
 page.wait_for_url("**/tablet/*/mods", timeout=15000)
 page.wait_for_selector("text=Not linked yet", timeout=15000)
 check(True, "mods are added from Connections and the tablet's Mods tab asks for a link first")
-# Turn off: asked first, the tablets keep theirs
+# Turn off, under the tab's Settings: asked first, the tablets keep theirs
+page.locator(".k-empty").get_by_role("link", name="Settings").click()
+page.wait_for_url("**/mods/settings", timeout=15000)
 page.get_by_role("button", name="Turn off", exact=True).click()
 check("Nothing changes on the tablets" in page.locator("dialog").inner_text(), "turning mods off says the tablets keep theirs")
 page.locator("dialog").get_by_role("button", name="Turn off", exact=True).click()
