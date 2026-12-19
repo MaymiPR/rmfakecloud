@@ -937,7 +937,12 @@ case $action in
             go_back=$staged/go-proxy
             rm -rf "$go_back"
             mkdir -p "$staged"
-            cp -a "${proxy%/*}" "$go_back" || { rm -rf "$go_back"; echo "homecloud-link: the Go proxy could not be kept aside, so nothing was changed" >&2; exit 1; }
+            # its key among it: readable by root alone, as the other folders the link keeps
+            if ! { cp -a "${proxy%/*}" "$go_back" && chmod 700 "$go_back"; }; then
+                rm -rf "$go_back"
+                echo "homecloud-link: the Go proxy could not be kept aside, so nothing was changed" >&2
+                exit 1
+            fi
         fi
         # a plain http address is the server's own choice, which the Go proxy took as it is
         rs_run() {
@@ -1005,7 +1010,9 @@ case $action in
         fi
         systemctl is-active --quiet xochitl.service 2>/dev/null || start_ui
         rm -f "$staged/rmfakecloud-proxy"
-        rm -rf "$go_back"
+        # a Rust proxy that answers needs no Go proxy kept aside: a copy this run made, or one an earlier run left (a
+        # put back that failed, or a run cut off), goes, the Go proxy's key with it
+        rm -rf "$staged/go-proxy"
         echo "homecloud-link rs-proxy $line mods=$(loaded)$crashed"
         ;;
     rs-tripletap)

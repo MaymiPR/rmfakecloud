@@ -5596,6 +5596,11 @@ fn a_first_switch_from_the_go_proxy_puts_the_go_proxy_back_when_the_rust_one_doe
     assert_eq!(code, Some(4), "{said}");
     assert!(said.contains("the Go proxy could not be put back"), "{said}");
     assert_eq!(std::fs::read_to_string(at("home/root/.homecloud/rs/go-proxy/rmfakecloud-proxy")).unwrap(), "the Go proxy");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(at("home/root/.homecloud/rs/go-proxy")).unwrap().permissions().mode() & 0o777, 0o700, "the kept copy, its key with it, is root's alone");
+    }
     std::fs::remove_file(at("gofails")).unwrap();
 
     // a switch whose service runs is kept: nothing of the Go proxy is kept aside any more
@@ -5606,6 +5611,14 @@ fn a_first_switch_from_the_go_proxy_puts_the_go_proxy_back_when_the_rust_one_doe
     assert!(said.starts_with("homecloud-link rs-proxy rmfakecloud-proxy installed restart=done"), "{said}");
     assert_eq!(std::fs::read_to_string(at("calls")).unwrap(), "rust install https://cloud.example.com\n");
     assert!(at("home/root/rmfakecloud/proxy.yml").exists() && !at("home/root/.homecloud/rs/go-proxy").exists());
+
+    // a copy an earlier run left (a put back that failed, a run cut off) goes with the next good install over the
+    // Rust proxy in place, the Go proxy's key with it
+    std::fs::create_dir_all(at("home/root/.homecloud/rs/go-proxy")).unwrap();
+    std::fs::write(at("home/root/.homecloud/rs/go-proxy/ca.key"), "the Go proxy's key").unwrap();
+    let (code, said, _) = tablet.run("rmfakecloud-link-test", "rs-proxy install https://cloud.example.com");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!at("home/root/.homecloud/rs/go-proxy").exists(), "the leftover copy is gone");
 }
 
 /// A stand-in for the tailnet's resolver: it answers one PTR query with `name`, with "no such name" for None, or not at

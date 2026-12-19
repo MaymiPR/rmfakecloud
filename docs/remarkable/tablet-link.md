@@ -248,7 +248,8 @@ system files. When an install fails midway, the dispatcher puts the address it p
 install, and the page says so. The proxy's own `uninstall` is never run through the link.
 
 The first switch from the Go proxy can be taken back. Before it, the dispatcher copies the Go proxy's whole folder
-`/home/root/rmfakecloud/` (its program, certificates, key and installer) to `/home/root/.homecloud/rs/go-proxy/`. The
+`/home/root/rmfakecloud/` (its program, certificates, key and installer) to `/home/root/.homecloud/rs/go-proxy/`, mode
+700; every install that ends with the Rust proxy answering removes that copy, also one an earlier run left. The
 switch counts as done only once, within 10 seconds, the Rust proxy's `status` line says `system=yes certs=ok
 active=yes repair=no` and, where the tablet has [`openssl s_client`](https://docs.openssl.org/master/man1/openssl-s_client/),
 it answers on `127.0.0.1:443` for `my.remarkable.com` with a certificate the trust store accepts; the copy is then
