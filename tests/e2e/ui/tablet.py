@@ -335,18 +335,24 @@ patchrow = TOOLS_ROW("Home cloud patches")
 check(tbuttons("Home cloud patches") == ["Reinstall"] and tmarks("Home cloud patches") == ["Installed"] and patchrow.locator(".k-dot.ok").count() == 1, "installed at the pinned version: Installed in green, with a quiet Reinstall")
 check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync now"] and TOOLS_ROW("Health check").get_by_role("button", name="Check now").count() == 1,
       "the Tools tab opens on the health check, then Syncing with Sync now and Reconnect for after a software update")
-check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three folders: %s" % FOLDERS())
+check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet", "This tablet"], "with nothing read on the tablet, four folders, the tablet itself last: %s" % FOLDERS())
 # a folder: one line while closed, saying whether it needs you; opening one closes the others
 tab = folder("Tools")
 heads = page.locator(".k-foldg-head")
-check(heads.first.get_attribute("aria-expanded") == "true" and heads.first.locator(".k-status").inner_text().strip() == "Needs you" and [h.get_attribute("aria-expanded") for h in heads.all()[1:]] == ["false", "false"],
+check(heads.first.get_attribute("aria-expanded") == "true" and heads.first.locator(".k-status").inner_text().strip() == "Needs you" and [h.get_attribute("aria-expanded") for h in heads.all()[1:]] == ["false", "false", "false"],
       "the folder that needs you is open by itself, its head says so, and the others are closed")
 check(page.locator(".k-foldg").nth(1).locator(".k-foldg-rows").is_hidden() and page.locator(".k-foldg").nth(1).locator(".k-foldg-head .s").inner_text().strip() != "",
       "a closed folder shows one line and none of its rows")
 open_folder("On the tablet")
-check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "true"] and TOOLS_ROW("Files").is_visible(), "opening one folder closes the others")
+check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "true", "false"] and TOOLS_ROW("Files").is_visible(), "opening one folder closes the others")
 open_folder("On the tablet")
-check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "false"], "pressing an open folder's head closes it")
+check([h.get_attribute("aria-expanded") for h in heads.all()] == ["false", "false", "false", "false"], "pressing an open folder's head closes it")
+mine_folder = open_folder("This tablet")
+check([TOOLS_ROW(n).is_visible() for n in ["Name", "Unlink", "Unpair"]] == [True, True, True] and mine_folder.locator(".k-label").count() == 0 and mine_folder.locator(".k-group .k-group").count() == 0,
+      "This tablet holds the Manage rows, Rename, Unlink and Unpair, in the folder's own frame")
+mine_folder.get_by_role("button", name="Unpair").click()
+check(page.locator("dialog[open]").count() == 1, "Unpair from Tools asks first, as on Manage")
+page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
 check(page.locator(".tablet-health").is_visible() and page.locator(".tablet-health, .k-foldg").first.evaluate("e => e.classList.contains('tablet-health')"), "the health check stays above the folders, never in one")
 # Keep awake: the tablet's own mod. Installed, a switch shows the tablet's answer and what holds it; a press sends the
 # switch and shows the line the tablet gives back. Not installed, the row says what it does and Install asks first;
@@ -801,7 +807,7 @@ page.unroute("**/ui/api/devices/*")
 # installer, whose button names what goes
 tab = folder("Tools")
 check(all(TOOLS_ROW(n).count() == 1 for n in ["After a software update", "For a bug report", "Mod installer", "Before a software update"]), "When something is off has each tool where the tablet has the mods")
-check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off"], "the Tools tab's four folders, in order: %s" % FOLDERS())
+check(FOLDERS() == ["Link to this server", "Extras from this server", "On the tablet", "When something is off", "This tablet"], "the Tools tab's five folders, in order: %s" % FOLDERS())
 removed = []
 page.route("**/actions/vellum-uninstall*", lambda r: (removed.append(r.request.url.split("/actions/")[1]), r.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "output": "removed"}))))
 TOOLS_ROW("Mod installer").get_by_role("button", name="Remove").click()

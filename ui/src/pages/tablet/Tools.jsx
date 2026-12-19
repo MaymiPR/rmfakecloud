@@ -8,6 +8,7 @@ import { useHistory } from "react-router-dom";
 import { tabletPath } from "../../routes";
 import Health from "./Health";
 import KeepAwake from "./KeepAwake";
+import { Manage } from "./Manage";
 import { Dialog } from "../../ui/Dialog";
 import { toast, reason } from "../../ui/toast";
 import TabletConfig from "../../ui/TabletConfig";
@@ -126,7 +127,7 @@ function Piece({ icon, title, piece, desc, extra, name, busy, current, config, u
 }
 
 // The whole tab. `Cloud`, `Interface` and `Tools` below are the three older folders' addresses: each opens this tab.
-function ToolsTab({ device, link, busy, name, state, onLinks }) {
+function ToolsTab({ device, admin, link, busy, name, state, onLinks, onChanged, onUnpaired }) {
   const id = device.id;
   const { sync, configs, pieces, offered, updatable } = tabletView(link, state);
   const current = !!link.current;
@@ -363,6 +364,10 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
               </Row>
             )}
         </>) },
+        // the tablet itself: its name, its link, its pairing, as on its own Manage page
+        { id: "tools-manage", icon: "user", title: "This tablet", sub: "Rename, unlink, unpair", children: (
+          <Manage device={device} admin={admin} link={link} busy={busy} name={name} onLinks={onLinks} onChanged={onChanged} onUnpaired={onUnpaired} inFolder />
+        ) },
       ].filter(Boolean)} />
 
       {browsing && <TabletFiles device={id} name={name} onClose={() => setBrowsing(false)} />}
