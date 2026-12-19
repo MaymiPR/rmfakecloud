@@ -5550,7 +5550,7 @@ fn a_first_switch_from_the_go_proxy_puts_the_go_proxy_back_when_the_rust_one_doe
         exec(
             "home/root/.homecloud/rs/rmfakecloud-proxy",
             &format!(
-                "#!/bin/sh\n# PINNED\ncase $1 in\n  install) echo \"rust $*\" >> \"{root}/calls\"; cp \"$0\" \"{dir}/rmfakecloud-proxy\"; printf 'upstream: \"%s\"\\n' \"$2\" > \"{dir}/proxy.yml\"; rm -f \"{dir}/ca.key\"\n    [ -f \"{root}/rustfails\" ] && {{ echo 'writing /etc/hosts failed'; exit 1; }}\n    echo 'rmfakecloud-proxy installed restart=done' ;;\n  status) cat \"{root}/status\" ;;\nesac\n"
+                "#!/bin/sh\n# PINNED\ncase $1 in\n  install) echo \"rust $*\" >> \"{root}/calls\"; cp \"$0\" \"{dir}/rmfakecloud-proxy\"; chmod 755 \"{dir}/rmfakecloud-proxy\"; printf 'upstream: \"%s\"\\n' \"$2\" > \"{dir}/proxy.yml\"; rm -f \"{dir}/ca.key\"\n    [ -f \"{root}/rustfails\" ] && {{ echo 'writing /etc/hosts failed'; exit 1; }}\n    echo 'rmfakecloud-proxy installed restart=done' ;;\n  status) cat \"{root}/status\" ;;\nesac\n"
             ),
         );
         let _ = std::fs::remove_file(at("calls"));
