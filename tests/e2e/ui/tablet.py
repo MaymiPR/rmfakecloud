@@ -565,6 +565,10 @@ page.set_viewport_size({"width": 375, "height": 812})
 page.wait_for_timeout(300)
 tab_edge = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tablet-tabs a')].map((a) => a.getBoundingClientRect().right))")
 check(tab_edge <= 375, "at 375 px the five tabs fit the screen: the last ends at %s px" % tab_edge)
+page.set_viewport_size({"width": 320, "height": 700})
+page.wait_for_timeout(300)
+tab_edge_320 = page.evaluate("() => Math.max(...[...document.querySelectorAll('.tablet-tabs a')].map((a) => a.getBoundingClientRect().right))")
+check(tab_edge_320 <= 320, "at 320 px, the smallest phones, the five tabs still fit: the last ends at %s px" % tab_edge_320)
 page.set_viewport_size({"width": 1280, "height": 800})
 # in a list every state sits in one column at the right edge and every row's buttons end at one line left of it, on the
 # row's middle

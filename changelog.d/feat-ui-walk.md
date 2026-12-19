@@ -10,3 +10,4 @@
 - The dark look is darker, a deep near-black grey with cards one step lighter.
 - Settings, Connections and the other one-column pages are a little wider.
 - The look button says Auto while it follows the device, instead of an icon.
+- On the smallest phones, 320 px wide, the five tablet tabs fit the screen.

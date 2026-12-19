@@ -490,6 +490,13 @@ input[type="radio"] {
   }
 }
 
+/* the smallest phones: the five tabs still fit */
+@media (max-width: 350px) {
+  .tablet-tabs a {
+    padding: var(--s-2) 6px;
+  }
+}
+
 /* as wide as the page under them */
 .doc-tabs:has(+ .ob),
 .tablet-frame:has(+ .ob) {
