@@ -599,6 +599,27 @@ main.main {
   padding: 2rem 2rem 4rem;
 }
 
+/* text from the server (a name, an error, an address, a path, a log line) never makes a page wider than the window:
+   it breaks where it must, and code and tables scroll inside their own box */
+.page,
+.tablet-frame,
+.doc-tabs,
+main.gl,
+dialog {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.page pre,
+dialog pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.page table {
+  max-width: 100%;
+}
+
 .page.narrow {
   max-width: 40rem;
 }
@@ -726,10 +747,10 @@ button.name-cell {
   max-width: 100%;
 }
 
+/* a name from the server: it wraps, a long one anywhere, rather than widen its table */
 .name-cell span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .name-cell .icon-svg {

@@ -47,16 +47,19 @@ export function PageHead({ title, lead, children }) {
 // folder row: the whole row opens a page and ends in a chevron. With `onClick` and no `to` the whole row is a button.
 // `lead`: controls before the icon and title (the check box and star of a list to choose from), only on a row that is
 // neither a link nor a button, since a control can not sit inside one.
-// A row's icon: a kit icon in its tile, or one of the owner's projects' own icons (Brand) in its place.
-const RowIcon = ({ name }) => (isBrand(name)
-  ? <span className="ri brand"><Brand name={name} /></span>
-  : <span className="ri"><Icon name={name} /></span>);
+// A row's icon: a kit icon in its tile, or one of the owner's projects' own icons (Brand) in its place. `thumb` draws
+// a document's tile instead: "paper" a page (36 by 44, the paper colour), "folder" a square one; its icon is optional.
+const RowIcon = ({ name, thumb }) => (thumb
+  ? <span className={cx("ri thumb", thumb)}>{name && <Icon name={name} />}</span>
+  : isBrand(name)
+    ? <span className="ri brand"><Brand name={name} /></span>
+    : <span className="ri"><Icon name={name} /></span>);
 
-export function Row({ lead, icon, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
+export function Row({ lead, icon, thumb, title, sub, who, meta, children, to, onClick, keep, className, ...rest }) {
   const inner = (
     <>
       {lead && <span className="lead">{lead}</span>}
-      {icon && <RowIcon name={icon} />}
+      {(icon || thumb) && <RowIcon name={icon} thumb={thumb} />}
       <div className="main">
         {who && <div className="who">{who}</div>}
         <div className="t">{title}</div>

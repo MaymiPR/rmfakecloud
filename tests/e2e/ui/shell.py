@@ -6,6 +6,8 @@
 page.goto(base + "/design")
 page.wait_for_selector("h1:has-text('Components')", timeout=15000)
 check(page.locator(".k-tile").count() == 4, "the component page shows the four tiles")
+thumbs = page.evaluate("() => [...document.querySelectorAll('[data-thumbs] .ri.thumb')].map((e) => [e.classList.contains('paper') ? 'paper' : 'folder', Math.round(e.getBoundingClientRect().width), Math.round(e.getBoundingClientRect().height)])")
+check(thumbs == [["folder", 36, 36], ["paper", 36, 44]], "a document's row has its tile: a folder 36 square, a page 36 by 44: %s" % thumbs)
 # groups that open one at a time: the one that needs you is open, a press opens another and closes it, a second press
 # closes that one; a closed group's state stays on its one line; the projects' own icons stand in a row's tile
 folds = page.locator("[data-folds]")
@@ -268,3 +270,20 @@ check([t.split("\n")[0].strip() for t in places][:4] == ["Tablet", "Documents", 
       "at 900 px the four places are all on screen and the update is still there, by its name: %s" % places)
 page.set_viewport_size({"width": 1280, "height": 800})
 page.unroute("**/ui/api/admin/updates")
+# text from the server never widens a page: a 200-character word in every name, line and value still leaves no page
+# scrolling sideways, on a phone or in a half-screen window (code and tables scroll inside their own box)
+long_text = """() => { const w = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT); const ns = [];
+  while (w.nextNode()) if (w.currentNode.textContent.trim() && !w.currentNode.parentElement.closest('button, .btn, .k-chip, nav, label, option, th, select, [role=tab], .k-label, .lead, td.num, td.tight')) ns.push(w.currentNode);
+  for (const n of ns) n.textContent += ' ' + 'W'.repeat(200);
+  const m = document.querySelector('main'); return m.scrollWidth - m.clientWidth; }"""
+long_wide = {}
+for long_path in ("/settings/users", "/settings/server", "/connections", "/documents", "/glance"):
+    for w in (390, 800):
+        page.set_viewport_size({"width": w, "height": 700})
+        page.goto(base + long_path)
+        page.wait_for_timeout(1200)
+        wide = page.evaluate(long_text)
+        if wide > 0:
+            long_wide["%s at %d" % (long_path, w)] = wide
+check(long_wide == {}, "a 200-character word from the server makes no page scroll sideways: %s" % long_wide)
+page.set_viewport_size({"width": 1280, "height": 800})

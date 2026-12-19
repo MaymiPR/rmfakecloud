@@ -33,7 +33,16 @@ const ORDER = {
 const VERBS = { add: "Install", remove: "Remove", upgrade: "Update" };
 const DONE = { add: "installed", remove: "removed", upgrade: "updated" };
 
-function shown(r) { return r.title || r.name; }
+// The parts mods stand on, by the community's names, each with one plain line (docs/design/notes.html, Decisions)
+const PARTS = {
+  xovi: ["xovi", "The mod loader"],
+  appload: ["AppLoad", "The launcher for mod apps"],
+  "qt-resource-rebuilder": ["qt-resource-rebuilder", "UI changes from qmd files"],
+  vellum: ["Vellum", "The mod installer"],
+};
+function shown(r) { return (!isItem(r) && PARTS[r.name]?.[0]) || r.title || r.name; }
+// a row's one line: a part's plain line, else what the mod says of itself
+const line = (r) => (!isItem(r) && PARTS[r.name]?.[1]) || r.description;
 const isItem = (r) => r.source === "homecloud";
 const isOld = (r) => r.status === "unmaintained" || r.status === "deprecated";
 const onTablet = (r) => !["none", "unknown", "unavailable"].includes(r.state);
@@ -308,6 +317,7 @@ function Preview({ r, tablet, starred, onStar, onDeveloper, onDone }) {
         </div>
         <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />
       </div>
+      {!isItem(r) && PARTS[r.name] && <p className="muted">{PARTS[r.name][1]}</p>}
       <p>{r.description}</p>
       <div className="mods-pv-acts">
         {installable(r) && act("add", "Install", "primary")}
@@ -370,7 +380,7 @@ function ModRow({ r, chosen, onChoose, starred, onStar, open, onOpen }) {
         {isItem(r) ? <span className="mods-nobox" /> : <Star on={starred} onChange={(on) => onStar(r.name, on)} label={`Star ${shown(r)}`} />}
       </>}
       title={isItem(r) ? shown(r) : <button type="button" className="mods-name" aria-label={`Preview ${shown(r)}`} onClick={() => onOpen(r)}>{shown(r)}</button>}
-      sub={r.repair ? `${r.description} A software update took its files: repair it on the Tools tab.` : r.description}
+      sub={r.repair ? `${line(r)} A software update took its files: repair it on the Tools tab.` : line(r)}
       meta={<>
         {r.state === "unavailable" && <Tag>Not available here</Tag>}
         {r.repair && <Tag kind="warn">Needs repair</Tag>}
@@ -440,7 +450,7 @@ export default function Mods() {
       .filter((r) => !kind || (r.categories || []).includes(kind))
       // what is on the tablet always shows; of the rest, what fits it and is still kept up, unless asked otherwise
       .filter((r) => onTablet(r) || ((!fitOnly || r.fits) && (!hideOld || !isOld(r))))
-      .filter((r) => !q || `${r.name} ${shown(r)} ${r.description} ${r.author || ""} ${(r.categories || []).join(" ")}`.toLowerCase().includes(q))
+      .filter((r) => !q || `${r.name} ${shown(r)} ${line(r)} ${r.description} ${r.author || ""} ${(r.categories || []).join(" ")}`.toLowerCase().includes(q))
       .sort((a, b) => ORDER[order](a, b) || a.name.localeCompare(b.name));
   }, [tablet, view, developer, kind, fitOnly, hideOld, search, order, starred]);
 

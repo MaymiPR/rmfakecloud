@@ -61,6 +61,14 @@ export default function Design() {
         <Fold title="Other versions" sub="3 you can install"><p className="muted">Inside the fold.</p></Fold>
       </Group>
 
+      <Label>Documents</Label>
+      <div data-thumbs>
+        <Group>
+          <Row thumb="folder" icon="folder" title="Recipes" sub="Folder · 12 documents" />
+          <Row thumb="paper" icon="note" title="Meeting notes" sub="Notebook · 4 pages · Yesterday" />
+        </Group>
+      </div>
+
       <Label>Groups that open one at a time</Label>
       <div data-folds>
         <Folds items={[
