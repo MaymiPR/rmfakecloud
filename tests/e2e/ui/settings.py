@@ -52,7 +52,7 @@ page.wait_for_selector("tr:has-text('guest')", timeout=15000)
 # on a phone a row that opens a page keeps its chevron on its own line, beside its words
 page.set_viewport_size({"width": 375, "height": 812})
 page.goto(base + "/settings")
-nav_row = page.locator("a.k-row", has_text="Your account")
+nav_row = page.locator("a.k-row", has=page.locator(".t", has_text=re.compile("^Your account$")))
 nav_row.wait_for(timeout=15000)
 row_box, chev_box = nav_row.bounding_box(), nav_row.locator(".k-chev").bounding_box()
 check(chev_box["y"] < row_box["y"] + row_box["height"] / 2 and chev_box["x"] > row_box["x"] + row_box["width"] - 60,
