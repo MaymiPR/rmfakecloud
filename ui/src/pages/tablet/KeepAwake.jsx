@@ -1,17 +1,18 @@
 // The Keep awake row of the Tools tab: the tablet's own mod, rmKeepAwake. Installed, a switch shows what the tablet
-// says, with what holds it awake; not installed, the row says what it does and opens the Mods tab to install it; after
+// says, with what holds it awake; not installed, the row says what it does and offers Install, through the link; after
 // a software update that broke its service, the row offers Repair. The switch is the tablet's answer, read after the
-// command, never what was asked.
+// command, never what was asked. While this server has no release of it to install, the row says so and offers nothing.
 import { useEffect, useState } from "react";
 import { Action } from "../../ui/action";
-import { Button, LinkButton, Row, Status, Switch } from "../../ui/kit";
+import { Button, Row, Status, Switch } from "../../ui/kit";
 import { toast, reason } from "../../ui/toast";
-import { tabletPath } from "../../routes";
-import { keepAwake, repairKeepAwake, setKeepAwake } from "../../services/keepawake.api";
+import { installKeepAwake, keepAwake, repairKeepAwake, setKeepAwake } from "../../services/keepawake.api";
 
 const BATTERY = "The tablet stays unlocked and uses battery while this is on.";
 const WHAT = "Keeps the tablet from sleeping, for reading or while a timer runs.";
 const HOLDERS = { paprika: "a Paprika timer" };
+
+const NOT_RELEASED = /not released yet/i;
 
 const clock = (unix) => new Date(unix * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -24,7 +25,7 @@ export function holdWords(s) {
   return `Held by ${who}${s.until > 0 ? ` until ${clock(s.until)}` : ""}.`;
 }
 
-export default function KeepAwake({ device, busy, name }) {
+export default function KeepAwake({ device, link, busy, name }) {
   const id = device.id;
   const [s, setS] = useState(null);
   const [failed, setFailed] = useState("");
@@ -45,6 +46,10 @@ export default function KeepAwake({ device, busy, name }) {
     }
   };
 
+  // this server's pin for the piece: empty while Keep awake has no release here
+  const piece = link?.pieces?.keepawake;
+  const unreleased = (piece && !piece.pinned) || NOT_RELEASED.test(failed);
+  if (unreleased && !s?.installed) return <Row icon="sun" title="Keep awake" sub={`${WHAT} Keep awake is not released yet.`} />;
   if (failed) {
     return (
       <Row icon="sun" title="Keep awake" sub={`Could not read it: ${failed}`}>
@@ -56,7 +61,14 @@ export default function KeepAwake({ device, busy, name }) {
   if (!s.installed) {
     return (
       <Row icon="sun" title="Keep awake" sub={`${WHAT} Install Keep awake to use this.`} meta={<Status mood="none">Not installed</Status>}>
-        <LinkButton to={`${tabletPath(id, "mods")}?add=rmkeepawake`} small>Install</LinkButton>
+        <Action spec={{
+          title: `Install Keep awake on ${name}?`, does: `Puts the Keep awake mod on the tablet, with its switch off. ${BATTERY}`,
+          tablet: "No restart. A few seconds.", go: "Install", steps: ["Installing Keep awake"],
+          run: () => installKeepAwake(id).then(read).then(() => ({ done: "Keep awake installed", sub: "Turn its switch on when you want it." })),
+          failed: (e) => (NOT_RELEASED.test(reason(e)) ? "Keep awake is not released yet." : `Could not install Keep awake: ${reason(e)}`),
+        }}>
+          {(press) => <Button small disabled={busy} onClick={press}>Install</Button>}
+        </Action>
       </Row>
     );
   }

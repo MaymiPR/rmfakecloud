@@ -310,8 +310,9 @@ check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync n
       "the Tools tab opens on the health check, then Syncing with Sync now and Reconnect for after a software update")
 check(tab.locator(".k-label").all_text_contents() == ["Link to this server", "Extras from this server", "On the tablet"], "with nothing read on the tablet, three groups: %s" % tab.locator(".k-label").all_text_contents())
 # Keep awake: the tablet's own mod. Installed, a switch shows the tablet's answer and what holds it; a press sends the
-# switch and shows the line the tablet gives back. Not installed, the row says what it does and opens the Mods tab;
-# after a software update, Repair asks first and restarts nothing
+# switch and shows the line the tablet gives back. Not installed, the row says what it does and Install asks first;
+# with no release on this server it says so and offers nothing; after a software update, Repair asks first. Neither
+# restarts anything
 awake_now = {"installed": True, "version": "0.1.0", "repair": False, "switch": "off", "holding": True, "reasons": ["paprika"], "until": 1766150000}
 awake_calls = []
 def answer_awake(r):
@@ -320,12 +321,12 @@ def answer_awake(r):
     if r.request.method == "PUT":
         awake_now.update({"switch": "on" if sent["on"] else "off", "reasons": ["switch", "paprika"] if sent["on"] else ["paprika"]})
     if r.request.method == "POST":
-        awake_now["repair"] = False
+        awake_now.update({"repair": False, "installed": True, "version": "0.1.0"})
         r.fulfill(status=200, content_type="application/json", body="{}")
         return
     r.fulfill(status=200, content_type="application/json", body=json.dumps(awake_now))
 page.route("**/ui/api/tablets/*/keep-awake", answer_awake)
-page.route("**/ui/api/tablets/*/actions/repair-keepawake", answer_awake)
+page.route("**/ui/api/tablets/*/actions/*-keepawake", answer_awake)
 tab = folder("Tools")
 awake = TOOLS_ROW("Keep awake")
 awake.get_by_role("switch", name="Keep awake").wait_for(timeout=15000)
@@ -336,19 +337,31 @@ page.wait_for_function("() => { const s = document.querySelector('.tools-tab inp
 check(awake_calls[-1] == ("PUT", device + "/keep-awake", {"on": True}) and "On." in awake.inner_text(), "the switch sends on, and shows the tablet's answer: %s" % awake_calls[-1:])
 awake_now.update({"installed": False, "version": "", "switch": "off", "holding": False, "reasons": [], "until": 0})
 tab = folder("Tools")
-awake.get_by_role("link", name="Install").wait_for(timeout=15000)
-check("Install Keep awake to use this" in awake.inner_text() and awake.get_by_role("switch").count() == 0 and awake.get_by_role("link", name="Install").get_attribute("href") == "/tablet/%s/mods?add=rmkeepawake" % device,
-      "without the mod, Keep awake says what it does and opens the Mods tab to install it")
+awake.get_by_role("button", name="Install").wait_for(timeout=15000)
+check("Install Keep awake to use this" in awake.inner_text() and awake.get_by_role("switch").count() == 0, "without the mod, Keep awake says what it does and offers Install")
+awake.get_by_role("button", name="Install").click()
+asked = page.locator("dialog[open]")
+check("No restart" in asked.inner_text() and "stays unlocked and uses battery" in asked.inner_text() and not any(m == "POST" for m, _, _ in awake_calls),
+      "Install asks first, says it restarts nothing and that the tablet stays unlocked while on, and sends nothing yet")
+asked.get_by_role("button", name="Install").click()
+awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
+check([u for m, u, _ in awake_calls if m == "POST"] == [device + "/actions/install-keepawake"], "confirmed, Install runs install-keepawake once and the switch shows: %s" % awake_calls[-2:])
+awake_now.update({"installed": False, "version": ""})
+mine.setdefault("pieces", {})["keepawake"] = {"state": "none", "installed": "", "pinned": ""}
+tab = folder("Tools")
+awake.get_by_text("Keep awake is not released yet.").wait_for(timeout=15000)
+check(awake.get_by_role("button").count() == 0, "with no release on this server, Keep awake says so and offers nothing")
+mine["pieces"].pop("keepawake")
 awake_now.update({"installed": True, "version": "0.1.0", "repair": True})
 tab = folder("Tools")
 awake.get_by_role("button", name="Repair").click()
 asked = page.locator("dialog[open]")
-check("No restart" in asked.inner_text() and not any(m == "POST" for m, _, _ in awake_calls), "Repair asks first, says it restarts nothing, and sends nothing yet")
+check("No restart" in asked.inner_text() and [m for m, _, _ in awake_calls].count("POST") == 1, "Repair asks first, says it restarts nothing, and sends nothing yet")
 asked.get_by_role("button", name="Repair").click()
 awake.get_by_role("switch", name="Keep awake").wait_for(timeout=10000)
-check([u for m, u, _ in awake_calls if m == "POST"] == [device + "/actions/repair-keepawake"], "confirmed, Repair runs repair-keepawake once and the switch is back: %s" % awake_calls[-2:])
+check([u for m, u, _ in awake_calls if m == "POST"][-1:] == [device + "/actions/repair-keepawake"], "confirmed, Repair runs repair-keepawake and the switch is back: %s" % awake_calls[-2:])
 page.unroute("**/ui/api/tablets/*/keep-awake")
-page.unroute("**/ui/api/tablets/*/actions/repair-keepawake")
+page.unroute("**/ui/api/tablets/*/actions/*-keepawake")
 tab = folder("Tools")
 check("command" not in tab.inner_text().lower(), "the Tools tab never says command")
 # Sync now: the server tells the tablet to sync, with no dialog; an asleep one is said so

@@ -263,7 +263,7 @@ function ToolsTab({ device, link, busy, name, state, onLinks }) {
 
       <Label>On the tablet</Label>
       <Group>
-        {current && <KeepAwake device={device} busy={busy} name={name} />}
+        {current && <KeepAwake device={device} link={link} busy={busy} name={name} />}
         {current && (
           <Row icon="sleep" title="Sleep screen" sub="Your own picture while it sleeps.">
             <Action spec={{ title: "Use its own sleep screen?", does: "Your picture goes; the tablet's own comes back.", tablet: restarts(name), restart: true, go: "Use its own", run: () => then(act(id, "sleep-screen-reset").then(() => ({ done: "Its own sleep screen again" }))), waitOn: { device: id, action: "sleep-screen-reset", args: {} } }}>
