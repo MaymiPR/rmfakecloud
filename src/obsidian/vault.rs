@@ -63,6 +63,15 @@ impl Pieces {
         Some(piece.clone())
     }
 
+    /// Lets the pieces go, so that the next read fetches them from the vault.
+    fn forget(&mut self, ids: &[String]) {
+        for id in ids {
+            if let Some((gone, _)) = self.held.remove(id) {
+                self.bytes -= gone.len();
+            }
+        }
+    }
+
     fn put(&mut self, id: String, piece: String) {
         self.used += 1;
         self.bytes += piece.len();
@@ -603,6 +612,15 @@ impl Vault {
             out.extend(b64().decode(p.trim())?);
         }
         Ok(out)
+    }
+
+    /// A file as the vault holds it now: its document and every piece fetched again, none taken from what this
+    /// server remembers. For reading back what was just written.
+    pub async fn read_back(&self, path: &str) -> Result<Option<(Entry, Vec<u8>)>> {
+        let Some(e) = self.find(path).await?.filter(|e| !e.deleted) else { return Ok(None) };
+        self.chunks.lock().unwrap().forget(&e.children);
+        let data = self.read(&e).await?;
+        Ok(Some((e, data)))
     }
 
     /// The current document of a path, if any.

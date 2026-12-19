@@ -58,9 +58,13 @@ deletes or disconnects asks first.
 | Kept for you | What no longer syncs, with **Sync again**; the vault's trash with **Restore**, and **Empty** |
 | Advanced | The database; an address called after every good sync, at most once a minute (an [Uptime Kuma](https://github.com/louislam/uptime-kuma) push monitor, for example); **Recent activity**; **Disconnect**. The database and that address may be in the server's own network only for an administrator's account, or when `RM_OUTBOUND_ALLOW` names the host ([CONFIGURATION.md](../CONFIGURATION.md)) |
 
-Every setting is written to the rMObsidian plugin's settings file in the vault (`reMarkable/rMObsidian settings.json`),
-and the status to `reMarkable/rMObsidian status.json`, so the plugin, when installed, shows and changes the same
-settings from inside Obsidian. The plugin is not needed.
+Every setting is written to the rmObsidian plugin's settings file in the vault (`reMarkable/rmObsidian settings.json`),
+and the status to `reMarkable/rmObsidian status.json`, so the plugin, when installed, shows and changes the same
+settings from inside Obsidian. The plugin is not needed. Both files are found whatever the case of their names. One
+still named `rMObsidian`, from before the project's rename, gets the new name once. A vault that ignores case (LiveSync's
+default) renames that file in place. A vault that keeps case gets a copy under the new name, and the old file is removed
+once the copy reads back. When that vault holds both files with different settings, the newer one is used and the other
+is kept as `reMarkable/rmObsidian settings.json.bak` (`.bak.2` and on when one is there already).
 
 A pass runs when a reMarkable syncs, a few seconds after the vault changes, and every two minutes. A note is sent once
 it has been still for 10 seconds, an edited page note after 3 seconds.
