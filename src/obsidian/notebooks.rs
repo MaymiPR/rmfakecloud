@@ -509,7 +509,7 @@ impl Engine {
                     };
                     if summary.is_some() {
                         if info.clock_from.is_none() || base_text != info.text {
-                            info.before = Some(base_text.clone());
+                            info.before = Some(base_text);
                             info.clock_from = Some(clock_was);
                         }
                         info.clock_to = Some(clock_now);

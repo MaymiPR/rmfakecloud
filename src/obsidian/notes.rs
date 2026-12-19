@@ -60,8 +60,8 @@ impl Engine {
         let paths: Vec<String> = self.index.keys().cloned().collect();
         let none = HashMap::new();
         let p = mdpdf::prepare(&text, &mdpdf::Files { paths: &paths, data: &none }, parent_of(rel));
-        let mut h = text.clone();
-        let mut used = p.used.clone();
+        let mut h = text;
+        let mut used = p.used;
         used.sort();
         used.dedup();
         let mut shown = Vec::new();
@@ -804,7 +804,7 @@ impl Engine {
             let words = |p: &str| p.split('\n').map(key).collect::<Vec<_>>().join("\n");
             let target: Vec<char> = words(&text).chars().collect();
             let near = |p: &str| super::difflib::ratio(&words(p).chars().collect::<Vec<_>>(), &target);
-            let mut candidates = bases.clone();
+            let mut candidates = bases;
             candidates.push(wrote.clone());
             // the newest of equals
             let mut best = candidates.last().unwrap().clone();

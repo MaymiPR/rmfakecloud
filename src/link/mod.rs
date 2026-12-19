@@ -2050,7 +2050,7 @@ impl Links {
 
     /// First contact: connects without a pin, keeps the tablet's host key to be pinned and makes this server's key.
     /// Nothing is written on the tablet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub async fn probe(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
         self.probe_by(device, address, "").await
     }
@@ -2129,7 +2129,7 @@ impl Links {
     /// allow it (none auth), the dispatcher and the key are written as linking writes them, and the link's own SSH
     /// port on the tailnet (2222) is started; its host key is pinned there, over the tailnet, which only that node
     /// answers, and every later connection uses the key alone.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub async fn link_tailscale(&self, device: &str, address: &str) -> Result<LinkInfo, LinkError> {
         self.link_tailscale_by(device, address, "", &|_| {}, &|| Ok(())).await
     }
@@ -2540,8 +2540,6 @@ impl Links {
     /// (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`, at most 64 bytes), "all" for vellum-upgrade only, or "" for vellum-state.
     /// Anything else is Refused before a connection is made. The dispatcher's output comes back as it is; its last
     /// line says Vellum's exit code (`code=`) and whether the interface runs (`ui=`).
-    // the package manager (src/mods/) calls it; until it lands, only the tests do
-    #[allow(dead_code)]
     pub async fn vellum(&self, device: &str, action: &str, arg: &str) -> Result<Output, LinkError> {
         self.vellum_planned(device, action, arg, "").await
     }
@@ -2549,7 +2547,6 @@ impl Links {
     /// [`Links::vellum`] with the version the server planned for vellum-add or vellum-upgrade of one package (from
     /// dispatcher 61): another version installed is taken back on the tablet (`code=7`). vellum-log reads the last
     /// run's output and whether it still goes.
-    #[allow(dead_code)]
     pub async fn vellum_planned(&self, device: &str, action: &str, arg: &str, version: &str) -> Result<Output, LinkError> {
         let word = |w: &str| !w.is_empty() && w.len() <= 64 && w.as_bytes()[0].is_ascii_alphanumeric() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
         // vellum-del takes one name, or several joined by commas (none empty, none all)

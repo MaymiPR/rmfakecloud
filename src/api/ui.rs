@@ -116,7 +116,8 @@ impl LoginLimits {
     }
 }
 
-fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
+/// A refusal as the web ui reads it: `{"error": msg}` with `code`.
+pub(crate) fn err_json(code: StatusCode, msg: impl std::fmt::Display) -> Response {
     (code, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 

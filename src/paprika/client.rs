@@ -166,12 +166,8 @@ impl Client {
         };
         *self.token.lock().unwrap() = Some(token.to_string());
         if let Some(f) = &self.token_file {
+            // write_atomic makes it 0600
             let _ = crate::storage::write_atomic(f, token.as_bytes());
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600));
-            }
         }
         Ok(())
     }

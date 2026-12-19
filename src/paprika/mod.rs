@@ -113,10 +113,7 @@ fn pace(value: u64, least: u64) -> u64 {
     }
 }
 
-fn sha256(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(s.as_bytes()))
-}
+use crate::util::sha256_hex as sha256;
 
 pub struct Runner {
     uid: String,
@@ -480,12 +477,8 @@ impl Manager {
     fn save_config(&self, uid: &str, c: &Config) -> anyhow::Result<()> {
         let dir = self.dir(uid)?;
         std::fs::create_dir_all(&dir)?;
+        // write_atomic makes it 0600
         crate::storage::write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(c)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir.join("config.json"), std::fs::Permissions::from_mode(0o600));
-        }
         if let Some(r) = self.runner(uid) {
             *r.cfg.lock().unwrap() = c.clone();
         }
@@ -941,9 +934,7 @@ async fn tablet_post(State(app): State<S>, Path(path): Path<String>, headers: He
 
 // ---------------------------------------------------------------- the web ui
 
-fn err(code: StatusCode, msg: impl std::fmt::Display) -> Response {
-    (code, Json(json!({ "error": msg.to_string() }))).into_response()
-}
+use crate::api::ui::err_json as err;
 
 /// The address the app on the reMarkable is given: its `url`.
 fn app_url(app: &S) -> String {

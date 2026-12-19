@@ -179,10 +179,7 @@ fn request_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..6].to_string()
 }
 
-fn sha256(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(s.as_bytes()))
-}
+use crate::util::sha256_hex as sha256;
 
 impl Manager {
     pub fn new(st: Arc<crate::storage::Storage>, hub: Arc<crate::hub::Hub>, db: Arc<crate::db::Db>) -> Arc<Manager> {
@@ -201,12 +198,8 @@ impl Manager {
     fn save_config(&self, uid: &str, c: &Config) -> anyhow::Result<()> {
         let dir = self.dir(uid)?;
         std::fs::create_dir_all(&dir)?;
+        // write_atomic makes it 0600
         crate::storage::write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(c)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir.join("config.json"), std::fs::Permissions::from_mode(0o600));
-        }
         Ok(())
     }
 
@@ -451,9 +444,7 @@ async fn carry_out_held(r: &Runner, hub: &crate::hub::Hub, e: &mut Engine) {
 
 // ---------------------------------------------------------------- the web ui
 
-fn err(code: StatusCode, msg: impl std::fmt::Display) -> Response {
-    (code, Json(json!({ "error": msg.to_string() }))).into_response()
-}
+use crate::api::ui::err_json as err;
 
 fn host_of(uri: &str) -> String {
     uri.split("://").nth(1).unwrap_or(uri).split('/').next().unwrap_or("").rsplit('@').next().unwrap_or("").to_string()

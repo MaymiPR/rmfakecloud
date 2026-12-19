@@ -1298,8 +1298,8 @@ pub struct Ask {
 }
 
 /// Whether an action of the link stops or restarts the interface, so the start guard's room counts for it; an
-/// unknown name counts. The package manager's queue asks it before it runs an action at its time.
-#[cfg_attr(not(test), allow(dead_code))]
+/// unknown name counts. The package manager's tests hold each Item's `restarts` to it.
+#[cfg(test)]
 pub fn restarts_interface(action: &str) -> bool {
     !matches!(
         Action::from_name(action),

@@ -736,8 +736,10 @@ async fn store_upload(app: &S, uid: &str, blob_id: &str, headers: &HeaderMap, bo
     let _w = app.hub.writing(uid);
     if blob_id == ROOT_BLOB {
         let bytes = axum::body::to_bytes(body, 4096).await.map_err(|_| status(StatusCode::BAD_REQUEST))?;
-        check_device_root(app, uid, String::from_utf8_lossy(&bytes).trim())?;
-        return app.st.store_root(uid, String::from_utf8_lossy(&bytes).trim().as_bytes(), generation).map_err(|e| {
+        let text = String::from_utf8_lossy(&bytes);
+        let root = text.trim();
+        check_device_root(app, uid, root)?;
+        return app.st.store_root(uid, root.as_bytes(), generation).map_err(|e| {
             if is_blob_err(&e, |b| matches!(b, BlobError::WrongGeneration(_))) {
                 status(StatusCode::PRECONDITION_FAILED)
             } else {
