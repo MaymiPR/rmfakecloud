@@ -35,6 +35,7 @@ pub fn routes() -> Router<S> {
         .route("/ui/api/tablets/{device}/files/folder", post(files_mkdir))
         .route("/ui/api/tablets/{device}/files/rename", post(files_rename))
         .route("/ui/api/tablets/{device}/tailnet/{what}", post(tailnet))
+        .route("/ui/api/tablets/{device}/keep-awake", get(keep_awake).put(keep_awake_set))
         .route("/ui/api/tablets/{device}/os", get(os_state))
         .route("/ui/api/tablets/{device}/os/check/{slot}", post(os_check))
         .route("/ui/api/tablets/{device}/os/done", post(os_done))
