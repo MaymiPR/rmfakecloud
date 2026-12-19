@@ -14,7 +14,7 @@ locked before its SSH greeting; a locked tablet that refuses SSH is asked to be 
 
 A tablet is linked before it is paired, so a new tablet needs no setup by hand.
 
-In the web ui, open **Devices** and choose **Add a tablet**. Its dialog has three steps:
+In the web ui, open **Settings**, **Devices and apps** and choose **Add a tablet**. Its dialog has three steps:
 
 1. **Link:** one of the ways under Link a tablet.
 2. **Pair:** the server writes its two interface patches (when xovi is there), a pairing code and the cloud proxy's
@@ -24,7 +24,7 @@ In the web ui, open **Devices** and choose **Add a tablet**. Its dialog has thre
    The token never leaves the tablet. Without xovi, the step shows the code to type.
 
 **Check:** the dialog waits on the last step and ends with **The tablet is paired**; the tablet then shows in
-**Devices** under its model's name and the link is the device's. Closed earlier, the tablet's page shows **Waiting
+**Devices and apps** under its model's name and the link is the device's. Closed earlier, the tablet's page shows **Waiting
 for the tablet** while the code works (5 minutes), and **Steps** opens the dialog again; Pair asked again meanwhile
 only writes a new code and restarts nothing. A code that runs out first leaves **Not paired yet**, with **Pair** for
 a new code and **Remove**.
@@ -35,7 +35,7 @@ its last word is that tag; the new key's own line and every line that is not a l
 
 ## Link a tablet
 
-In the web ui, open **Devices**, choose the tablet, then **Link**. The dialog offers three ways side by side, and a
+In the web ui, open **Settings**, **Devices and apps**, choose the tablet, then **Link**. The dialog offers three ways side by side, and a
 fourth under **Other ways**:
 
 - **Home network:** the tablet and this server on the same Wi-Fi. Type the tablet's address (under **Settings**,
@@ -131,15 +131,15 @@ that changed, links from the start.
 
 ## Actions
 
-A linked tablet's page in **Devices** is a header line (its name, model and software, and the link's state) and five
+A linked tablet's page (**Tablet**, its **Overview** tab) is a header line (its name, model and software, and the link's state) and five
 folders, each a page of its own with its own address, as the integrations' settings are: **Cloud** (**Sync now**,
 the patches with **Reinstall patches**, the cloud proxy, then each integration's token on the tablet with
 **Repair**, grouped as **Cloud connection**, **Obsidian** and **Paprika**), **Interface** (the reMarkable UI and the
 mods, each with **Restart**, the mods with **Stop**, the hash table with **Rebuild**, AppLoad, Vellum, the sleep
-screen with **Choose**, and the optional pieces with **Choose**), **OS**
+screen with **Choose**, and the **Extras** with **Choose**), **Software**
 (the **Automatic updates** switch, the software, a waiting update, the boot slot), **Tools** (the **Keep awake**
 switch, **Settings**,
-**Backups**, **Files**, **Check OS**, the system partition mods with **Re-enable**, xovi-extensions with **Debug**,
+**Files**, **Check software**, the system partition mods with **Re-enable**, xovi-extensions with **Debug**,
 Vellum with **Uninstall**) and **Manage** (name, model and id, **Over Tailscale**, **Unlink**,
 **Unpair**). Each folder's row says its worst row's state (red over yellow over green) in a few words. Every row is
 its name with at most one line, then its action, then its state in one column at the right, so the states line
@@ -152,7 +152,7 @@ The page reads the tablet as it opens and every 15 seconds while it is in view, 
 button beside **Linked** reads it at once. The server reaches the tablet for these reads at most every 20 seconds,
 leaves one that does not answer alone for longer each time (up to 5 minutes, shown as **Not reachable**), never
 while an action holds it, and logs a read only when the link's state changes. **Link again** shows when the tablet
-no longer takes the server's key. Every action refreshes the page when it ends; the **Devices** list and the
+no longer takes the server's key. Every action refreshes the page when it ends; the **Devices and apps** list and the
 **On the tablet** rows of the integrations stay current the same way, from what the server last read.
 
 These reads only read: the dispatcher's `system` action reads `/etc/os-release`, `rootdev --active` and
@@ -172,10 +172,10 @@ Each action first says what it reads and writes, and runs only once that is conf
 | Action | What it does |
 |---|---|
 | **Pair** | For a tablet added with **Add a tablet**: the patches and their `config.qml`, a pairing code into `/home/root/.config/homecloud/pair-code`, the cloud proxy's installer, then the installer run (below) |
-| **Re-apply** | Runs the cloud proxy's installer again, after a software update replaced the hosts file and the trust store |
+| **Reconnect** | Runs the cloud proxy's installer again, after a software update replaced the hosts file and the trust store |
 | **Sync now** (Cloud) | Not a link action: the server sends the tablet the push it sends after any change made elsewhere, over the tablet's open notification socket, and the tablet syncs. An asleep tablet has no socket open, so it is told so and syncs as it wakes. Nothing is asked first, since nothing on the tablet changes |
 | **Restart** (Interface, the reMarkable UI or the mods) | Starts the interface again through xovi's start when the tablet has xovi, so the mods load, else through systemd. Refused while the interface fails by itself. Each start counts against the tablet's own limit, so it is asked first |
-| **Check OS** (Tools) | Not a link action: from what Vellum had at its last read and Vellum's package list, says for each installed package whether its version works on a software version typed in, another version does, or none does. Nothing on the tablet is read or changed |
+| **Check software** (Tools) | Not a link action: from what Vellum had at its last read and Vellum's package list, says for each installed package whether its version works on a software version typed in, another version does, or none does. Nothing on the tablet is read or changed |
 | **Stop** (Interface, the mods) | Starts the interface through xovi's stock start, without the mods, until its next restart; without xovi's stock start, through systemd. Under the guard, asked first, and refused while the interface fails by itself |
 | **Rebuild** (Interface, the hash table) | Runs qt-resource-rebuilder's `rebuild_hashtable` with the interface stopped and no input; the tablet asks for its passcode on its own screen. Its last 50 lines show in a dialog, then the interface starts with the mods |
 | **Choose** and **Reset** (Interface, the sleep screen) | Sends a PNG of at most 8 MiB with its sha256 to `/home/root/.homecloud/sleep-screen.png` and sets `SleepScreenPath` under `[General]` of xochitl.conf, a copy of the file kept first (named and pruned to the five newest as the other copies are) and the line changed while the interface is stopped; **Reset** takes the line and the picture away. Only that one line may differ, or nothing changes, and the picture before stays |
@@ -183,10 +183,10 @@ Each action first says what it reads and writes, and runs only once that is conf
 | **Debug** (Tools, xovi-extensions) | Runs xovi's `debug` start for 30 seconds with the interface stopped, shows its last 200 lines, then starts the interface with the mods |
 | **Uninstall** (Tools, Vellum) | Runs `vellum self uninstall -y`, or with **Remove the mods too** `vellum self uninstall --all -y`. Runs only on the owner's confirmed press, whose button names what goes |
 | **Install patches** | Writes this server's two interface patches (the Home cloud page with **Archive to server**, and pairing) into `/home/root/xovi/exthome/qt-resource-rebuilder/` and their own settings into `/home/root/.config/homecloud/config.qml` (0600): this server's address and a new token for the tablet, then asks whether to restart the interface, which loads them. The token is good for the Home cloud page and **Archive to server** only; the server keeps only its sha256, the one before stops working, it stops working when the tablet is removed from the account, and **Unlink** deletes the file |
-| **Fetch fonts** (**Users and server**, **Fonts and templates**, **From a tablet**) | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
+| **Fetch fonts** (**Settings**, **Users and server**, **Fonts and templates**, **From a tablet**) | Reads the tablet's interface (`/usr/bin/xochitl`, about 25 MB) into memory, takes the fonts out of its Qt resources and keeps each one typed text uses in this server's fonts folder, as **Users and server**, **Fonts and templates** does; the program itself is never written or logged. A program whose resources are laid out otherwise is refused. Nothing on the tablet changes |
 | **Fetch templates** (the same place) | Reads the tablet's page templates (`/usr/share/remarkable/templates/*.template`) and keeps each valid one in this server's templates folder, as **Users and server**, **Fonts and templates** does. Nothing on the tablet changes |
-| **Install triple-tap** (Interface, **Optional pieces**) | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
-| **Automatic updates** (OS, a switch) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed. The switch moves as soon as it is confirmed and holds there until a read of the tablet says the same; when the action fails it moves back and says why |
+| **Install triple-tap** (Interface, **Extras**) | Installs [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap) v1.1.1 (GPL-3.0): pressing the power button three times starts xovi again, so the mods come back. Its files are downloaded from the pinned commit, each checked against its sha256 by this server and again by the dispatcher, into `/home/root/xovi-tripletap/`; its own `enable.sh` then copies `/etc/systemd/system/xovi-tripletap.service` and enables it, Vellum's mount-restore makes the system partition read-only again, and xovi's start loads the mods. The tablet's page shows its version once installed |
+| **Automatic updates** (Software, a switch) | Keeps a copy of `/home/root/.config/remarkable/xochitl.conf` in `/home/root/.homecloud/backup/` (the five newest stay), then stops the interface under the guard, writes the file with only its `AutoUpdate=` line under `[General]` changed (beside it, then renamed over it, after what the interface wrote on its way out; refused before anything stops when the file has no `[General]`), stops or starts `update-engine.service`, reads both back, and starts the interface again through xovi's start. The interface keeps its settings in memory, so it shows the new value only once it starts again; a change the file did not keep puts the copy back. Refused while the interface fails by itself. Nothing is disabled or enabled, so `/etc` is not written: the line lasts, and the service runs again after the tablet restarts, as with the tablet's own switch. It runs only on the owner's press, once confirmed. The switch moves as soon as it is confirmed and holds there until a read of the tablet says the same; when the action fails it moves back and says why |
 | **Unpair** (Manage) | Not only a link action: the server revokes the device's token and every user token made from it, so the tablet's next request is refused and no sync brings the device back; only pairing again does. For a tablet linked here it then keeps a copy of `/home/root/.config/remarkable/xochitl.conf` (the five newest stay) and, when the file holds a `devicetoken` or `usertoken` line, stops the interface under the guard, takes those two lines away without reading their values and starts the interface again, so the tablet shows itself as not paired. A tablet that is not linked, or not reached, shows as disconnected at its next sync. The link and the tablet's backups stay |
 | **Keep awake** (Tools, a switch) | Keeps the tablet from going to sleep while it is on (see [Keep awake](#keep-awake)) |
 | **Unlink** | Takes the key off the tablet (see below) |
@@ -197,10 +197,10 @@ The cloud proxy's installer is a release of [ddvk/rmfakecloud-proxy](https://git
 downloads it from that release when the tablet does not have it, checks it against the sha256 pinned in
 [`src/link/proxy.rs`](../../src/link/proxy.rs), and the dispatcher checks the same sums before it keeps it as
 `/home/root/rmfakecloud/install.sh`. Neither this repository nor the image carries it. A server without internet
-says so, and the installer is put on the tablet by hand, as under **Set up from a computer** (**Devices**, **Other ways to connect**) in
+says so, and the installer is put on the tablet by hand, as under **Set up from a computer** (**Settings**, **Devices and apps**, **Other ways to connect**) in
 [Setup](setup.md).
 
-Pair and **Re-apply** run `/home/root/rmfakecloud/install.sh install <address>`, with the address the web ui is
+Pair and **Reconnect** run `/home/root/rmfakecloud/install.sh install <address>`, with the address the web ui is
 opened at; the dispatcher refuses an address the proxy answers for itself. It writes `/etc/hosts`, `/etc/systemd/system/rmfakecloud-proxy.service`,
 `/usr/local/share/ca-certificates/ca.crt` and the trust store in `/etc/ssl/certs/`, and restarts the interface; where
 Vellum is installed, `/home/root/.vellum/bin/mount-restore` then makes the system partition read-only again.
@@ -237,15 +237,19 @@ It stops the interface itself first: when it crashed on its way out, its unit is
 it is started as usual, and the action says so rather than failing. When the units cannot be masked, nothing
 restarts.
 
-One action runs on a tablet at a time: another one asked meanwhile is refused at once, and the page's link buttons
-wait while one runs. The tablet holds to this too, whichever server asks (dispatcher 33): every action that writes or
+One action runs on a tablet at a time: another one asked meanwhile is refused, and the refusal names what holds the
+tablet ("a backup runs on this tablet now"); the page's link buttons wait while one runs. A read of the tablet (Check
+link, the slots) holds it only briefly: a press made during one waits up to 30 seconds for it to end instead of being
+refused, the slots are read beside whatever holds the tablet, and the page's own reads answer what is known, with what
+holds the tablet, instead of a refusal. A read that does not end lets go of the tablet after 30 seconds (Check link
+after 60), and the log says which read it was. The tablet holds to this too, whichever server asks (dispatcher 33): every action that writes or
 stops the interface first takes `/run/homecloud-link.lock`, noted like the guard, and a second one exits 5 with nothing
 changed. A lock whose run is gone is taken over by renaming a fresh lock onto it and reading it back (dispatcher
 41), so of two runs that take it over at once only one goes on. Reads run beside it. When the tablet restarts in the middle of an action, the action says so, and the server checks
 the link again every 20 seconds for five minutes until the tablet is back.
 
 The Obsidian and Paprika pages install their clients on a linked tablet the same way, each from a row under **On
-the tablet**; a page whose user has no linked tablet says to link one in **Devices**.
+the tablet**; a page whose user has no linked tablet says to link one in **Settings**, **Devices and apps**.
 
 | Action | What it does |
 |---|---|
@@ -283,17 +287,17 @@ The owner's Rust tools take the place of the Go proxy and the shell triple-tap w
 proxy's `/home/root/rmfakecloud/proxy.yml` beside its program, which the Go installer never writes; triple-tap's
 program `/home/root/xovi-tripletap/xovi-tripletap`, which the shell version does not have) and reads its version from
 its `status` line. Its row says **Installed** at that version with no button, and the Go installer and the shell
-triple-tap never replace them. **Pair** and **Re-apply** keep the Rust proxy and only point it at this server, by its
+triple-tap never replace them. **Pair** and **Reconnect** keep the Rust proxy and only point it at this server, by its
 own `install` with this server's address: it writes `/etc/hosts`, its service and its certificate, and restarts the
 interface within the start limit. When that install fails midway, the dispatcher puts the address it passed on to
 before back by the same install, which writes the lasting copy on the system partition as well, and the page says so.
 Only a build this server pins (rmfakecloud-proxy-rs 1.0.0) is run that way; another
 build is refused untouched, and the page says to run its `uninstall` on the tablet and Pair again. **Install
 triple-tap** is refused where xovi-tripletap-rs is, by the server and again by the dispatcher. When its status line says `repair=needed` after a software update, the row (for
-triple-tap, its own row under **Optional pieces**) says to run the tool's own `repair` on the tablet.
+triple-tap, its own row under **Extras**) says to run the tool's own `repair` on the tablet.
 
-While an update waits, a small dot marks the tablet's row in **Devices** and the integration's entry under
-**Integrations**.
+While an update waits, a small dot marks the tablet's row in **Devices and apps** and the integration's entry under
+**Connections**.
 
 The link goes by the tablet's software version, not its model. The **Software** row says **Tested** on the versions
 the interface patches were built and checked on (3.29 today) and **Not tested** on any other. Only the pieces that
@@ -326,10 +330,10 @@ from a tablet or added in the web ui. Fetched from a tablet, they remember the s
 A link made by an older version of this server keeps its reads and **Fetch templates**; its **Link software** row
 says **Update**, and **Update** links the tablet again, which updates its dispatcher.
 
-## Optional pieces
+## Extras
 
-**Optional pieces** (in **Interface**) lists the pieces this server puts on the tablet itself, by the names the
-Integrations pages give them: **Triple-tap**, **Send to vault** (Obsidian), the **rMPaprika app** and **Convert**. Each
+**Extras** (in **Interface**) lists the pieces this server puts on the tablet itself, by the names the
+Connections pages give them: **Triple-tap**, **Send to vault** (Obsidian), the **rMPaprika app** and **Convert**. Each
 row has its state and its own button: **Install** when it is not there (grey, no fault), **Update** when this server
 pins a newer one, **Reinstall** when it was changed on the tablet, **Repair** when its token is refused (Send to vault
 and the rMPaprika app; it writes the token again and restarts the interface) and **Remove** where the link can take
@@ -344,23 +348,30 @@ installed by it. Triple-tap restarts the interface itself, so it goes last.
 
 The patches stay under **Cloud**: **Reinstall patches** reapplies the Home cloud patches only, the Home cloud page and
 pairing, with the page's `config.qml` and a new token. It never installs, repairs or updates an optional piece; the
-cloud proxy (hosts, service, certificate) is its own **Re-apply**.
+cloud proxy (hosts, service, certificate) is its own **Reconnect**.
 
 When a read finds the tablet on another software version than the last read did, and it has the patches or the cloud
-proxy, **Cloud** shows one line: **Software changed to** the new version, from the one before, with one **Re-apply**
+proxy, **Cloud** shows one line: **Software changed to** the new version, from the one before, with one **Reconnect**
 button. Nothing runs by itself. Its press, once confirmed, reinstalls the patches, then re-applies the cloud proxy,
 whose installer restarts the interface and so loads them; without the proxy, the interface restarts on its own step.
 The line stays until both are set up again, by it or by their own buttons, and goes when the tablet is back on the
 version it came from. A proxy that rmfakecloud-proxy-rs runs is left to its own repair.
 
+A restart into the other slot is the same on the same software: that slot's system has none of the cloud connection.
+Check link reads the running slot (`os-state`), and **Reboot** on the OS tab notes the slot it restarts into at once.
+**Cloud** then shows **Restarted into slot A** (or B), with one **Reconnect** button: it reinstalls the patches, then
+re-enables the system partition mods when the tablet has Vellum (Tailscale is one of them), then re-applies the cloud
+proxy. **Restart** alone brings the mods back, not the hosts entries, the proxy and its certificate. The line goes
+once they are set up again, or when the tablet runs from the slot it came from.
+
 ## Convert
 
-**Convert** (in **Interface**, **Optional pieces**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet
+**Convert** (in **Interface**, **Extras**) installs [rm-convert](../usage/convert.md), the converter that runs on the tablet
 itself, from this server's image: its program into `/home/root/rm-convert/rm-convert`, xovi's start hook into
 `/home/root/xovi/scripts/post-start/rm-convert.sh`, which runs it as a unit that is gone at the next boot, and the
 Convert entry into the qt-resource-rebuilder folder. The interface then restarts through xovi's start, which starts it.
 **Remove** deletes the three files, stops the unit and restarts the interface; the forms it kept stay. It needs the
-tablet's USB web interface on, and **Optional pieces** says so when it is off.
+tablet's USB web interface on, and **Extras** says so when it is off.
 
 ## Keep awake
 
@@ -401,6 +412,24 @@ again has none until the app on the tablet asks again. While one holds, **Tools*
 "Kept awake by a Paprika timer until" the time it ends. A tablet that is not linked, or not reachable, is not held, and
 nothing fails.
 
+## Safe to do now
+
+`GET /ui/api/tablets/<device>/readiness` says whether now is a good time for changes on one of the caller's tablets,
+in one plain sentence (`reason`), with what it is made of:
+
+- `busy`: a backup, a put back, a software install or another action that holds the tablet now, from the server's
+  own state. A read of the tablet is not counted: it ends within seconds.
+- `reachable`: one quiet read over the link, kept for 20 seconds, beside whatever holds the tablet and within 30
+  seconds. It runs `status` and, from dispatcher 75, `facts`: one line with the tablet's own battery and whether it
+  charges, its clock, the room under `/home/root` and the interface's starts in the last 10 minutes of this boot. It
+  reads only, takes no lock and writes nothing.
+- `restarts`: those starts and when fewer than 2 are left (`nextOkAt`). A restart begins the count again, as systemd's
+  own limit does, so right after a restart the boot's own start counts as one. `count` is null where the tablet does
+  not say it.
+- `battery`: `{percent, charging}` from `facts`, null from an older dispatcher.
+- `lastSeen`: the tablet's last contact with the cloud. A tablet that is not reached and has no notification socket
+  open is said to be asleep or off the network.
+
 ## Settings
 
 **Settings** (in **Tools**, dispatcher 25) shows the tablet's own settings, `xochitl.conf`, and changes one at a
@@ -425,7 +454,7 @@ time:
 
 ## Backups
 
-**Backups** (in **Tools**, dispatcher 26) keeps a tablet's documents and settings on this server:
+**Backups** (its own tab, dispatcher 26) keeps a tablet's documents and settings on this server:
 
 - **Back up now** runs `backup-size`, then `backup`, which flushes what the interface wrote and sends
   `.local/share/remarkable/xochitl` and `.config/remarkable/xochitl.conf` as one tar. The interface keeps running.
@@ -496,20 +525,22 @@ developer mode, and with the tablet's own host key. So the server's key and its 
 
 The server reaches the tablet there with its key and the pinned host key before it keeps the address, and from then
 on tries it whenever the tablet's own address does not answer. A Tailscale address is taken on port 2222 only.
-`tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
+Until Tailscale is up, as on a slot whose Vellum packages wait for Re-enable, the unit waits for it without failing
+(dispatcher 74). `tailnet-ssh off` removes the hook and stops the unit, and the server forgets the address.
 
 Over Tailscale has not yet run on a real tablet, only on a stand-in.
 
 ## Slots
 
-On a Paper Pro on 3.22 or later, the **OS** folder (dispatcher 28) reads the tablet's two system slots and changes
+On a Paper Pro on 3.22 or later, the **Software** tab (dispatcher 28) reads the tablet's two system slots and changes
 them only on the owner's own confirmed press. It follows reManager's OS Manager: two slot cards, A (partition 2) and
 B (partition 3), each with the version it holds and whether it runs, boots next or stands by; choosing the card that
 does not boot next asks to switch to it. Below them are reMarkable's versions for the tablet, each installed by one
 press, and once a new slot waits, **Reboot** restarts the tablet as a press of its own. Nothing else restarts it.
 
 - `os-state` reads the software, the running slot, the slot the next restart boots, whether an installed update
-  waits (`swu_status`), and an install's state.
+  waits (`swu_status`), an install's state, and the tablet's battery and whether it charges (dispatcher 74), which
+  the OS tab shows next to Install.
 - `os-check N` checks the slot that is not running: `e2fsck -fn` and a read-only mount (`ro,noload`, so no journal
   is replayed) under `/run` that reads the version it holds. A slot that is mounted, or that `fuser` finds held,
   is neither installed into nor switched to, and without `fuser` neither happens.
@@ -529,12 +560,13 @@ press, and once a new slot waits, **Reboot** restarts the tablet as a press of i
   It resets the slot's error count, runs `mmc bootpart enable`, and reads the next boot back.
 - `os-install SIZE SHA256` takes a reMarkable image (`remarkable-production-image-<version>-<model>-public.swu`, for
   the tablet's model, 3.22 or later) on the input. It checks first: no update waits, the other slot is free, the
-  battery is at 50% or more, the updater's arguments (`/usr/lib/swupdate/conf.d/09-swupdate-args`) name the key that
+  tablet's own battery (the supply of type `Battery`, not the pen's) is at 50% or more, or at 20% or more while a
+  charger is online, and its level is read, the updater's arguments (`/usr/lib/swupdate/conf.d/09-swupdate-args`) name the key that
   checks an image's signature with `-k` (dispatcher 64), and there is room in `/home`. Once the image is whole it runs the tablet's own updater,
   which checks reMarkable's signature, as a unit of its own (`homecloud-swupdate`), so a dropped link does not stop
   it, and there is no cancel. Once installed, the image boots at the next restart, whatever causes it, and that
   cannot be undone from the page. `os-done` reads how it went once it ends, and removes the image.
-- **OS versions** lists the images reMarkable offers for the tablet's model, newer than 3.22 as reManager offers
+- **Software versions** lists the images reMarkable offers for the tablet's model, newer than 3.22 as reManager offers
   them, newest first, from its public storage (`remarkable-software.s3.us-east-2.amazonaws.com`). Only this host
   and `dlqathbgqp3nv.cloudfront.net`, where the images are, are reached, over https, with their addresses checked as
   public, no redirect followed and no system proxy. The list is read up to 16 MB. The list gives each image's
@@ -558,8 +590,8 @@ press, and once a new slot waits, **Reboot** restarts the tablet as a press of i
   `systemctl reboot` only into a slot `os-switch` would boot. The slot must be the one that is not running, and a
   new slot must wait (`swu_status` is 1, or the next boot is not the running slot). Its last install must not have
   failed, and its filesystem must pass the check. It must hold 3.22 or later, and still hold the version and boot
-  partition the server saw working. Its boot partition must hold a bootloader, and the battery must be at 50% or
-  more. It runs only on the Paper Pro Move, whose boot partitions were read. It holds the crash guard (see
+  partition the server saw working. Its boot partition must hold a bootloader, and the tablet's own battery must be at 50% or
+  more, or at 20% or more while it charges. It runs only on the Paper Pro Move, whose boot partitions were read. It holds the crash guard (see
   [Actions](#actions)) through the shutdown, as its masks in `/run` go with the restart.
 - What brings the tablet back from a slot that does not start, as read on a Paper Pro Move from its own units and
   scripts (read only):
@@ -631,7 +663,7 @@ of a transfer once it is done.
 
 ## Vellum
 
-The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for the package manager
+The link runs [Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, for **Mods**
 of the web ui:
 
 - `vellum-state` reads what Vellum has installed from its own files and never runs `vellum`: the packages, its world

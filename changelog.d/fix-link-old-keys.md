@@ -1,7 +1,7 @@
 ### New
 
 - **Manage** says when the tablet holds link keys this server does not know, with **Remove** to take them off. Other
-  keys stay. The dispatcher is version 75: link the tablet again to get it.
+  keys stay. The dispatcher is version 76: link the tablet again to get it.
 
 ### Fixed
 

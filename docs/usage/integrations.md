@@ -2,7 +2,7 @@
 
 Integrations are other storage the reMarkable can browse, open files from and save to (reMarkable software 2.10 and
 later), and, from software 3.17, messaging services that receive a page. Add, edit and remove them in the web ui
-under **Integrations**; they appear on every reMarkable of the account.
+under **Connections**; they appear on every reMarkable of the account.
 
 ![Integrations, with an Obsidian vault and Paprika connected](../screenshots/integrations.png)
 
@@ -26,7 +26,7 @@ sit beside the setting's name; longer ones are listed below it.
 | Slack | Posts a page to a channel of your workspace (see below) |
 | Obsidian vault | Keeps the reMarkable and an Obsidian vault in step ([obsidian.md](obsidian.md)) |
 | Paprika | Shows the pantry, grocery lists and recipes of a Paprika account in the rMPaprika app on the reMarkable ([paprika.md](paprika.md)) |
-| Package manager (tablet mods) | Vellum's mods for a linked tablet, for administrators (see below) |
+| Mods (for the tablet) | Vellum's mods for a linked tablet, for administrators (see below) |
 
 WebDAV is tested against Nextcloud, FTP against vsftpd with and without TLS, on every change. For a server with a
 self-signed certificate (a NAS, often), tick **Accept an invalid TLS certificate**.
@@ -75,17 +75,17 @@ on SMB2 or SMB3 in its settings. The password is kept in the account's `.userpro
 passwords; the web ui only shows that one is saved, and leaving the box empty when editing keeps it. The dot before the
 NAS's name says how its last test or use went.
 
-## Package manager
+## Mods
 
-**Package manager (tablet mods)**, for administrators, installs, upgrades and removes the mods of
-[Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, on a tablet linked under **Devices**.
+**Mods (for the tablet)**, for administrators, installs, upgrades and removes the mods of
+[Vellum](https://github.com/vellum-dev/vellum), the tablet's package manager, on a tablet linked under **Settings**, **Devices and apps**.
 Its page has three folders, **Discover**, **Installed** and **Upgrades**, with **Search**; each package says
 **Not installed**, **Installed**, **Update available** or **Changed on the tablet**. **Install**, **Upgrade**,
 **Remove** and **Update all** first show what they bring or take with them: dependencies, the newest version for the
 tablet's software and model, and packages that exclude each other. Several packages chosen with their boxes install,
 or are removed, after one confirmation that names them all. It lists Vellum's packages only: the pieces this
 server installs itself (Triple-tap, Send to vault, the rMPaprika app, Convert) are on the tablet's page, under
-**Interface**, **Optional pieces** ([tablet-link.md](../remarkable/tablet-link.md#optional-pieces)).
+**Interface**, **Extras** ([tablet-link.md](../remarkable/tablet-link.md#extras)).
 
 **Discover** opens on an overview of popular, new and recently updated packages, with filters for **All**,
 **Starred**, **Installed** and each category, and for **All** an order (popular this month, downloads,
@@ -119,7 +119,7 @@ which is pinned in the server, and when it is not older than the list read befor
 as the tablet does next. The package itself is installed by Vellum on the tablet, which checks it against the keys
 the tablet holds. **Check for updates daily** reads it once a day and **Check now** at once; nothing
 about the tablets is sent. The changes run on the tablet through the link
-([tablet-link.md](../remarkable/tablet-link.md#vellum)). Removing the package manager leaves the tablets' packages
+([tablet-link.md](../remarkable/tablet-link.md#vellum)). Removing mods from this server leaves the tablets' mods
 as they are.
 
 ## Dropbox, Google Drive and OneDrive
@@ -128,7 +128,7 @@ These and Slack are not yet confirmed with a real account. They should work once
 an [issue](https://github.com/MaymiPR/rmfakecloud-rs/issues/new/choose) with the provider, what you did, and the
 server log around it, with tokens and addresses removed.
 
-Each person connects their own account: **Add integration**, choose the kind in the dropdown, give it a name, then **Connect**. The
+Each person connects their own account: **Add a connection**, choose the kind in the dropdown, give it a name, then **Connect**. The
 provider asks you to sign in and allow access, and sends you back to the web app. The reMarkable then browses that
 account's PDF and EPUB files and saves to it. Google Docs, Sheets and Slides are offered as PDF.
 
@@ -136,7 +136,7 @@ The server needs an app of its own at each provider, registered once by its admi
 redirect address, the web app's address followed by `/ui/api/integrations/oauth/callback`, for example
 `https://rmfakecloud.example.com/ui/api/integrations/oauth/callback`. Providers accept a redirect address on HTTPS only.
 
-For an administrator, the **Add integration** dialog walks through the setup of a provider that is not set up yet: the
+For an administrator, the **Add a connection** dialog walks through the setup of a provider that is not set up yet: the
 pages to open, the redirect address of your server to copy, and two boxes for the app's keys that fill in the lines to
 add to `.env`. The keys stay in the browser; the server reads them from `.env` after a restart.
 
@@ -158,7 +158,7 @@ Pages the reMarkable shares go to one channel, posted by a Slack app of your own
 2. Under **OAuth & Permissions**, add the bot token scope `files:write`, then **Install to Workspace**. Copy the **Bot
    User OAuth Token** (`xoxb-...`).
 3. In Slack, invite the app to the channel (`/invite @your-app`), and copy the channel's id from its details.
-4. In the web app, **Add integration**, **Slack**: the token and the channel id.
+4. In the web app, **Add a connection**, **Slack**: the token and the channel id.
 
 The page is uploaded with Slack's [file upload methods](https://docs.slack.dev/reference/methods/files.getUploadURLExternal)
 and posted with the comment "A page from the reMarkable". The handwriting is not transcribed; reMarkable's own Slack

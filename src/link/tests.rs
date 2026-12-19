@@ -179,7 +179,7 @@ impl Tablet {
                         (0, "homecloud-link tailnet-ssh hook=no unit=inactive address=100.100.1.2:2222\n".into(), String::new())
                     }
                 }
-                "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=chiappa/1.0 boot=1111111111111111111111111111111111111111111111111111111111111111\n".into(), String::new()),
+                "os-state" => (0, "homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=chiappa/1.0 boot=1111111111111111111111111111111111111111111111111111111111111111 battery=76/1\n".into(), String::new()),
                 "os-check 2" => (0, "homecloud-link os-check slot=2 fsck=ok version=3.28.0.2 boot=2222222222222222222222222222222222222222222222222222222222222222\n".into(), String::new()),
                 "os-done" => (0, "log Software updated\nhomecloud-link os-done result=done slot=2 pending=1 version=3.30.0.1 boot=2222222222222222222222222222222222222222222222222222222222222222\n".into(), String::new()),
                 c if c.starts_with("os-") => {
@@ -381,6 +381,7 @@ impl Tablet {
                     self.state.lock().unwrap().removed.push("rm-convert".into());
                     (0, "homecloud-link removed rm-convert\n".into(), String::new())
                 }
+                "facts" => (0, "homecloud-link facts battery=76/1 clock=1800000000 home-free=2048000 starts=2 clear-in=90\n".into(), String::new()),
                 "vellum-state" => (0, "homecloud-link vellum-state present=yes os=3.29.1.0 osver=3.29.1.0 arch=aarch64 machine=x reenable=ok\ninstalled demo 1.0.0-r1\n".into(), String::new()),
                 "vellum-log" => (0, "vellum says add demo\nhomecloud-link vellum-log running=no code=0\n".into(), String::new()),
                 c if c.starts_with("vellum-") => {
@@ -1225,14 +1226,32 @@ async fn one_action_runs_on_a_tablet_at_a_time_and_a_reboot_mid_action_is_said()
     let (address, state) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
     links.probe(DEVICE, &address).await.unwrap();
     confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
-    // while an action holds the tablet, a second one is refused at once, and nothing runs on the tablet
-    let held = links.hold(DEVICE).unwrap();
+    // while an action holds the tablet, a second one is refused at once, saying what holds it, and nothing runs on
+    // the tablet
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
     let ran = state.lock().unwrap().ran.len();
     let started = std::time::Instant::now();
     for result in [links.run(DEVICE, Action::Restart, &Input::default()).await.map(|_| ()), links.check(DEVICE).await.map(|_| ()), links.unlink(DEVICE).await.map(|_| ())] {
-        assert_eq!(result.unwrap_err(), LinkError::Busy);
+        let e = result.unwrap_err();
+        assert_eq!(e, LinkError::HeldBy("a backup".into()));
+        assert_eq!(e.to_string(), "a backup runs on this tablet now: wait for it to finish, then try again");
     }
     assert!(started.elapsed() < Duration::from_secs(1) && state.lock().unwrap().restarted == 0 && state.lock().unwrap().ran.len() == ran);
+    assert_eq!(links.holder(DEVICE).as_deref(), Some("a backup"));
+    drop(held);
+    // a read holding the tablet makes a press wait for it, not fail; another read is refused at once
+    let read = links.hold_as(DEVICE, "a read of the tablet").unwrap();
+    assert_eq!(links.check(DEVICE).await.unwrap_err(), LinkError::HeldBy("a read of the tablet".into()));
+    let started = std::time::Instant::now();
+    let let_go = async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        drop(read);
+    };
+    let input = Input::default();
+    let (pressed, ()) = tokio::join!(links.run(DEVICE, Action::Restart, &input), let_go);
+    pressed.unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(400) && state.lock().unwrap().restarted == 1, "the press ran once the read ended");
+    let held = links.hold(DEVICE).unwrap();
     // another tablet is not held
     assert_eq!(links.check("RM03B0000000000").await.unwrap_err(), LinkError::NotLinked);
     drop(held);
@@ -2983,7 +3002,7 @@ async fn settings_and_backups_go_through_the_link() {
         panic!("the job did not end");
     };
     links.backup_start(DEVICE, None, ACCOUNT).unwrap();
-    assert!(matches!(links.backup_start(DEVICE, None, ACCOUNT), Err(LinkError::Busy)), "one at a time");
+    assert!(matches!(links.backup_start(DEVICE, None, ACCOUNT), Err(LinkError::HeldBy(h)) if h == "a backup"), "one at a time");
     let list = wait(links.clone()).await;
     assert_eq!((list["job"]["kind"].as_str(), list["job"]["error"].as_str(), list["job"]["total"].as_u64()), (Some("backup"), Some(""), Some(4096)));
     let name = list["backups"][0]["name"].as_str().unwrap().to_string();
@@ -3089,8 +3108,13 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         _ => unix(dir.path()),
     };
     let at = |p: &str| dir.path().join(p);
-    for d in ["bin", "usr/sbin", "etc", "run", "home/root", "sys/devices/platform/lpgpr", "sys/class/power_supply/battery", "proc/sys/kernel/random"] {
+    for d in ["bin", "usr/sbin", "etc", "run", "home/root", "sys/devices/platform/lpgpr", "sys/class/power_supply/battery", "sys/class/power_supply/elants-marker-battery", "sys/class/power_supply/charger", "proc/sys/kernel/random"] {
         std::fs::create_dir_all(at(d)).unwrap();
+    }
+    // the supplies as a Paper Pro Move has them: the pen's marker first, of type Wireless at 0%, then the charger
+    // and the tablet's own battery
+    for (p, v) in [("elants-marker-battery/type", "Wireless"), ("elants-marker-battery/capacity", "0"), ("charger/type", "USB"), ("charger/online", "0"), ("battery/type", "Battery"), ("battery/status", "Discharging")] {
+        std::fs::write(at(&format!("sys/class/power_supply/{p}")), v).unwrap();
     }
     let set = |p: &str, v: &str| std::fs::write(at(p), v).unwrap();
     let get = |p: &str| std::fs::read_to_string(at(p)).unwrap_or_default();
@@ -3166,6 +3190,8 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
         let _ = stdin.write_all(input);
         drop(stdin);
         let out = child.wait_with_output().unwrap();
+        // what the last run said on its standard error, for the refusals that name a reason
+        std::fs::write(at("stderr"), &out.stderr).unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string(), std::fs::read_to_string(at("log")).unwrap_or_default())
     };
     let run = |action: &str| run_with(action, b"");
@@ -3176,10 +3202,10 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     set("sys/class/power_supply/battery/capacity", "80");
     set("fsck", "0");
     set("standby", "3.28.0.2");
-    assert_eq!(run("os-state").1, format!("homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=none boot={sum1}"));
+    assert_eq!(run("os-state").1, format!("homecloud-link os-state os=3.29.1.0 active=/dev/mmcblk0p3 next=/dev/mmcblk0p3 pending=0 other=2 install=none hw=none boot={sum1} battery=80/0"));
     // the board and its revision, as one word
     set("etc/hwrevision", "chiappa 1.0\n");
-    assert!(run("os-state").1.ends_with(&format!(" install=none hw=chiappa/1.0 boot={sum1}")));
+    assert!(run("os-state").1.ends_with(&format!(" install=none hw=chiappa/1.0 boot={sum1} battery=80/0")));
     // the other slot is checked read only, and the mount is gone after
     let (code, said, log) = run("os-check 2");
     assert_eq!((code, said), (Some(0), format!("homecloud-link os-check slot=2 fsck=ok version=3.28.0.2 boot={sum0}")));
@@ -3198,8 +3224,31 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     longer.extend_from_slice(b" and more");
     let (code, _, log) = run_with(&format!("os-install {} {sum}", image.len()), &longer);
     assert!(code == Some(4) && !log.contains("systemd-run") && !at("home/root/.homecloud/os/image.swu").exists(), "a longer image is not installed: {log}");
-    set("sys/class/power_supply/battery/capacity", "30");
-    assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not on a low battery");
+    // the tablet's own battery, not the pen's: below 50% on battery is refused, saying so; from 20% while it charges
+    set("sys/class/power_supply/battery/capacity", "39");
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    let said = get("stderr");
+    assert!(code == Some(4) && said.contains("Battery at 39%. Plug in the charger, or wait until 50%."), "not on a low battery: {said}");
+    set("sys/class/power_supply/charger/online", "1");
+    set("sys/class/power_supply/battery/capacity", "19");
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    let said = get("stderr");
+    assert!(code == Some(4) && said.contains("Battery at 19% while charging. Wait until 20%."), "not below 20% while charging: {said}");
+    set("sys/class/power_supply/battery/capacity", "80");
+    set("sys/class/power_supply/charger/online", "0");
+    // a level not read is refused: the battery's capacity gone, with the pen's supply still there
+    std::fs::remove_file(at("sys/class/power_supply/battery/capacity")).unwrap();
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    assert!(code == Some(4) && get("stderr").contains("the battery level could not be read"), "not with the level unread: {}", get("stderr"));
+    // a device's battery (scope=Device, as a stylus or keyboard may say) is skipped, even full and listed first
+    std::fs::create_dir_all(at("sys/class/power_supply/a-keyboard")).unwrap();
+    for (p, v) in [("type", "Battery"), ("scope", "Device"), ("capacity", "100"), ("status", "Full")] {
+        set(&format!("sys/class/power_supply/a-keyboard/{p}"), v);
+    }
+    set("sys/class/power_supply/battery/capacity", "39");
+    let (code, _, _) = run_with(&format!("os-install {} {sum}", image.len()), &image);
+    assert!(code == Some(4) && get("stderr").contains("Battery at 39%. Plug in the charger"), "a device's battery is not the tablet's: {}", get("stderr"));
+    std::fs::remove_dir_all(at("sys/class/power_supply/a-keyboard")).unwrap();
     set("sys/class/power_supply/battery/capacity", "80");
     set("held", "");
     assert_eq!(run_with(&format!("os-install {} {sum}", image.len()), &image).0, Some(4), "not while the other slot is held open");
@@ -3274,6 +3323,10 @@ fn the_os_tools_check_before_they_write_and_never_restart() {
     std::fs::write(at("dev/mmcblk0boot0"), &boot0).unwrap();
     set("sys/class/power_supply/battery/capacity", "30");
     refused(&reboot2, "nor on a low battery");
+    // nor when the tablet's own level is not read: only the pen's supply says one
+    std::fs::remove_file(at("sys/class/power_supply/battery/capacity")).unwrap();
+    refused(&reboot2, "nor when the battery level is not read");
+    assert!(get("stderr").contains("the battery level could not be read"), "{}", get("stderr"));
     set("sys/class/power_supply/battery/capacity", "80");
     set("unitstate", "failed");
     refused(&reboot2, "nor after a failed install");
@@ -3463,6 +3516,12 @@ async fn the_os_tools_go_through_the_link_and_name_the_image_they_take() {
     confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
     let st = links.os_state(DEVICE).await.unwrap();
     assert_eq!((st["running"].as_u64(), st["next"].as_u64(), st["other"].as_u64(), st["pending"].as_bool()), (Some(3), Some(3), Some(2), Some(false)));
+    assert_eq!((st["battery"]["percent"].as_u64(), st["battery"]["charging"].as_bool(), st["heldBy"].as_str()), (Some(76), Some(true), None));
+    // a read while another action holds the tablet still answers, and says what holds it
+    {
+        let _held = links.hold_as(DEVICE, "a backup").unwrap();
+        assert_eq!(links.os_state(DEVICE).await.unwrap()["heldBy"].as_str(), Some("a backup"));
+    }
     let check = links.os_check(DEVICE, 2).await.unwrap();
     assert_eq!((check["sound"].as_bool(), check["version"].as_str()), (Some(true), Some("3.28.0.2")));
     assert!(matches!(links.os_check(DEVICE, 4).await, Err(LinkError::Refused(_))));
@@ -3592,7 +3651,7 @@ const ACTION_WORDS: &[(&str, u8, u8, &str)] = &[
     ("vellum-del", 1, 1, "demo"), ("vellum-upgrade", 1, 2, "demo"), ("vellum-log", 0, 0, ""), ("clients", 0, 0, ""), ("guard", 0, 0, ""),
     ("steady", 0, 0, ""), ("trial", 1, 1, "begin"), ("restart", 0, 0, ""), ("unlink", 0, 0, ""),
     ("stock", 0, 0, ""), ("hashtab-rebuild", 0, 0, ""), ("xovi-debug", 0, 0, ""), ("vellum-reenable", 0, 0, ""),
-    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("keep-awake", 0, 0, ""),
+    ("vellum-uninstall", 1, 1, "keep"), ("sleep-screen", 1, 1, "reset"), ("unpair", 0, 0, ""), ("keep-awake", 0, 0, ""), ("facts", 0, 0, ""),
     ("link-keys", 0, 0, ""), ("link-keys-drop", 1, 1, "old"),
 ];
 
@@ -5304,6 +5363,19 @@ async fn until(state: &Arc<Mutex<State>>, what: impl Fn(&State) -> bool) -> bool
     false
 }
 
+/// Waits for the fake tablet's pokes to stop: true once a whole second passes without one, within ten seconds. A poke
+/// already on its way when the keeper stopped may still land, so the count is read only once it holds still.
+async fn quiet(state: &Arc<Mutex<State>>) -> bool {
+    for _ in 0..10 {
+        let pokes = state.lock().unwrap().pokes;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        if state.lock().unwrap().pokes == pokes {
+            return true;
+        }
+    }
+    false
+}
+
 #[tokio::test]
 async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     let data = tempfile::tempdir().unwrap();
@@ -5324,7 +5396,8 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     assert!(!links.hold_awake(DEVICE, "someone", "a Paprika timer of someone", now() + 60), "another account's");
     assert_eq!(links.held_until(DEVICE), 0);
     // held: poked as the switch pokes, which stays off; the page says until when
-    let ends = now() + 2;
+    // the hold's end is far off: it is ended below by moving its start back, never by waiting on the clock
+    let ends = now() + 3600;
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, ends));
     assert!(until(&state, |s| s.pokes >= 3).await);
     let held = links.keep_awake_state(DEVICE);
@@ -5335,15 +5408,11 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     links.set_keep_awake(DEVICE, false).unwrap();
     let pokes = state.lock().unwrap().pokes;
     assert!(until(&state, |s| s.pokes >= pokes + 2).await, "still held after the switch went off");
-    // the hold ends by its own time: no poke after it
-    while now() <= ends {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let pokes = state.lock().unwrap().pokes;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(state.lock().unwrap().pokes, pokes, "an ended hold sends nothing");
+    // the hold ends by its own time (here: made five hours ago, so past its four): the pokes stop by themselves
+    links.age_hold(DEVICE, HOLDER, 5 * 3600);
     assert_eq!(links.held_until(DEVICE), 0);
+    assert!(quiet(&state).await, "an ended hold sends nothing");
+    links.release_awake(DEVICE, HOLDER);
     // let go by its holder: at once, unless the switch is on, which then keeps it awake
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
     links.set_keep_awake(DEVICE, true).unwrap();
@@ -5354,9 +5423,7 @@ async fn a_hold_keeps_a_tablet_awake_until_it_ends_apart_from_the_switch() {
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
     assert!(until(&state, |s| s.pokes >= pokes + 4).await);
     links.release_awake(DEVICE, HOLDER);
-    let pokes = state.lock().unwrap().pokes;
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(state.lock().unwrap().pokes, pokes, "let go with the switch off: stops at once");
+    assert!(quiet(&state).await, "let go with the switch off: no further poke");
     // another holder letting go leaves this one's hold
     assert!(links.hold_awake(DEVICE, ACCOUNT, HOLDER, now() + 60));
     links.release_awake(DEVICE, "a Paprika timer of someone");
@@ -5464,6 +5531,38 @@ async fn keep_awake_holds_one_connection_says_the_tablet_s_real_state_and_stops_
 }
 
 #[test]
+fn a_restart_into_the_other_slot_waits_for_the_owner_even_on_the_same_software() {
+    let installed: std::collections::BTreeMap<String, String> =
+        [("homecloud", homecloud_sum()), ("pairing", pairing_sum()), ("installer", proxy::INSTALLERS[0].1.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let mut i = LinkInfo { linked: true, version: "3.22.0.64".into(), dispatcher: CURRENT_DISPATCHER, installed, ..LinkInfo::default() };
+    // the first slot read and the same slot again change nothing
+    super::slot_changed(&mut i, "3");
+    super::slot_changed(&mut i, "3");
+    assert!(redo_left(&i).is_empty() && i.slot == "3");
+    // the other slot, the same software: both wait, from the slot it left
+    super::slot_changed(&mut i, "2");
+    assert_eq!((i.slot_from.as_str(), i.slot.as_str(), redo_left(&i)), ("3", "2", vec!["patches", "proxy"]));
+    let said = super::api::software_changed_json(&i);
+    assert_eq!((said["from"].as_str(), said["to"].as_str(), said["slot"].as_u64(), said["slotFrom"].as_u64()), (Some("3.22.0.64"), Some("3.22.0.64"), Some(2), Some(3)));
+    // back into the slot it came from: nothing waits
+    super::slot_changed(&mut i, "3");
+    assert!(redo_left(&i).is_empty() && i.slot_from.is_empty());
+}
+
+#[tokio::test]
+async fn check_reads_the_slot_and_a_restart_the_server_ran_offers_reconnect_at_once() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, _) = tablet_with(host_key(3), "SSH-2.0-dropbear_2025.89", false, DISPATCHER_VERSION).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    assert_eq!(links.check(DEVICE).await.unwrap().slot, "3", "the fake tablet runs from slot 3");
+    links.note_slot(DEVICE, 2);
+    let info = links.info(DEVICE).unwrap();
+    assert_eq!((info.slot.as_str(), info.slot_from.as_str()), ("2", "3"));
+}
+
+#[test]
 fn a_changed_software_waits_for_the_owner_until_the_patches_and_proxy_are_set_up_again() {
     let installed = |proxy: (&str, &str)| -> std::collections::BTreeMap<String, String> {
         [("homecloud", homecloud_sum()), ("pairing", pairing_sum()), (proxy.0, proxy.1.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect()
@@ -5493,6 +5592,73 @@ fn a_changed_software_waits_for_the_owner_until_the_patches_and_proxy_are_set_up
     // nothing installed: nothing to set up again
     i.installed.clear();
     assert!(redo_left(&i).is_empty());
+}
+
+#[tokio::test]
+async fn readiness_reads_the_tablet_quietly_and_says_what_holds_it() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(1), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    // held by another action: the holder is named, and the read runs beside it all the same
+    let ran = state.lock().unwrap().ran.len();
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
+    assert_eq!(links.running(DEVICE).as_deref(), Some("a backup"));
+    let r = links.ready_kept(DEVICE).await;
+    drop(held);
+    // a read of the tablet is not what runs on it
+    let read = links.hold_as(DEVICE, "a read of the tablet").unwrap();
+    assert_eq!(links.running(DEVICE), None);
+    drop(read);
+    // the read: the tablet answers its status and facts only, which write nothing
+    assert_eq!((r.reach, r.battery, r.starts), ("ok", Some((76, true)), Some((2, 90))));
+    assert_eq!(r.facts.as_ref().and_then(|f| f.home_free_kb), Some(2_048_000));
+    assert!(r.next_ok_at().is_some(), "two starts in this boot's window: the next good time is said");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing written on the tablet");
+    // kept a while: a second ask does not reach the tablet
+    let n = state.lock().unwrap().ran.len();
+    assert_eq!(links.ready_kept(DEVICE).await, r);
+    assert_eq!(state.lock().unwrap().ran.len(), n);
+    // a job that runs is named
+    links.jobs.lock().unwrap().insert(DEVICE.to_string(), super::backup::Job::new("backup"));
+    assert_eq!(links.running(DEVICE).as_deref(), Some("a backup"));
+}
+
+#[tokio::test]
+async fn a_read_that_hangs_is_let_go_within_its_limit() {
+    let started = std::time::Instant::now();
+    let said = super::read_within(DEVICE, "os-state", Duration::from_millis(200), std::future::pending::<Result<(), LinkError>>()).await;
+    assert!(started.elapsed() < Duration::from_secs(2), "let go at its limit");
+    assert!(matches!(said, Err(LinkError::Failed(e)) if e.starts_with("the tablet did not answer within")));
+    assert_eq!(super::read_within(DEVICE, "os-state", Duration::from_millis(200), async { Ok(7) }).await, Ok(7));
+}
+
+/// `facts`: one line, beside anything and with no lock: the tablet's own battery, its clock, the room under /home/root
+/// and the interface's starts counted over this boot's journal only.
+#[test]
+fn facts_reads_one_line_and_counts_this_boot_s_starts() {
+    if std::process::Command::new("sh").arg("-c").arg("exit 0").status().map(|s| !s.success()).unwrap_or(true) {
+        eprintln!("no sh here: skipped");
+        return;
+    }
+    let t = VellumTablet::new();
+    t.script("bin/df", "echo 'Filesystem 1K-blocks Used Available Use% Mounted on'\necho '/dev/root 30000000 1000000 2048000 4% /home'");
+    let (code, said, log) = t.run("facts");
+    assert_eq!(code, Some(0), "{log}");
+    let line = said.lines().last().unwrap();
+    assert!(line.starts_with("homecloud-link facts battery=") && line.contains(" home-free=2048000 starts=0 clear-in=0"), "{line}");
+    let f = super::readiness::facts_line(&said).unwrap();
+    assert!(f.clock.is_some_and(|c| c > 1_700_000_000), "{line}");
+    assert!(log.contains("journalctl") && log.lines().filter(|l| l.starts_with("journalctl")).all(|l| l.contains(" -b ")), "this boot only: {log}");
+    assert!(!log.contains("systemctl stop") && !t.at("run/homecloud-link.lock").exists(), "no lock, nothing stopped: {log}");
+    // two starts in the window: the count and when the next one is let through
+    std::fs::write(t.at("journal"), "Started\nStarted\n").unwrap();
+    let f = super::readiness::facts_line(&t.run("facts").1).unwrap();
+    assert_eq!(f.starts.map(|s| s.0), Some(2));
+    assert!(f.starts.is_some_and(|s| s.1 >= 1));
+    // only the one word
+    assert_eq!(t.run("facts more").0, Some(2));
 }
 
 /// The tablet holds three link keys and one key of the owner's: the dispatcher names the two other link keys, takes the

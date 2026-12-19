@@ -23,12 +23,12 @@ scripts/check.sh --e2e /path/to/rmapi  # also the end-to-end run
 |---|---|
 | unit tests in `src/` | storage, hash tree, tokens, files the Go server wrote, PDF export and `.rm` reading, email, MQTT, calendar feeds, the command line, the Paprika integration against a Paprika inside the test |
 | `tests/parity/` | one scripted session against the Go server and the Rust server, every answer compared |
-| `tests/e2e/` | rmapi against the server, the added features as two users (`features.py`), the web ui in headless Chrome (`ui.py`), with a stand-in for Paprika (`fake_paprika.py`; `RM_PAPRIKA_API` points the server at it) |
+| `tests/e2e/` | rmapi against the server, the added features as two users (`features.py`), the web ui in headless Chrome (`ui.py`, its steps in `ui/` by area), with a stand-in for Paprika (`fake_paprika.py`; `RM_PAPRIKA_API` points the server at it) |
 | `src/real_services.rs` | the integrations, email, NATS and the S3 backup against real servers; run by CI's `services` job, skipped elsewhere (each reads its server's address from an `RM_IT_*` variable) |
 | `.github/workflows/ci.yml`, job `helm` | the helm chart linted, rendered and installed on a kind cluster |
 | `tests/fixtures/` | `.rm` sample pages from rmc's test suite, and files the Go server wrote |
 
-A change to what the server does comes with a test. A change to the web ui comes with a step in `tests/e2e/ui.py`.
+A change to what the server does comes with a test. A change to the web ui comes with a step in `tests/e2e/ui/`, in the file of its area.
 
 ## Changing the code
 

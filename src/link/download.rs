@@ -311,12 +311,12 @@ impl Links {
         }
         // the download does not hold the tablet, which it does not reach: the page reads the tablet meanwhile. One
         // install at a time, and none while another action holds the tablet
-        if self.busy.lock().unwrap().contains(device) {
-            return Err(LinkError::Busy);
+        if let Some(holder) = self.holder(device).filter(|h| !h.starts_with(super::READ)) {
+            return Err(LinkError::HeldBy(holder));
         }
         let mut downloads = self.downloads.lock().unwrap();
         if downloads.contains_key(device) || self.jobs.lock().unwrap().get(device).is_some_and(|j| j.kind == "os-install" && j.ended.is_empty()) {
-            return Err(LinkError::Busy);
+            return Err(LinkError::HeldBy("a software install".into()));
         }
         // what an earlier download left, cut off by a restart, goes first; then the room this one needs is there
         self.remove_downloads(device, None);
@@ -336,6 +336,9 @@ impl Links {
             let device = device_owned;
             let got = fetch(&image, &to, &bytes).await;
             tracing::info!(target: "audit", "tablet link: os-install of device {device}: {} {} from {IMAGE_HOST}", image.version, if got.is_ok() { "downloaded and checked" } else { "not downloaded" });
+            if got.is_ok() {
+                links.reads_done(&device).await;
+            }
             let ended = match got {
                 Ok(()) => match links.os_install_hold(&device, &image.key, to.clone(), downgrade) {
                     Ok((held, _)) => {
@@ -489,7 +492,7 @@ mod tests {
         let (how, why) = ended(&links, device).await;
         assert_eq!(how, "failed");
         assert!(why.contains("sw-description"), "{why}");
-        assert!(!links.busy.lock().unwrap().contains(device) && !links.downloading(device));
+        assert!(links.holder(device).is_none() && !links.downloading(device));
         let left: Vec<_> = std::fs::read_dir(links.folder(device)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(".download-")).collect();
         assert!(left.is_empty(), "{left:?}");
         // a download whose bytes are not the listing's is not sent at all
@@ -566,7 +569,7 @@ mod tests {
             assert_eq!((j.kind, j.step, j.steps, j.step_name, j.cancellable), ("os-install", 1, 3, "download", true));
         }
         // a second install waits for it
-        assert!(matches!(links.os_get_install(device, "3.91.0.2", "").await, Err(LinkError::Busy)));
+        assert!(matches!(links.os_get_install(device, "3.91.0.2", "").await, Err(LinkError::HeldBy(_))));
         for _ in 0..50 {
             if left(&links) == 1 {
                 break;

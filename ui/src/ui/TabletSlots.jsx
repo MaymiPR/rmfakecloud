@@ -17,7 +17,7 @@ const older = (a, b) => {
 };
 const OLDER = "Documents written since may not open in it.";
 const mb = (bytes) => `${Math.round(bytes / 1048576)} MB`;
-const AFTER = "After that restart, link the tablet again and re-apply the cloud proxy, the mods and triple-tap.";
+const AFTER = "After that restart, link the tablet again and reconnect the cloud proxy, the mods and triple-tap.";
 // reManager's names for the two system slots: A is partition 2, B is partition 3
 const letter = (slot) => (slot === 2 ? "A" : slot === 3 ? "B" : String(slot));
 // how far an install is, from 0 to 1: the download is the first half, the send the second
@@ -84,7 +84,13 @@ export default function TabletSlots({ device, name, busy }) {
   if (!slots) return <StateRow name="Slots" desc="Reading the tablet…" />;
   if (slots.error || !slots.running) return null;
   const other = slots.other;
-  const free = !busy && !working && !installing;
+  // what holds the tablet now, as the server says ("a backup"): a read lets an Install wait for it, anything else
+  // says itself here instead of a refusal after the press
+  const holder = slots.heldBy && !slots.heldBy.startsWith("a read of") ? slots.heldBy : "";
+  const free = !busy && !working && !installing && !holder;
+  // the tablet's own battery, as Install and Reboot check it: 50% on battery, or 20% while it charges
+  const bat = slots.battery;
+  const power = bat ? `Battery ${bat.percent}%${bat.charging ? ", charging" : ""}${bat.percent < (bat.charging ? 20 : 50) ? (bat.charging ? ": Install waits until 20%." : ": plug in the charger, or wait until 50%, to install.") : "."}` : "";
   const versionOf = (slot) => (slot === slots.running ? slots.os : (checked?.slot === slot && checked.version) || slots.versions?.[slot] || "");
 
   const switchTo = async (target, version) => {
@@ -219,22 +225,25 @@ export default function TabletSlots({ device, name, busy }) {
           })}
         </span>
       </StateRow>
+      {holder && !installing && (
+        <StateRow name="Waiting for the tablet" desc={`${holder[0].toUpperCase()}${holder.slice(1)} runs on this tablet now. Install, Reboot and switching wait until it ends.`} tone="warn" word="Busy" />
+      )}
       {installing && (
         <StateRow name={`Installing into slot ${letter(other)}`} desc={progress[0]}>
-          <progress className="job-bar" max="1" value={progress[1]} aria-label="OS install progress" />
+          <progress className="job-bar" max="1" value={progress[1]} aria-label="Software install progress" />
           {job && !job.ended && job.cancellable && <button className="btn" onClick={cancel}>Cancel</button>}
         </StateRow>
       )}
       {waiting && !installing && (
         <StateRow name={slots.pending ? "Reboot to finish the install" : `Reboot to start slot ${letter(other)}`} desc={`Slot ${letter(other)}${versionOf(other) ? `, ${versionOf(other)},` : ""} boots at the next restart. Reboot checks it once more first.`}>
-          <button className="btn" disabled={!!busy || !!working} onClick={reboot}>{working === "reboot" ? "Rebooting…" : "Reboot"}</button>
+          <button className="btn" disabled={!!busy || !!working || !!holder} onClick={reboot}>{working === "reboot" ? "Rebooting…" : "Reboot"}</button>
         </StateRow>
       )}
       {shown && !installing && (
         <>
-          <StateRow name="OS versions" desc={lastFailed || `reMarkable's versions for this tablet, newer than 3.22, newest first. Install writes slot ${letter(other)}; slot ${letter(slots.running)} stays.`}>
+          <StateRow name="Software versions" desc={lastFailed || `reMarkable's versions for this tablet, newer than 3.22, newest first. Install writes slot ${letter(other)}; slot ${letter(slots.running)} stays.${power ? ` ${power}` : ""}`}>
             <button className="btn" disabled={!free} onClick={() => chooser.current.click()}>From a file</button>
-            <input ref={chooser} type="file" accept=".swu" hidden aria-label="OS image" onChange={(e) => { installFile(e.target.files[0]); e.target.value = ""; }} />
+            <input ref={chooser} type="file" accept=".swu" hidden aria-label="Software image" onChange={(e) => { installFile(e.target.files[0]); e.target.value = ""; }} />
           </StateRow>
           {!offer && <p className="muted">Reading reMarkable's versions…</p>}
           {offer?.error && <p className="muted">reMarkable's list could not be read: {offer.error}</p>}

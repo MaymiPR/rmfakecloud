@@ -1,0 +1,183 @@
+# Settings: the server's update check, users, templates and fonts, screen share and the account.
+# Run by ui.py in one namespace with the other areas, in its order: what an area before this one set up is here.
+
+# the server's own update check, answered here without the network: the sidebar line, the commands, the switch
+upd = {"auto": True, "checkedAt": 1700000000, "running": "1.1.0", "available": None, "commands": ["docker compose pull", "docker compose up -d"]}
+upd_asked = []
+def answer_updates(r):
+    upd_asked.append((r.request.method, r.request.url.split("/ui/api/")[1], r.request.post_data))
+    if r.request.method == "PUT":
+        upd["auto"] = json.loads(r.request.post_data)["auto"]
+    if r.request.method == "POST":
+        upd["available"] = "1.2.0"
+    r.fulfill(status=200, content_type="application/json", body=json.dumps(upd))
+page.route("**/ui/api/admin/updates**", answer_updates)
+# the update check has a tab of its own, before Server log
+page.goto(base + "/admin")
+tabs = page.get_by_role("tab").all_inner_texts()
+check(tabs == ["Users", "Fonts and templates", "Updates", "Server log"] and page.get_by_text("Version 1.1.0").count() == 0, "Users and server has four tabs, and the update check is not above them: %s" % tabs)
+page.get_by_role("tab", name="Updates").click()
+page.get_by_text("Version 1.1.0").wait_for(timeout=15000)
+updates = page.locator(".ob-group", has_text="Updates")
+check(page.locator(".server-update").count() == 0 and updates.locator("pre").count() == 0, "no update: no sidebar line and no commands")
+updates.get_by_role("button", name="Check for updates").click()
+updates.get_by_text("Update available: 1.2.0").wait_for(timeout=15000)
+page.locator(".server-update", has_text="Update available: 1.2.0").wait_for(timeout=15000)
+check(page.locator(".server-update").get_attribute("href").endswith("/settings/server#updates"), "the top bar's line opens the Updates tab")
+check(updates.get_by_label("Commands to update").inner_text() == "docker compose pull\ndocker compose up -d", "an update shows the two commands to run on the host")
+page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+updates.get_by_role("button", name="Copy").click()
+copied = page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n")
+check(copied == "docker compose pull\ndocker compose up -d", "Copy puts the two commands on the clipboard: %r" % copied)
+updates.get_by_role("switch", name="Check automatically").click()
+page.wait_for_timeout(300)
+check(("PUT", "admin/updates", '{"auto":false}') in upd_asked, "the switch turns the automatic check off: %s" % upd_asked)
+page.unroute("**/ui/api/admin/updates**")
+# the server's own answer again: nothing checked here, so no update and no commands on the page
+page.reload()
+check(page.get_by_role("tab", name="Updates").get_attribute("aria-selected") == "true", "a reload stays on the tab the address names")
+page.get_by_role("tab", name="Users").click()
+page.wait_for_selector("tr:has-text('test')", timeout=15000)
+check(True, "admin page lists the user")
+page.get_by_role("button", name="Add user").click()
+page.locator("dialog input[name=userid]").fill("guest")
+page.locator("dialog input[name=email]").fill("guest@example.com")
+page.locator("dialog input[name=newPassword]").fill("guestpass")
+page.locator("dialog").get_by_role("button", name="Add user").click()
+page.wait_for_selector("tr:has-text('guest')", timeout=15000)
+row_action("guest", "Make admin")
+page.locator("dialog").get_by_role("button", name="Make admin").click()
+page.wait_for_function("() => [...document.querySelectorAll('tr')].some(r => r.innerText.includes('guest') && r.innerText.includes('Admin'))", timeout=15000)
+check(True, "a user is added and made admin")
+shot("admin")
+# the user name can be changed; the password and role travel along
+row_action("guest", "Edit")
+page.locator("dialog input[name=userid]").fill("visitor")
+page.locator("dialog").get_by_role("button", name="Save changes").click()
+page.locator("dialog").get_by_role("button", name="Rename user").click()
+page.wait_for_selector("tr:has-text('visitor')", timeout=15000)
+check("Admin" in row("visitor").inner_text() and "guest@example.com" in row("visitor").inner_text(), "a user is renamed and keeps role and email")
+other = p.request.new_context()
+r = other.post(base + "/ui/api/login", data={"email": "visitor", "password": "guestpass"})
+old = other.post(base + "/ui/api/login", data={"email": "guest", "password": "guestpass"})
+check(r.status == 200 and old.status != 200, "the renamed user signs in with the new name only")
+other.dispose()
+row_action("visitor", "Delete user")
+page.locator("dialog").get_by_role("button", name="Delete user").click()
+page.wait_for_function("() => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes('visitor'))", timeout=15000)
+check(True, "a user is deleted")
+# page templates: a .template file is added, listed and removed; a file that is not one is refused
+# templates and fonts serve every tablet, so they have one tab here: fetched from a linked tablet, or added by hand
+page.get_by_role("tab", name="Fonts and templates").click()
+# the templates and the fonts are two folders, closed until one is opened to its whole list
+page.wait_for_selector("button.ob-nav:has-text('0 templates')", timeout=15000)
+folders = [t.split("\n")[0] for t in page.locator(".ob-group", has_text="On this server").locator("button.ob-nav").all_inner_texts()]
+check(folders == ["Page templates", "Fonts"] and "The free fonts" in page.locator("button.ob-nav", has_text="Fonts").inner_text() and page.locator("table").count() == 0,
+      "the tab has two folders, closed, with their counts: %s" % folders)
+check(page.get_by_role("tab", name="Page templates").count() == 0 and page.get_by_role("tab", name="Fonts", exact=True).count() == 0, "templates and fonts share one tab")
+from_tablet = page.locator(".ob-group", has_text="From a tablet")
+from_tablet.wait_for(timeout=15000)
+check(page.locator("pre").count() == 0 and (from_tablet.get_by_text("No tablet is linked").count() == 1 or from_tablet.get_by_role("button", name="templates").count() == 1), "the tab fetches from a linked tablet, or says none is linked, with no command: %s" % from_tablet.inner_text())
+import json, os, tempfile
+tmp = tempfile.mkdtemp()
+good = os.path.join(tmp, "E2E Lines.template")
+with open(good, "w") as f:
+    json.dump({"orientation": "portrait", "constants": [{"pitch": 70}], "items": [{"type": "group",
+               "boundingBox": {"x": 0, "y": 140, "width": "templateWidth", "height": "pitch"}, "repeat": {"rows": "down"},
+               "children": [{"type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0]}]}]}, f)
+broken = os.path.join(tmp, "Broken.template")
+with open(broken, "w") as f:
+    f.write("not a template")
+page.locator("button.ob-nav", has_text="Page templates").click()
+page.wait_for_selector("text=No templates added yet", timeout=15000)
+page.locator("input[type=file][accept='.template']").set_input_files([good, broken])
+page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
+# back: the folder row counts it
+page.locator(".folder-head").get_by_role("button", name="Fonts and templates").click()
+page.wait_for_selector("button.ob-nav:has-text('1 template')", timeout=15000)
+page.locator("button.ob-nav", has_text="Page templates").click()
+page.wait_for_selector("tr:has-text('E2E Lines')", timeout=15000)
+check(True, "an added template is listed, and its folder counts it")
+page.wait_for_selector("text=Broken.template", timeout=15000)
+check(page.locator("tr", has_text="Broken").count() == 0, "a file that is not a template is refused and named")
+listed = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).templates.map(t => t.name)")
+check(listed == ["E2E Lines"], "the server keeps the template: %s" % listed)
+row("E2E Lines").get_by_role("button", name="Remove E2E Lines").click()
+page.locator("dialog").get_by_role("button", name="Remove").click()
+page.wait_for_selector("text=No templates added yet", timeout=15000)
+check(True, "a template is removed")
+# files dropped on the tab are added; what is not a .template file in a dropped folder is left out
+dropped = page.evaluate("""async (text) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([text], 'E2E Grid.template'));
+    dt.items.add(new File([text], 'E2E Dots.template'));
+    dt.items.add(new File(['x'], 'notes.txt'));
+    const zone = document.querySelector('.template-drop');
+    zone.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
+    const hint = !!document.querySelector('.template-drop.over');
+    zone.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+    return hint;
+}""", open(good).read())
+check(dropped, "dragging over the templates tab shows where to drop")
+page.wait_for_selector("tr:has-text('E2E Grid')", timeout=15000)
+page.wait_for_selector("tr:has-text('E2E Dots')", timeout=15000)
+listed = page.evaluate("async () => (await (await fetch('/ui/api/templates')).json()).templates.map(t => t.name)")
+check(listed == ["E2E Dots", "E2E Grid"], "dropped templates are added: %s" % listed)
+for n in ("E2E Dots", "E2E Grid"):
+    row(n).get_by_role("button", name="Remove " + n).click()
+    page.locator("dialog").get_by_role("button", name="Remove").click()
+    page.wait_for_function("(n) => ![...document.querySelectorAll('tr')].some(r => r.innerText.includes(n))", arg=n, timeout=15000)
+# a long list, sorted by name, gets a filter box
+page.evaluate("""async (text) => {
+    const dt = new DataTransfer();
+    for (let i = 13; i >= 1; i--) dt.items.add(new File([text], 'E2E ' + String(i).padStart(2, '0') + '.template'));
+    document.querySelector('.template-drop').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+}""", open(good).read())
+page.wait_for_selector("tr:has-text('E2E 13')", timeout=15000)
+names = [t.split("\t")[0].strip() for t in page.locator("tbody tr").all_inner_texts()]
+check(names == ["E2E %02d" % i for i in range(1, 14)], "the whole list is sorted by name: %s" % names)
+page.get_by_label("Filter the templates").fill("07")
+check(page.locator("tbody tr").count() == 1 and "1 of 13" in page.locator("thead").inner_text(), "a long list has a filter box")
+page.evaluate("async () => { for (let i = 1; i <= 13; i++) await fetch('/ui/api/templates/' + encodeURIComponent('E2E ' + String(i).padStart(2, '0')), {method: 'DELETE'}); }")
+page.locator(".folder-head").get_by_role("button", name="Fonts and templates").click()
+page.wait_for_selector("button.ob-nav:has-text('0 templates')", timeout=15000)
+# the fonts, in their own folder: none of the owner's own on a new server; a font of reMarkable Sans is added
+# and says which face it sets, another font is refused, and a font is removed. A free font renamed as the owner's
+# copy stands in for one: no reMarkable font is used.
+page.locator("button.ob-nav", has_text="Fonts").click()
+page.wait_for_selector("text=No fonts of your own", timeout=15000)
+folder = page.evaluate("async () => (await (await fetch('/ui/api/fonts')).json()).folder")
+check(folder.endswith("fonts") and folder in page.inner_text("main"), "the fonts tab names the folder: %s" % folder)
+import shutil
+plex = os.path.join(os.path.dirname(__file__), "..", "fixtures", "fonts", "IBMPlexSans-Medium.ttf")
+own = os.path.join(tmp, "reMarkableSans-Regular.ttf")
+other = os.path.join(tmp, "Other-Regular.ttf")
+shutil.copy(plex, own)
+shutil.copy(plex, other)
+page.locator("input[type=file][accept='.ttf,.otf,.ttc']").set_input_files([own, other])
+page.wait_for_selector("tr:has-text('reMarkableSans-Regular.ttf')", timeout=15000)
+check("Sans" in row("reMarkableSans-Regular.ttf").inner_text(), "an added font says which face it sets")
+page.wait_for_selector("text=Other-Regular.ttf: not a font of reMarkable", timeout=15000)
+check(page.locator("tr", has_text="Other-Regular").count() == 0, "a font that is no face typed text uses is refused and named")
+listed = page.evaluate("async () => (await (await fetch('/ui/api/fonts')).json()).files")
+check(listed == [{"file": "reMarkableSans-Regular.ttf", "face": "Sans"}], "the server keeps the font: %s" % listed)
+row("reMarkableSans-Regular.ttf").get_by_role("button", name="Remove reMarkableSans-Regular.ttf").click()
+page.locator("dialog").get_by_role("button", name="Remove").click()
+page.wait_for_selector("text=No fonts of your own", timeout=15000)
+check(True, "a font is removed")
+page.get_by_role("tab", name="Server log").click()
+page.wait_for_selector("pre", timeout=15000)
+check("level=" in page.inner_text("pre"), "admin page shows the server log")
+page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+page.get_by_role("button", name="Copy all").click()
+page.wait_for_selector("text=/Copied \\d+ lines/", timeout=15000)
+copied = page.evaluate("() => navigator.clipboard.readText()")
+check(copied.strip() == page.inner_text("pre").strip(), "Copy all puts the whole log on the clipboard")
+
+page.goto(base + "/screenshare")
+page.wait_for_selector("h1:has-text('Screen share')", timeout=15000)
+check(True, "screen share page opens")
+page.goto(base + "/account")
+page.wait_for_selector("text=Change password", timeout=15000)
+check(True, "account page opens")

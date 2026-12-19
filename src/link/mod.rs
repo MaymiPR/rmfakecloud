@@ -24,6 +24,7 @@ pub mod pieces;
 pub mod rstools;
 pub mod awake;
 pub mod health;
+pub mod readiness;
 pub mod qrc;
 mod tar;
 #[cfg(test)]
@@ -45,7 +46,7 @@ pub const DISPATCHER_PATH: &str = "/home/root/.homecloud/link.sh";
 pub const KEYS_PATH: &str = "/home/root/.ssh/authorized_keys";
 /// The dispatcher's version (`dispatcher=` in `tablet/link.sh`), which linking writes; the tests hold the two equal.
 #[cfg(test)]
-pub const DISPATCHER_VERSION: u32 = 75;
+pub const DISPATCHER_VERSION: u32 = 76;
 /// The dispatcher every action works with: 7 writes a file only when its sha256 is the one the server sent (before
 /// it, BusyBox's head without -c left every written file empty), 8 reads the interface for its fonts, 10 lists the
 /// templates again and resets the interface's start limit before each start it causes, 11 installs triple-tap, 12
@@ -103,14 +104,18 @@ pub const DISPATCHER_VERSION: u32 = 75;
 /// by its own install with the address it passed on to before, and 71 keeps the tablet awake with the pen's input
 /// events (see [`KEEP_AWAKE_DISPATCHER`]), and 72 restarts the tablet on the owner's press once a new slot waits for
 /// it (`os-reboot`), through the crash guard, and 73 judges the interface alone after a Vellum action when it ran
-/// without the mods before and was not started again: what Vellum added loads at its next start, and 75 names the
-/// other link keys on the tablet and takes those named off it (see [`LINK_KEYS_DISPATCHER`]).
-pub const CURRENT_DISPATCHER: u32 = 75;
+/// without the mods before and was not started again: what Vellum added loads at its next start, and 74 reads the
+/// tablet's own battery for an install or a restart into another slot (not the pen's), lets either run from 20% while
+/// it charges, says the battery in `os-state`, and starts the link's SSH over Tailscale once Tailscale is up rather
+/// than failing every 15 seconds until it is, and 75 says its `facts` in one line, read only and with no lock (see
+/// [`readiness::FACTS_DISPATCHER`]), and 76 names the other link keys on the tablet and takes those named off it
+/// (see [`LINK_KEYS_DISPATCHER`]).
+pub const CURRENT_DISPATCHER: u32 = 76;
 
-/// From dispatcher 75 the link names the other link keys in the tablet's authorized_keys by their tags' ids
+/// From dispatcher 76 the link names the other link keys in the tablet's authorized_keys by their tags' ids
 /// (`link-keys`), and takes the lines of those named off it (`link-keys-drop`), never its own and never a line that
 /// is not a link key's.
-pub const LINK_KEYS_DISPATCHER: u32 = 75;
+pub const LINK_KEYS_DISPATCHER: u32 = 76;
 
 /// From dispatcher 71 the link keeps a tablet awake (`keep-awake`): the pen comes into range and goes again.
 pub const KEEP_AWAKE_DISPATCHER: u32 = 71;
@@ -248,10 +253,27 @@ fn software_changed(info: &mut LinkInfo, version: &str) {
     }
 }
 
-/// What still waits to be set up again after the software changed: the cloud patches and the cloud proxy the tablet
-/// has, not redone since; a proxy a Rust tool runs is repaired by that tool, not here.
+/// A slot read running: one other than the slot last read is a restart into the other slot, whose system has none of
+/// the cloud connection, even with the same software. Going back to the slot it changed from needs nothing again.
+fn slot_changed(info: &mut LinkInfo, slot: &str) {
+    if slot.is_empty() || info.slot == slot {
+        return;
+    }
+    if !info.slot.is_empty() {
+        if info.slot_from.is_empty() {
+            info.slot_from = info.slot.clone();
+            info.redone.clear();
+        } else if info.slot_from == slot {
+            info.slot_from.clear();
+        }
+    }
+    info.slot = slot.to_string();
+}
+
+/// What still waits to be set up again after the software or the slot changed: the cloud patches and the cloud
+/// proxy the tablet has, not redone since; a proxy a Rust tool runs is repaired by that tool, not here.
 pub fn redo_left(info: &LinkInfo) -> Vec<&'static str> {
-    if info.software_from.is_empty() {
+    if info.software_from.is_empty() && info.slot_from.is_empty() {
         return Vec::new();
     }
     let states = pieces::states(&info.installed, info.dispatcher);
@@ -328,6 +350,15 @@ const SSH_SERVER: &str = "SSH-2.0-dropbear";
 const CONNECT: Duration = Duration::from_secs(5);
 /// The longest an action may take: the proxy's installer makes certificates and restarts the interface.
 const ACTION: Duration = Duration::from_secs(180);
+/// What a hold for a read of the tablet starts with: a press waits for one to end.
+pub(crate) const READ: &str = "a read of";
+/// The longest a read of the tablet holds it, connecting included: a read that does not end by then is let go and
+/// logged, so a tablet that hangs on one (as right after a restart) does not hold every press back for minutes.
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+/// Check link reads more (the pieces, the configs, the slot): its own limit.
+const CHECK_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 60 });
+/// How long a press waits for a read of the tablet to end.
+const PRESS_WAITS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 /// The longest a transfer may go without a byte moving: the tablet stopped reading or sending.
 pub(crate) const STALL: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(120) };
 
@@ -912,6 +943,8 @@ pub enum LinkError {
     Failing,
     /// another action runs on this tablet now
     Busy,
+    /// this server holds the tablet for something else now: what, in a few words ("a backup")
+    HeldBy(String),
     /// the SSH session ended in the middle of an action: the tablet restarted (or left the network)
     Dropped,
     Refused(String),
@@ -944,6 +977,7 @@ impl std::fmt::Display for LinkError {
             Self::Outdated => write!(f, "the link on the tablet is older than this server: link it again"),
             Self::Failing => write!(f, "The tablet's interface keeps failing on its own. Restart the tablet, then try again"),
             Self::Busy => write!(f, "another action runs on this tablet now: wait for it to finish"),
+            Self::HeldBy(what) => write!(f, "{what} runs on this tablet now: wait for it to finish, then try again"),
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
             Self::Refused(why) => write!(f, "{}", sentence(why)),
             Self::Failed(why) => write!(f, "{why}"),
@@ -1625,6 +1659,13 @@ pub struct LinkInfo {
     /// Of those, what was set up again since the software changed: "patches", "proxy".
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub redone: std::collections::BTreeSet<String>,
+    /// The slot the tablet was last read running from ("2" or "3"); empty before one was read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slot: String,
+    /// The slot it ran from before a read found it in the other one, while what the other slot lacks (the cloud
+    /// patches and the cloud proxy) is not all set up again since; empty otherwise. Kept as `software_from` is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slot_from: String,
 }
 
 impl LinkInfo {
@@ -1658,8 +1699,9 @@ pub struct Links {
     pub anyway: bool,
     /// a backup or a restore running on a tablet, by device, for its page
     pub(crate) jobs: Mutex<std::collections::HashMap<String, backup::Job>>,
-    /// the tablets an action runs on now: one action at a time on each, a second one is refused at once
-    busy: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// the tablets an action runs on now, with what it is in a few words: one action at a time on each, a second one
+    /// is refused, saying which one holds it
+    busy: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// the OS image downloads running, by device: their file and how to stop them; one at a time on each
     pub(crate) downloads: Mutex<std::collections::HashMap<String, (PathBuf, tokio::task::AbortHandle)>>,
     /// the tablets kept awake now, by device (see [`awake`])
@@ -1680,7 +1722,18 @@ pub(crate) struct Held<'a> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.links.busy.lock().unwrap().remove(&self.device);
+        self.links.give_back(&self.device);
+    }
+}
+
+/// A read of the tablet within `limit`, or an error the page shows, with a line in the log saying which read it was.
+pub(crate) async fn read_within<T>(device: &str, what: &str, limit: Duration, read: impl std::future::Future<Output = Result<T, LinkError>>) -> Result<T, LinkError> {
+    match tokio::time::timeout(limit, read).await {
+        Ok(r) => r,
+        Err(_) => {
+            tracing::warn!(target: "audit", "tablet link: {what} of device {device} did not end within {} s: let go", limit.as_secs());
+            Err(LinkError::Failed(format!("the tablet did not answer within {} seconds", limit.as_secs())))
+        }
     }
 }
 
@@ -1707,7 +1760,7 @@ impl Links {
             dir: data_dir.join("tablets"),
             anyway: false,
             jobs: Mutex::default(),
-            busy: std::sync::Mutex::new(std::collections::HashSet::new()),
+            busy: std::sync::Mutex::new(std::collections::HashMap::new()),
             downloads: Mutex::default(),
             keepers: std::sync::Mutex::default(),
             holds: std::sync::Mutex::default(),
@@ -1718,10 +1771,54 @@ impl Links {
 
     /// Holds the tablet for one action, or refuses at once when another runs on it.
     pub(crate) fn hold(&self, device: &str) -> Result<Held<'_>, LinkError> {
-        if !self.busy.lock().unwrap().insert(device.to_string()) {
-            return Err(LinkError::Busy);
-        }
+        self.hold_as(device, "another action")
+    }
+
+    /// Holds the tablet for `what` ("a backup", "a read of the tablet"), or refuses at once, saying what holds it.
+    pub(crate) fn hold_as(&self, device: &str, what: &str) -> Result<Held<'_>, LinkError> {
+        self.take(device, what)?;
         Ok(Held { links: self, device: device.to_string() })
+    }
+
+    /// The tablet taken for `what`, to be given back with [`Links::give_back`]; refused, saying what holds it.
+    pub(crate) fn take(&self, device: &str, what: &str) -> Result<(), LinkError> {
+        let mut busy = self.busy.lock().unwrap();
+        if let Some(holder) = busy.get(device) {
+            return Err(LinkError::HeldBy(holder.clone()));
+        }
+        busy.insert(device.to_string(), what.to_string());
+        Ok(())
+    }
+
+    pub(crate) fn give_back(&self, device: &str) {
+        self.busy.lock().unwrap().remove(device);
+    }
+
+    /// What holds the tablet now, in a few words; none when nothing does.
+    pub fn holder(&self, device: &str) -> Option<String> {
+        self.busy.lock().unwrap().get(device).cloned()
+    }
+
+    /// Waits up to [`PRESS_WAITS`] for a read of the tablet to end, for a press that takes the tablet by itself.
+    pub(crate) async fn reads_done(&self, device: &str) {
+        let until = tokio::time::Instant::now() + PRESS_WAITS;
+        while self.holder(device).is_some_and(|h| h.starts_with(READ)) && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// A press waits a little for a read of the tablet to end ([`READ`] holds), rather than being refused because of
+    /// one: up to [`PRESS_WAITS`]. Another action is said at once.
+    pub(crate) async fn hold_after_reads(&self, device: &str, what: &str) -> Result<Held<'_>, LinkError> {
+        let until = tokio::time::Instant::now() + PRESS_WAITS;
+        loop {
+            match self.hold_as(device, what) {
+                Err(LinkError::HeldBy(h)) if h.starts_with(READ) && tokio::time::Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                other => return other,
+            }
+        }
     }
 
     fn folder(&self, device: &str) -> PathBuf {
@@ -2196,8 +2293,8 @@ impl Links {
 
     /// Checks the link with the key alone: the dispatcher answers, and the key runs nothing else.
     pub async fn check(&self, device: &str) -> Result<LinkInfo, LinkError> {
-        let _held = self.hold(device)?;
-        self.check_held(device).await
+        let _held = self.hold_as(device, "a read of the tablet")?;
+        read_within(device, "check", CHECK_LIMIT, self.check_held(device)).await
     }
 
     async fn check_held(&self, device: &str) -> Result<LinkInfo, LinkError> {
@@ -2238,6 +2335,8 @@ impl Links {
         let system = if dispatcher >= SYSTEM_DISPATCHER { conn.run("system", b"").await.ok().and_then(|o| system_of(&o.stdout)) } else { None };
         // what each client's config.qml holds, to check its token against this server's
         let configs = if dispatcher >= CONFIGS_DISPATCHER { read_configs(&mut conn).await } else { None };
+        // the slot it runs from, read only, from a dispatcher that can say: a restart into the other slot is seen
+        let slot = if dispatcher >= os::OS_DISPATCHER { conn.run("os-state", b"").await.ok().and_then(|o| os::running_slot(&o.stdout)) } else { None };
         let other = conn.run("echo not-an-action", b"").await?;
         if other.code == Some(0) || other.stdout.contains("not-an-action") {
             conn.close().await;
@@ -2253,6 +2352,9 @@ impl Links {
             info.linked_at = crate::util::now_rfc3339nano();
         }
         software_changed(&mut info, &version);
+        if let Some(slot) = slot {
+            slot_changed(&mut info, &slot.to_string());
+        }
         info.version = version;
         info.dispatcher = dispatcher;
         if let Some(t) = tripletap {
@@ -2378,7 +2480,7 @@ impl Links {
             "vellum-upgrade" if named && planned => true,
             _ => return Err(LinkError::Refused("not a Vellum action of the link".into())),
         };
-        let _held = self.hold(device)?;
+        let _held = (if writes { self.hold_after_reads(device, "a change of the mods").await } else { self.hold_as(device, "a read of the mods") })?;
         let info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         let key = self.key(device)?;
         let mut conn = Self::reach(&info).await?;
@@ -2463,7 +2565,7 @@ impl Links {
     /// was checked on, and the dispatcher is this server's.
     /// Fetched templates go into `templates`.
     pub async fn run(&self, device: &str, action: Action, input: &Input) -> Result<serde_json::Value, LinkError> {
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, &format!("another action ({})", action.name())).await?;
         let mut info = self.info(device).filter(|i| i.linked).ok_or(LinkError::NotLinked)?;
         action.plan_for(&input.upstream).check().map_err(LinkError::Refused)?;
         if matches!(action, Action::Pair | Action::Reapply) && (input.upstream.is_empty() || crate::tablet::redirected(&input.upstream)) {
@@ -2939,10 +3041,11 @@ impl Links {
             _ => &[],
         };
         if result.is_ok() && !redid.is_empty() {
-            if let Some(mut now) = self.info(device).filter(|i| !i.software_from.is_empty()) {
+            if let Some(mut now) = self.info(device).filter(|i| !i.software_from.is_empty() || !i.slot_from.is_empty()) {
                 now.redone.extend(redid.iter().map(|p| p.to_string()));
                 if redo_left(&now).is_empty() {
                     now.software_from.clear();
+                    now.slot_from.clear();
                     now.redone.clear();
                 }
                 if let Err(e) = self.save(device, &now) {
@@ -3003,7 +3106,7 @@ impl Links {
     /// Takes the key off the tablet, then forgets the link. When the tablet cannot be reached the link is forgotten
     /// all the same, and the answer says the key stays on the tablet.
     pub async fn unlink(&self, device: &str) -> Result<bool, LinkError> {
-        let _held = self.hold(device)?;
+        let _held = self.hold_after_reads(device, "Unlink").await?;
         let info = self.info(device).ok_or(LinkError::NotLinked)?;
         let mut removed = false;
         if info.linked {

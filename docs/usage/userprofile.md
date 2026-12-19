@@ -16,7 +16,7 @@ The account itself is `users/<name>/.userprofile`, a YAML file:
 | `integrations` | The account's integrations ([integrations.md](integrations.md)) |
 | `revokeddevices` | The account's own devices that were unpaired, each with its latest unpair time: their older device and user tokens are refused. An entry stays for good, since a device token never expires |
 
-Everything in it is also changed from the web ui (**Users and server**, **Account**, **Integrations**) or from the
+Everything in it is also changed from the web ui (**Settings**, **Connections**) or from the
 command line ([CONFIGURATION.md](../CONFIGURATION.md#accounts-from-the-command-line)). Edit the file by hand only
 while the server is stopped.
 

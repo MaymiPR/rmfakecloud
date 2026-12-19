@@ -25,7 +25,7 @@ before every commit that is handed over and every push.
 - A commit has one imperative subject line of at most 72 characters and an optional body with what and why.
 - Until release 1.2.0, a change's CHANGELOG lines go in a new file in `changelog.d/`, never in `CHANGELOG.md`
   itself: [changelog.d/README.md](changelog.d/README.md) has the name and format.
-- A change to what the server does has a test; a change to the web ui has a step in `tests/e2e/ui.py`. A change to
+- A change to what the server does has a test; a change to the web ui has a step in `tests/e2e/ui/`. A change to
   what a reMarkable sees or loses runs on a device before a release.
 - The data folder's layout, the settings' names and the tokens are the Go server's and stay compatible: the parity
   check proves it. The frozen identity in CONTRIBUTING.md never changes without a migration.
