@@ -42,7 +42,7 @@ export default function Archive() {
             <Row key={i.id} className="doc-row" keep thumb="paper" icon={i.type === "notebook" ? "notebook" : "doc"} title={i.name}
               sub={<><span title={fullDate(i.archivedAt)}>Archived {ago(i.archivedAt)}</span>{i.size ? ` · ${size(i.size)}` : ""}</>}>
               <Button small onClick={() => restore(i)}>Restore</Button>
-              <Button small variant="quiet" onClick={() => remove(i)}>Delete forever</Button>
+              <Button small variant="danger" onClick={() => remove(i)}>Delete forever</Button>
             </Row>
           ))}
         </Group>
