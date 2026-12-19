@@ -23,3 +23,11 @@ export const readiness = (device) => apiService.tabletLink("GET", `/${encodeURIC
 // mood, ref? }]. `before` is the oldest `at` already shown, for the page before it.
 export const events = (device, before, limit = 50) => apiService.tabletLink("GET",
   `/${encodeURIComponent(device)}/events?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, true);
+
+// The actions waiting on the server for a tablet (docs/usage/tablet-queue.md). `when` is back, charged or
+// at:<RFC 3339 time>; an action whose press asks for a confirmation carries args.confirmed = its own name.
+// POST /ui/api/tablets/{id}/queue { action, args, when } answers { id, runAt }; GET lists the entries
+// [{ id, action, args, label, when, runAt, state, note, queuedAt }]; DELETE .../queue/{n} cancels one.
+export const queueAction = (device, action, args, when) => apiService.tabletLink("POST", `/${encodeURIComponent(device)}/queue`, { action, args, when }, true);
+export const queued = (device) => apiService.tabletLink("GET", `/${encodeURIComponent(device)}/queue`, undefined, true);
+export const cancelQueued = (device, id) => apiService.tabletLink("DELETE", `/${encodeURIComponent(device)}/queue/${encodeURIComponent(id)}`, undefined, true);

@@ -56,6 +56,32 @@ check(page.evaluate("() => document.activeElement.textContent") == "Cancel", "a 
 page.keyboard.press("Enter")
 page.locator("dialog[open]").wait_for(state="detached", timeout=5000)
 check(page.locator("[data-danger] .k-result").count() == 0, "Enter on a dangerous action's dialog just opened runs nothing")
+# Run when it can: an action that waits on a tablet reads its readiness; asleep, its dialog says why and its button
+# queues it on the server with its own args, confirmed by name; the result says when it runs, and Cancel takes it off
+wait_asks = []
+def answer_ready(r):
+    r.fulfill(status=200, content_type="application/json", body=json.dumps({"reachable": False, "lastSeen": None, "battery": None,
+        "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None, "goodTime": False, "reason": "Not now: the tablet is asleep or off the network. Wake it, then try again."}))
+def answer_queue(r):
+    wait_asks.append((r.request.method, r.request.url.split("/ui/api/")[1], r.request.post_data))
+    r.fulfill(status=200, content_type="application/json", body='{"id": 7, "runAt": null}' if r.request.method == "POST" else '{"cancelled": true, "running": false}')
+page.route("**/ui/api/tablets/demo/readiness", answer_ready)
+page.route("**/ui/api/tablets/demo/queue**", answer_queue)
+page.locator("[data-wait-on]").get_by_role("button", name="Show the action that waits on a tablet").click()
+page.wait_for_timeout(500)
+page.locator("[data-wait-on]").get_by_role("button", name="Restart the demo").click()
+asleep = page.locator("dialog[open]")
+asleep.get_by_role("button", name="Run when it is back").wait_for(timeout=10000)
+check("asleep or away" in asleep.inner_text() and asleep.get_by_role("button", name="Restart", exact=True).count() == 0, "an asleep tablet's dialog says why and offers to run it when it is back")
+asleep.get_by_role("button", name="Run when it is back").click()
+page.locator("[data-wait-on]").get_by_text("Queued: runs when it is back").wait_for(timeout=10000)
+check(wait_asks[:1] and wait_asks[0][0] == "POST" and wait_asks[0][1] == "tablets/demo/queue"
+      and json.loads(wait_asks[0][2]) == {"action": "restart", "args": {"confirmed": "restart"}, "when": "back"},
+      "the queue gets the action, its args confirmed by name, and when: %s" % wait_asks)
+page.locator("[data-wait-on]").get_by_role("button", name="Cancel").click()
+page.locator("[data-wait-on]").get_by_role("button", name="Restart the demo").wait_for(timeout=10000)
+check(("DELETE", "tablets/demo/queue/7", None) in wait_asks, "Cancel takes the waiting action off the server: %s" % wait_asks)
+# the stubs stay: the demo reads its tablet every 30 seconds while it is on the page
 # an action the tablet can not run now and that has no queue: the dialog says why and offers Close only
 page.locator("[data-waits]").get_by_role("button", name="Sync the demo").click()
 waits = page.locator("dialog[open]")
@@ -170,3 +196,19 @@ finder.wait_for(timeout=10000)
 page.keyboard.press("Escape")
 check(page.locator("dialog.find-box[open]").count() == 0, "Escape closes Find anything")
 page.unroute("**/ui/api/find?*")
+# Glance: one screen without the top bar for the tablet picked last: how it is, what needs you with the way to its
+# fix, the facts, and the way to the full site
+page.goto(base + "/glance")
+page.locator("main.gl h1").wait_for(timeout=15000)
+site = page.get_by_role("link", name="Open the site").get_attribute("href")
+check(page.locator("header.top").count() == 0 and site.startswith("/tablet/") and page.locator(".gl-state").count() == 1 and page.get_by_text("home screen").count() == 1,
+      "Glance is one screen without the top bar, with the way to the tablet's page: %s" % site)
+glance_id = site.split("/tablet/")[1].split("/")[0]
+page.route("**/ui/api/needs", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps([
+    {"id": "software:x", "tabletId": glance_id, "kind": "software", "title": "Stopped syncing after its software update", "why": "Reconnect sets it up again.", "fix": {"action": "reapply", "label": "Reconnect"}},
+    {"id": "other", "tabletId": "another-tablet", "kind": "software", "title": "Not this tablet", "why": "", "fix": None}])))
+page.reload()
+page.get_by_text("1 thing needs you").wait_for(timeout=15000)
+fix_href = page.locator(".gl .k-row", has_text="Stopped syncing").get_by_role("link", name="Reconnect").get_attribute("href")
+check(page.get_by_text("Not this tablet").count() == 0 and fix_href.endswith("/cloud"), "Glance lists only this tablet's needs, each fix opening the page that asks for it: %s" % fix_href)
+page.unroute("**/ui/api/needs")

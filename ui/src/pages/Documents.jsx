@@ -12,6 +12,8 @@ import Reader from "./documents/Reader";
 import HeldLibrary from "./documents/HeldLibrary";
 import { DownloadDialog, MoveDialog, NameDialog, ShareDialog } from "./documents/dialogs";
 import { guardTouch, pressRow } from "./documents/drag";
+import { Button, Empty, ErrorBox, Group, Label, LinkButton, Loading, Progress, SelectionBar } from "../ui/kit";
+import "./documents/documents.css";
 
 const ACCEPT = ".pdf,.epub,.zip,.rmdoc";
 const iconOf = (e) => (e.isFolder ? "folder" : e.type === "notebook" ? "notebook" : e.type === "epub" ? "book" : "doc");
@@ -239,22 +241,17 @@ export default function Documents() {
     },
   };
 
-  if (failed && !tree) {
-    return (
-      <div className="page">
-        <div className="notice error">Could not load your documents: {failed}</div>
-        <button className="btn" onClick={load}>Try again</button>
-      </div>
-    );
-  }
-  if (!tree) return <div className="page"><span className="spinner" aria-label="Loading" /></div>;
+  if (failed && !tree) return <div className="page docs"><ErrorBox what="your documents" why={`${failed}. Your documents are safe.`} onRetry={load} /></div>;
+  if (!tree) return <div className="page docs"><Loading rows={5} label="Loading your documents" /></div>;
 
   if (itemId && !here) {
     return (
-      <div className="page narrow">
-        <h1>This document is not here any more</h1>
-        <p className="muted" style={{ margin: "0.5rem 0 1rem" }}>It may have been deleted, archived or moved to the trash.</p>
-        <Link className="btn primary" to="/documents">Go to My files</Link>
+      <div className="page docs">
+        <Group>
+          <Empty icon="doc" title="This document is not here any more" action={<LinkButton to="/documents" variant="primary">Go to My files</LinkButton>}>
+            It may have been deleted, archived or moved to the trash.
+          </Empty>
+        </Group>
       </div>
     );
   }
@@ -409,68 +406,49 @@ export default function Documents() {
       { label: "Move to trash", danger: true, onClick: () => act.trash([r]) },
     ];
 
+  const uploadButton = <Button variant="primary" icon="upload" onClick={() => fileInput.current.click()} disabled={!!busy}>Upload</Button>;
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          {inTrash ? <h1>Trash</h1> : (
-            <div className="crumbs" role="heading" aria-level="1">
-              {crumbs.length === 0 ? "My files" : <Link to="/documents" className={dropClass("")} {...dropInto("", "My files")}>My files</Link>}
-              {crumbs.map((c, i) => (
-                <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`} className={dropClass(c.id)} {...dropInto(c.id, c.name)}>{c.name}</Link>}</span>
-              ))}
-            </div>
-          )}
-          {inTrash && <p>Documents deleted here or on the tablet. Put one back, or delete it forever.</p>}
-        </div>
-        {pickedItems.length > 0 ? (
-          // takes the place of the search and upload controls, so nothing below moves
-          <div className="actions selection" role="toolbar" aria-label="Actions for the selection">
-            <b>{pickedItems.length} selected</b>
-            {inTrash ? (
-              <>
-                <button className="btn" onClick={() => act.putBack(pickedItems)}>Put back</button>
-                <button className="btn danger" onClick={() => act.erase(pickedItems)}>Delete forever</button>
-              </>
-            ) : (
-              <>
-                {!onlyFolders && <button className="btn" onClick={() => act.download(pickedItems)}><Icon name="download" /><span className="hide-small">Download</span></button>}
-                <button className="btn" onClick={() => act.move(pickedItems)}>Move</button>
-                {onlyDocs && <button className="btn hide-small" onClick={() => act.share(pickedItems)}>Share a copy</button>}
-                {onlyDocs && <button className="btn" onClick={() => act.archive(pickedItems)}>Archive</button>}
-                <button className="btn danger" onClick={() => act.trash(pickedItems)}>Move to trash</button>
-              </>
-            )}
-            <button className="btn quiet icon" aria-label="Clear the selection" onClick={() => setPicked([])}><Icon name="x" /></button>
-          </div>
-        ) : !inTrash ? (
-          <div className="actions">
-            <label className="search">
-              <Icon name="search" />
-              <input type="search" placeholder="Search all documents" aria-label="Search all documents" value={query} onChange={(e) => setQuery(e.target.value)} />
-            </label>
-            <button className="btn" onClick={() => setDialog({ kind: "folder" })}><Icon name="plus" /><span className="hide-small">New folder</span></button>
-            <button className="btn primary" onClick={() => fileInput.current.click()} disabled={!!busy}><Icon name="upload" />Upload</button>
-          </div>
+    <div className="page docs">
+      <div className="docs-head">
+        {inTrash ? (
+          <>
+            <p className="docs-lead muted">Deleted here or on the tablet. Put one back, or delete it forever.</p>
+            <Button variant="danger" icon="trash" disabled={!(tree.Trash || []).length} onClick={act.emptyTrash}>Empty trash</Button>
+          </>
         ) : (
-          <div className="actions">
-            <button className="btn danger" disabled={!(tree.Trash || []).length} onClick={act.emptyTrash}><Icon name="trash" />Empty trash</button>
-          </div>
+          <>
+            <label className="search docs-search">
+              <Icon name="search" />
+              <input type="search" placeholder="Search names and text" aria-label="Search all documents" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+            <Button variant="quiet" icon="plus" onClick={() => setDialog({ kind: "folder" })}><span className="hide-small">New folder</span></Button>
+            {uploadButton}
+          </>
         )}
         <input ref={fileInput} type="file" multiple hidden accept={ACCEPT}
           onChange={(e) => { upload(Array.from(e.target.files)); e.target.value = ""; }} />
       </div>
+      {!inTrash && (
+        <div className="crumbs" role="heading" aria-level="1">
+          {crumbs.length === 0 ? "My files" : <Link to="/documents" className={dropClass("")} {...dropInto("", "My files")}>My files</Link>}
+          {crumbs.map((c, i) => (
+            <span key={c.id}><i>/</i> {i === crumbs.length - 1 ? c.name : <Link to={`/documents/${c.id}`} className={dropClass(c.id)} {...dropInto(c.id, c.name)}>{c.name}</Link>}</span>
+          ))}
+        </div>
+      )}
+      {inTrash && <h1 className="sr-only">Trash</h1>}
 
       <HeldLibrary onChanged={load} />
-      {busy && <div className="notice"><span className="spinner" /> {busy}</div>}
+      {busy && <div className="docs-busy"><Progress step={busy} detail="They reach the tablet at its next sync." /></div>}
 
       {rows.length === 0 && textDocs.length > 0 ? null : rows.length === 0 ? (
-        <div className="empty">
-          {inTrash ? <><strong>The trash is empty</strong>Deleted documents wait here.</>
-            : searching ? <><strong>Nothing is called "{query.trim()}"</strong>Search looks at the names of all your documents and folders, and at the text in them.</>
-              : <><strong>{folder ? "This folder is empty" : "No documents yet"}</strong>Drop PDF or EPUB files here, or press Upload. They appear on your tablet at its next sync.</>}
-        </div>
+        <Group>
+          {inTrash ? <Empty icon="trash" title="The trash is empty">Deleted documents wait here.</Empty>
+            : searching ? <Empty icon="search" title={`Nothing is called "${query.trim()}"`}>Search looks at the names of all your documents and folders, and at the text in them.</Empty>
+              : <Empty icon="files" title={folder ? "This folder is empty" : "No documents yet"} action={uploadButton}>Drop PDF or EPUB files here, or upload them. They reach your tablet at its next sync.</Empty>}
+        </Group>
       ) : (
+        <div className="k-group docs-list">
         <table className="ruled" ref={table}>
           <thead>
             <tr>
@@ -508,11 +486,12 @@ export default function Documents() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
 
       {textDocs.length > 0 && (
         <section className="text-hits" aria-label="Found in the text">
-          <h2>In the text of {textDocs.length} {textDocs.length === 1 ? "document" : "documents"}</h2>
+          <Label>Found in the text of {textDocs.length} {textDocs.length === 1 ? "document" : "documents"}</Label>
           <ul>
             {textDocs.map((d) => (
               <li key={d.id}>
@@ -531,6 +510,24 @@ export default function Documents() {
       {searching && hits && !hits.handwriting && (
         <p className="muted">Typed text is searched. Handwriting is searched too when the server has MyScript keys for handwriting conversion.</p>
       )}
+
+      <SelectionBar count={pickedItems.length} onClear={() => setPicked([])}>
+        {inTrash ? (
+          <>
+            <Button small onClick={() => act.putBack(pickedItems)}>Put back</Button>
+            <Button small variant="danger" onClick={() => act.erase(pickedItems)}>Delete forever</Button>
+          </>
+        ) : (
+          <>
+            {!onlyFolders && <Button small icon="download" onClick={() => act.download(pickedItems)}>Download</Button>}
+            <Button small onClick={() => act.move(pickedItems)}>Move</Button>
+            {onlyDocs && <Button small className="hide-small" onClick={() => act.share(pickedItems)}>Share a copy</Button>}
+            {onlyDocs && <Button small onClick={() => act.archive(pickedItems)}>Archive</Button>}
+            <Button small variant="danger" onClick={() => act.trash(pickedItems)}>Move to trash</Button>
+          </>
+        )}
+      </SelectionBar>
+      <p className="docs-foot faint">{inTrash ? "" : "Drop files anywhere on this page to upload them here."}</p>
 
       {moving && (
         <div className="drop-hint" role="status">

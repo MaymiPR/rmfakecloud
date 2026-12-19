@@ -17,6 +17,6 @@ shown with sample answers in place of a vault and a Paprika account. Nothing of 
 | `archive.png` | An archived document |
 | `users.png` | Users and server |
 | `phone.png` | My files on a phone-sized screen |
-| `obsidian.png`, `obsidian-guide.png` | The Obsidian settings, and the steps of its guide for the reMarkable's menu entries, opened from **Steps** |
+| `obsidian.png` | The Obsidian settings, with a removal that waits for you |
 | `paprika.png` | The Paprika page: the status, the app on the tablet and how often |
 | `integrations.png` | Integrations, with an Obsidian vault and Paprika connected |
