@@ -1,7 +1,8 @@
 # The browser, the page and the helpers every area uses.
 # Run by ui.py in one namespace with the other areas, in its order: what an area before this one set up is here.
 
-browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+# Chrome as in CI; E2E_BROWSER names another Chromium channel where Chrome is not installed (msedge on Windows)
+browser = p.chromium.launch(channel=os.environ.get("E2E_BROWSER", "chrome"), headless=True, args=["--no-sandbox"])
 page = browser.new_page(viewport={"width": 1280, "height": 800})
 errors = []
 page.on("pageerror", lambda e: errors.append(str(e)))
