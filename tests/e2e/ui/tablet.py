@@ -345,6 +345,17 @@ class ToolsRow:
             pass  # not on the page: the check that follows says so
         return getattr(page.locator(".tools-tab .k-row", has=page.locator(".t").filter(has_text=re.compile("^%s$" % re.escape(self.title)))), name)
 TOOLS_ROW = ToolsRow
+# text on the Tools tab, whichever folder holds it: that folder is opened first, as a person would
+OPEN_FOLDER_WITH = """(t) => {
+  for (const g of document.querySelectorAll('.tools-tab .k-foldg')) if (g.textContent.includes(t)) {
+    const head = g.querySelector(':scope > .k-foldg-head');
+    if (head.getAttribute('aria-expanded') !== 'true') head.click();
+    return true;
+  }
+  return [...document.querySelectorAll('.tools-tab')].some((e) => e.textContent.includes(t)); }"""
+def tools_text(text, timeout=15000):
+    page.wait_for_function(OPEN_FOLDER_WITH, arg=text, timeout=timeout)
+    page.get_by_text(text).wait_for(timeout=timeout)
 FOLDERS = lambda: [t.strip() for t in page.locator(".k-foldg-head .t").all_inner_texts()]
 tmarks = lambda title: [t.strip() for t in TOOLS_ROW(title).locator(".k-status").all_inner_texts()]
 tbuttons = lambda title: [b.strip() for b in TOOLS_ROW(title).get_by_role("button").all_inner_texts()]
@@ -356,7 +367,8 @@ check(tab.locator("a[href*='/mods']").count() == 0 and tab.locator(".k-dot.bad")
 check(folder("Cloud").locator(".tools-tab").count() == 1 and folder("Interface").locator(".tools-tab").count() == 1, "the older Cloud and Interface addresses open the Tools tab")
 mine.update({"current": True, "updates": 0, "pieces": {"dispatcher": {"state": "current", "installed": "16", "pinned": "16"}, "patches": {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}, "tripletap": {"state": "current", "installed": "v1.1.1", "pinned": "v1.1.1"}, "proxy": {"state": "current", "installed": "v0.0.11", "pinned": "v0.0.11"}}})
 tab = folder("Tools")
-page.get_by_text("Version 66f8b58b.").wait_for(timeout=15000)
+# nothing needs you now, so every folder starts closed: the one with the line opens
+tools_text("Version 66f8b58b.")
 patchrow = TOOLS_ROW("Home cloud patches")
 check(tbuttons("Home cloud patches") == ["Reinstall"] and tmarks("Home cloud patches") == ["Installed"] and patchrow.locator(".k-dot.ok").count() == 1, "installed at the pinned version: Installed in green, with a quiet Reinstall")
 check(tbuttons("Reconnect") == ["Reconnect"] and tbuttons("Syncing") == ["Sync now"] and TOOLS_ROW("Health check").get_by_role("button", name="Check now").count() == 1,
@@ -481,10 +493,10 @@ original = dict(mine["pieces"])
 mine["pieces"].update({"proxy": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "rmfakecloud-proxy-rs"},
                        "tripletap": {"state": "current", "installed": "1.0.0", "pinned": "1.0.0", "tool": "xovi-tripletap-rs", "repair": True}})
 tab = folder("Tools")
-page.get_by_text("By rmfakecloud-proxy-rs.").wait_for(timeout=15000)
+tools_text("By rmfakecloud-proxy-rs.")
 check(TOOLS_ROW("Cloud proxy").get_by_role("button").count() == 0 and "Version 1.0.0." in TOOLS_ROW("Cloud proxy").text_content() and TOOLS_ROW("Reconnect").get_by_role("button").count() == 0,
       "the Rust proxy shows its own version and no button that would replace it")
-page.get_by_text("run xovi-tripletap repair on the tablet").wait_for(timeout=15000)
+tools_text("run xovi-tripletap repair on the tablet")
 check(TOOLS_ROW("Triple-tap").get_by_role("button").count() == 0 and tmarks("Triple-tap") == ["Installed"],
       "the Rust triple-tap has its own row in Extras, with no button that would replace it, and says when it wants its repair")
 mine["pieces"] = original
@@ -498,7 +510,7 @@ def ready_now():
 ready_now()
 mine["pieces"].update({"obsidian": {"state": "current", "installed": "1a2b3c4d", "pinned": "1a2b3c4d"}, "paprika": {"state": "current", "installed": "0.4.0", "pinned": "0.4.0"}})
 tab = folder("Tools")
-page.get_by_text("The tablet's token no longer works.").wait_for(timeout=15000)
+tools_text("The tablet's token no longer works.")
 check(tmarks("Home cloud patches") == ["Connected"] and tmarks("rMPaprika app") == ["Token refused"] and tmarks("Send to vault") == ["Connected"] and TOOLS_ROW("Send to vault").get_by_role("button").count() == 0,
       "a working token says Connected with no button, a refused one Token refused: %s %s" % (tmarks("Send to vault"), tmarks("rMPaprika app")))
 repaired = []
@@ -516,7 +528,7 @@ mine["pieces"].update({"obsidian": {"state": "update", "installed": "1a2b3c4d", 
                        "converter": {"state": "update", "installed": "07b208e5", "pinned": "99aa88bb"}})
 mine["system"] = {"os": "3.29.1.0", "webui": "false", "converter": "active"}
 tab = folder("Tools")
-page.get_by_text("Needs the USB web interface on").wait_for(timeout=15000)
+tools_text("Needs the USB web interface on")
 check(tmarks("rMPaprika app") == ["Not installed"] and TOOLS_ROW("rMPaprika app").locator(".k-dot.bad").count() == 0 and tbuttons("rMPaprika app") == ["Install"],
       "an extra not installed says so without a fault, with Install on its row")
 check(tbuttons("Convert") == ["Remove", "Update"], "Convert has its Remove and its Update on its row: %s" % tbuttons("Convert"))
@@ -548,14 +560,14 @@ mine.update({"version": "3.30.0.1", "fits": False, "tested": False, "patchesFor"
 mine["pieces"]["patches"] = {"state": "none", "installed": "", "pinned": "66f8b58b"}
 mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": False}}
 tab = folder("Tools")
-page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
+tools_text("The interface patches are tested on 3.29.")
 check(TOOLS_ROW("Reconnect").get_by_role("button", name="Reconnect").count() == 1, "on software not tested only the interface patches wait for Install anyway; the rest runs")
 patches = TOOLS_ROW("Home cloud patches")
 check(patches.get_by_role("button").count() == 0, "while Install anyway is off, the patches wait on software they were not tested on, with no button")
 # Install anyway, once the server offers it
 mine["anyway"] = True
 folder("Tools")
-page.get_by_text("The interface patches are tested on 3.29.").wait_for(timeout=15000)
+tools_text("The interface patches are tested on 3.29.")
 check(patches.get_by_text("Did not work on 3.30.0.1: put back.").count() == 1, "a trial that was put back is remembered in the row")
 patches.get_by_role("button", name="Install anyway").click()
 dialog = page.locator("dialog[open]")
@@ -566,7 +578,7 @@ dialog.get_by_role("button", name="Cancel").click()
 mine["tries"] = {"patches": {"version": "3.30.0.1", "worked": True}}
 mine["pieces"]["patches"] = {"state": "current", "installed": "66f8b58b", "pinned": "66f8b58b"}
 page.reload()
-page.get_by_text("Worked on this tablet on 3.30.0.1.").wait_for(timeout=15000)
+tools_text("Worked on this tablet on 3.30.0.1.")
 # safe to do now: the line under the name says it in short, with the server's sentence on hover, for each answer
 ready_base = {"reachable": True, "lastSeen": None, "battery": None, "restarts": {"count": 0, "windowMin": 10, "nextOkAt": None}, "busy": None, "goodTime": True, "reason": "Now is a good time: the tablet answers and nothing else runs on it."}
 ready_cases = [
