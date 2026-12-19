@@ -189,7 +189,7 @@ export default function Paprika() {
     return () => clearInterval(t);
   }, [load]);
 
-  const go = (p) => { history.push(p ? `/integrations/paprika/${p}` : "/integrations/paprika"); window.scrollTo(0, 0); };
+  const go = (p) => { history.push(p ? `/connections/paprika/${p}` : "/connections/paprika"); window.scrollTo(0, 0); };
 
   if (o === null) return <div className="page"><span className="spinner" /></div>;
   if (!o.connected) return <NotConnected title="Paprika" heading="No Paprika account connected" text="Connect it in Integrations: Add integration, then Paprika." />;
@@ -199,7 +199,7 @@ export default function Paprika() {
     if (!await confirm({ title: "Disconnect Paprika?", text: "The app on the reMarkable stops working and this server forgets the Paprika login. Nothing changes in Paprika.", action: "Disconnect", danger: true })) return;
     apiService.paprikaDisconnect().then(() => {
       toast.success("Disconnected");
-      history.push("/integrations");
+      history.push("/connections");
     }).catch((e) => toast.error(reason(e)));
   };
   const pages = {
@@ -235,7 +235,7 @@ export default function Paprika() {
   );
   return (
     <IntegrationPage title={page ? PAGES[page] : "Paprika"} status={page ? null : paprikaState(o)} onBack={page ? () => go(null) : null}
-      trail={page ? [{ to: "/integrations/paprika", label: "Paprika" }, { label: PAGES[page] }] : [{ label: "Paprika" }]}
+      trail={page ? [{ to: "/connections/paprika", label: "Paprika" }, { label: PAGES[page] }] : [{ label: "Paprika" }]}
       actions={!page && <button className="btn" onClick={check}><Icon name="refresh" />Check now</button>}>
       {page ? pages[page] : front}
       {login && <LoginDialog email={o.email} onClose={() => setLogin(false)} onSaved={() => { setLogin(false); load(); }} />}

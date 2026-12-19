@@ -494,7 +494,7 @@ export default function Admin() {
       <div className="page-head"><div><h1>Users and server</h1></div></div>
       <div className="tabs" role="tablist">
         {TABS.map(([id, name]) => (
-          <button key={id} role="tab" aria-selected={tab === id} onClick={() => history.replace(id === "users" ? "/admin" : `/admin#${id}`)}>{name}</button>
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => history.replace(id === "users" ? "/settings/server" : `/settings/server#${id}`)}>{name}</button>
         ))}
       </div>
       {tab === "users" ? <Users /> : tab === "fonts" ? <FontsAndTemplates /> : tab === "updates" ? <div className="ob"><Updates /></div> : <ServerLog />}
