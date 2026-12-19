@@ -40,13 +40,8 @@ const filesText = (e) => {
   return n === 0 ? "Empty" : `${n} ${n === 1 ? "file" : "files"}`;
 };
 
-// the orders the list can take, as one choice: what to sort by, and which way
-const ORDERS = [
-  ["name:0", "Name, A to Z"], ["name:1", "Name, Z to A"],
-  ["modified:1", "Changed, newest first"], ["modified:0", "Changed, oldest first"],
-  ["size:1", "Size, largest first"], ["size:0", "Size, smallest first"],
-  ["files:1", "Most files first"], ["files:0", "Fewest files first"],
-].map(([value, label]) => ({ value, label }));
+// the orders the list can take: names from A, the newest change first, the largest first
+const ORDERS = [{ value: "name", label: "Name" }, { value: "modified", label: "Changed" }, { value: "size", label: "Size" }];
 const sorters = {
   name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
   files: (a, b) => (a.isFolder ? filesIn(a) : 0) - (b.isFolder ? filesIn(b) : 0),
@@ -516,8 +511,7 @@ export default function Documents() {
               <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? [] : rows.map((r) => r.id))} />
               <span>{pickedItems.length ? `${pickedItems.length} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? "item" : "items"}`}</span>
             </label>
-            <Select label="Sort by" value={`${sort.by}:${sort.down ? 1 : 0}`} options={ORDERS}
-              onChange={(v) => { const [by, down] = v.split(":"); setSort({ by, down: down === "1" }); }} />
+            <Select label="Sort by" value={sort.by} options={ORDERS} onChange={(by) => setSort({ by, down: by !== "name" })} />
           </div>
           <div className="k-group docs-list" ref={table}>
             {rows.map((r) => (

@@ -138,19 +138,19 @@ page.locator("dialog").get_by_role("button", name="Delete forever").click()
 page.wait_for_selector("text=The trash is empty", timeout=15000)
 page.goto(base + "/documents")
 page.wait_for_selector(".doc-row", timeout=15000)
-# the list is the kit's rows, folders first; one Sort by choice orders the rest, and the order turns round
+# the list is the kit's rows, folders first; one Sort by choice orders the rest: Name, Changed or Size
 names = lambda: page.locator(".doc-row .t").all_inner_texts()
 docs_only = lambda: [n for n, f in zip(names(), page.locator(".doc-row").evaluate_all("rs => rs.map(r => r.classList.contains('is-folder'))")) if not f]
+folders_first = lambda: page.locator(".doc-row").evaluate_all("rs => { const f = rs.map(r => r.classList.contains('is-folder')); return f.indexOf(false) < 0 || !f.slice(f.indexOf(false)).includes(true); }")
 before = docs_only()
-check(page.locator(".docs-list .doc-row.k-row").count() == len(names()) and page.locator(".docs-list table").count() == 0 and before == sorted(before, key=str.lower),
-      "My files lists kit rows, no table, in name order: %s" % before)
-page.get_by_role("button", name=re.compile("^Sort by")).click()
-page.get_by_role("option", name="Name, Z to A").click()
-page.wait_for_function("() => document.querySelector('.docs-tools .select').innerText.includes('Z to A')", timeout=5000)
-check(docs_only() == before[::-1] and page.locator(".doc-row").first.evaluate("r => r.classList.contains('is-folder')") == (page.locator(".doc-row.is-folder").count() > 0),
-      "Sort by Name, Z to A turns the documents round and folders stay first: %s" % docs_only())
-page.get_by_role("button", name=re.compile("^Sort by")).click()
-page.get_by_role("option", name="Name, A to Z").click()
+check(page.locator(".docs-list .doc-row.k-row").count() == len(names()) and page.locator(".docs-list table").count() == 0 and before == sorted(before, key=str.lower) and folders_first(),
+      "My files lists kit rows, no table, folders first and then by name: %s" % before)
+sort_by = lambda label: (page.get_by_role("button", name=re.compile("^Sort by")).click(), page.get_by_role("option", name=label, exact=True).click(),
+                         page.wait_for_function("(l) => document.querySelector('.docs-tools .select').innerText.trim() === l", arg=label, timeout=5000))
+sort_by("Size")
+check(folders_first() and sorted(docs_only()) == sorted(before), "Sort by Size keeps every row and the folders first: %s" % docs_only())
+sort_by("Name")
+check(docs_only() == before, "Sort by Name puts the names back in order")
 # a library a device sent that the server holds back: one notice with the numbers and the two answers. Keep asks
 # nothing; Take names the numbers again before anything changes. The server's answers are stood in for here.
 check(page.locator(".held-library").count() == 0, "no notice while no library is held")
