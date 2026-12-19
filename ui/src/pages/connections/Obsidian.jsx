@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useHistory, useParams } from "react-router-dom";
-import apiService from "../services/api.service";
-import Icon from "../ui/Icon";
-import { Dialog, confirm } from "../ui/Dialog";
-import { toast, reason } from "../ui/toast";
-import { ago } from "../ui/time";
-import { useLiveReload } from "../ui/live";
-import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP } from "../ui/integration";
-import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../ui/clientFiles";
-import TabletInstall from "../ui/TabletInstall";
+import apiService from "../../services/api.service";
+import Icon from "../../ui/Icon";
+import { Dialog, confirm } from "../../ui/Dialog";
+import { toast, reason } from "../../ui/toast";
+import { ago } from "../../ui/time";
+import { useLiveReload } from "../../ui/live";
+import { Choice, Commands, Group, Guide, IntegrationPage, Monitor, NavRow, NotConnected, Row, StatusCard, Step, TabletField, Toggle, TABLET_HELP } from "../../ui/integration";
+import { RMOBSIDIAN, copy, downloadAll, useTablet } from "../../ui/clientFiles";
+import TabletInstall from "../../ui/TabletInstall";
 import { obsidianState } from "./integrationStates";
 
 // The Obsidian integration, opened from its row in Integrations. The front page says how the sync is doing, holds

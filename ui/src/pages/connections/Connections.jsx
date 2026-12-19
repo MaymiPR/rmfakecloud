@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import Select from "../ui/Select";
+import Select from "../../ui/Select";
 import { Link, useHistory, useLocation } from "react-router-dom";
-import apiService from "../services/api.service";
-import Icon from "../ui/Icon";
-import { Dialog, confirm } from "../ui/Dialog";
-import { toast, reason } from "../ui/toast";
-import { useAuthState } from "../common/useAuthContext";
-import { IntegrationRow, StatusDot } from "../ui/integration";
+import apiService from "../../services/api.service";
+import Icon from "../../ui/Icon";
+import { Dialog, confirm } from "../../ui/Dialog";
+import { toast, reason } from "../../ui/toast";
+import { useAuthState } from "../../common/useAuthContext";
+import { IntegrationRow, StatusDot } from "../../ui/integration";
 import { PaprikaFields } from "./Paprika";
 import { modsState, obsidianState, paprikaState } from "./integrationStates";
 

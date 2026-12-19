@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Redirect, useHistory, useLocation, useParams } from "react-router-dom";
-import apiService from "../services/api.service";
-import { Dialog, confirm } from "../ui/Dialog";
-import { toast, reason } from "../ui/toast";
-import { ago, size } from "../ui/time";
-import { useTabletBusy } from "../ui/tabletBusy";
-import { Choice, Group, IntegrationPage, NavRow, NotConnected, Row, StateRow, StatusCard, Toggle } from "../ui/integration";
-import { modsState } from "./integrationStates";
+import apiService from "../../services/api.service";
+import { Dialog, confirm } from "../../ui/Dialog";
+import { toast, reason } from "../../ui/toast";
+import { ago, size } from "../../ui/time";
+import { useTabletBusy } from "../../ui/tabletBusy";
+import { Choice, Group, IntegrationPage, NavRow, NotConnected, Row, StateRow, StatusCard, Toggle } from "../../ui/integration";
+import { modsState } from "../connections/integrationStates";
 
 // The package manager, opened from its row in Integrations: Vellum's mods and this server's own Home cloud pieces for
 // a linked tablet, in two folders (Discover, with its filters, and Upgrades). Every action shows what it does, with
