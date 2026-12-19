@@ -216,6 +216,10 @@ def answer_find(r):
     ]))
 page.route("**/ui/api/find?*", answer_find)
 page.goto(base + "/tablet")
+# Ctrl K is heard once the top bar is drawn and its effects have run, which is after the page's load event on a slow
+# machine. The server's green dot is drawn from the version's own answer, in a later render than the top bar, so once
+# it shows the finder is listening
+page.locator(".top .server-dot.up").wait_for(timeout=15000)
 page.keyboard.press("Control+k")
 finder = page.locator("dialog.find-box[open]")
 finder.wait_for(timeout=10000)
