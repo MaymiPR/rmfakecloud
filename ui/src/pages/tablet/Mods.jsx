@@ -56,12 +56,14 @@ export function waitOnOf(device, verb, names, plan, extras) {
   if (plan && plan.lastRead !== undefined) {
     const listed = plan.steps.map((s) => s.name);
     if (!listed.length || (verb === "upgrade" && listed.length !== 1)) return null;
-    return { device, action: `mods:${verb}`, args: { names: listed } };
+    return { device, action: `mods:${verb}`, args: { names: listed, expect: listed } };
   }
-  if (verb !== "add") return { device, action: `mods:${verb}`, args: { names } };
-  if (!plan) return names.length === 1 ? { device, action: "mods:add", args: { names } } : null;
+  // `expect`: every mod the dialog's plan shows; the server plans again before it runs and runs nothing beyond them
+  const expect = plan ? plan.steps.map((s) => s.name) : names;
+  if (verb !== "add") return { device, action: `mods:${verb}`, args: { names, expect } };
+  if (!plan) return names.length === 1 ? { device, action: "mods:add", args: { names, expect } } : null;
   if (extras.length || plan.offerTripletap || plan.vellum.length !== 1) return null;
-  return { device, action: "mods:add", args: { names: plan.vellum } };
+  return { device, action: "mods:add", args: { names: plan.vellum, expect } };
 }
 
 // The sentence after an action, from what the tablet's app did.
@@ -101,6 +103,10 @@ export function lastPlan(verb, names, rows) {
     return mods.filter((r) => r.state === "update" && (all || names.includes(r.name))).map((r) => ({ verb: "upgrade", name: r.name, from: r.installed, to: r.version }));
   }
   if (verb === "remove") {
+    // complete only when no other installed mod of that read needs one of them: a removal takes those too, and an
+    // older list can not show what it would take
+    const needed = mods.some((r) => r.installed && !names.includes(r.name) && (r.needs || []).some((n) => names.includes(n)));
+    if (needed) return [];
     return names.map((n) => mods.find((r) => r.name === n)).filter((r) => r && r.installed).map((r) => ({ verb: "remove", name: r.name, from: r.installed }));
   }
   return [];
