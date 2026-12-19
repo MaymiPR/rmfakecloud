@@ -525,7 +525,7 @@ page.route("**/ui/api/devices/*", lambda r: (unpairs.append(r.request.url), r.fu
 folder("Manage").locator(".k-row", has=page.locator(".t", has_text=re.compile("^Unpair$"))).get_by_role("button", name="Unpair").click()
 asked = page.locator("dialog[open]").inner_text()
 page.locator("dialog[open]").get_by_role("button", name="Cancel").click()
-check("The tablet is told now" in asked and "Its interface restarts once." in asked and unpairs == [], "a linked tablet's Unpair says its interface restarts once, and Cancel unpairs nothing: %s" % asked)
+check("The tablet is told now" in asked and "Its interface restarts once" in asked and unpairs == [], "a linked tablet's Unpair says its interface restarts once, and Cancel unpairs nothing: %s" % asked)
 page.unroute("**/ui/api/devices/*")
 # Tools: the system partition mods' Re-enable, xovi's Debug, and Uninstall Vellum, whose button names what goes
 tools = folder("Tools")
