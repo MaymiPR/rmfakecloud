@@ -638,12 +638,12 @@ check(bk.get_by_role("button", name="Put back").count() == 0, "with no backup ke
 # Back up now changes nothing on the tablet: no dialog, its progress where the button was
 bk.get_by_role("button", name="Back up now").click()
 bk_progress = bk.locator(".k-progress")
-bk_progress.get_by_text("Backing up: Reaching the tablet").wait_for(timeout=15000)
+bk_progress.locator(".top", has_text="Reaching the tablet").wait_for(timeout=15000)
 check(bk_progress.locator(".k-bar.indet").count() == 1 and page.locator("dialog[open]").count() == 0,
       "held at its first step, the backup names it with a bar that moves without a figure, and asked nothing")
 backups["job"] = dict(backups["job"], done=52428800, total=104857600, step=2, stepName="Receiving the documents")
-bk_progress.get_by_text("Backing up: Receiving the documents").wait_for(timeout=15000)
-bk_progress.get_by_text("50 MB of about 100 MB").wait_for(timeout=15000)
+bk_progress.locator(".top", has_text="Receiving the documents").wait_for(timeout=15000)
+bk_progress.locator(".detail", has_text="50 MB of about 100 MB").wait_for(timeout=15000)
 check(bk_progress.locator(".pct").inner_text() == "50%" and bk_progress.locator(".k-steps li.now").inner_text() == "Receiving the documents"
       and bk.get_by_role("button", name="Cancel").count() == 1, "once bytes move it says how far, which step, and offers Cancel")
 # at 375 px nothing scrolls sideways and the progress takes the width
@@ -696,7 +696,7 @@ check("go back to how they were then" in bk_text and "restarts its app once" in 
 bk_row.get_by_role("button", name="Put back").click()
 page.locator("dialog[open]").get_by_role("button", name="Put back").click()
 bk_progress = bk.locator(".k-progress")
-bk_progress.get_by_text("Sending the backup").wait_for(timeout=15000)
+bk_progress.locator(".top", has_text="Sending the backup").wait_for(timeout=15000)
 check(any(m == "POST" and u.endswith("/backups/20261217T180000Z.tar/restore?confirmed=restore") for m, u in backup_calls) and bk_progress.locator(".pct").inner_text() == "63%",
       "confirmed, the put back names itself again and shows how far it is in place: %s" % backup_calls)
 bk.get_by_role("button", name="Cancel").click()
@@ -704,9 +704,9 @@ bk.get_by_text("The put back did not finish: cancelled").wait_for(timeout=15000)
 check(any(m == "POST" and u.endswith("/backups/cancel") for m, u in backup_calls), "Cancel stops a put back still being sent: %s" % backup_calls)
 bk.get_by_role("button", name="Try again").click()
 page.locator("dialog[open]").get_by_role("button", name="Put back").click()
-bk.locator(".k-progress").get_by_text("Sending the backup").wait_for(timeout=15000)
+bk.locator(".k-progress .top", has_text="Sending the backup").wait_for(timeout=15000)
 backups["job"] = dict(backups["job"], done=104857600, step=4, stepName="Swapping the documents in", cancellable=False, files=38)
-bk.locator(".k-progress").get_by_text("Swapping the documents in").first.wait_for(timeout=15000)
+bk.locator(".k-progress .top", has_text="Swapping the documents in").wait_for(timeout=15000)
 check(bk.get_by_role("button", name="Cancel").count() == 0, "a put back the tablet has whole is not cancelled")
 backups["job"] = dict(backups["job"], ended="restored")
 bk.locator(".k-result", has_text="Put back the backup of").wait_for(timeout=15000)
@@ -715,8 +715,8 @@ check("38 files" in bk.locator(".k-result", has_text="Put back the backup of").i
 page.locator('input[type=file][aria-label="Backup file"]').set_input_files({"name": "tablet-20261201T000000Z.tar", "mimeType": "application/x-tar", "buffer": b"x" * 1024})
 bk_loaded = bk.locator(".k-result", has_text="Backup loaded")
 bk_loaded.wait_for(timeout=15000)
-check(any(m == "POST" and u.endswith("/backups/upload?file=tablet-20261201T000000Z.tar") for m, u in backup_calls) and "1 MB · checked" in bk_loaded.inner_text()
-      and bk.locator(".k-row", has_text="1 MB").count() == 1, "Load sends the file with its name, says it is checked, and lists it: %s" % backup_calls)
+check(any(m == "POST" and u.endswith("/backups/upload?file=tablet-20261201T000000Z.tar") for m, u in backup_calls) and "1.0 MB · checked" in bk_loaded.inner_text()
+      and bk.locator(".k-row", has_text="1.0 MB").count() == 1, "Load sends the file with its name, says it is checked, and lists it: %s" % backup_calls)
 # a backup from before a reset (another host key): listed with a note, put back only with the line about the reset ticked
 backups["backups"][1]["otherTablet"] = True
 page.reload()
