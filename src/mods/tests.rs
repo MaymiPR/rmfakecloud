@@ -886,6 +886,36 @@ fn several_names_make_one_plan() {
 }
 
 #[test]
+fn keep_awake_is_offered_alone_with_its_battery_line_and_no_restart() {
+    let p = packages();
+    let w = world_of(&p, "3.29.1.0", &base(), &[]);
+    let names = ["homecloud-keepawake".to_string()];
+    // with no release of it pinned on this server, it is not offered
+    let mut st = pieces(&[]);
+    let mut k = st.values().next().unwrap().clone();
+    k.state = "unavailable";
+    st.insert("keepawake", k);
+    let sel = items::select(&w, &st, &names, false);
+    assert!(sel.plan.problems.iter().any(|p| p == "Keep awake is not offered by this server for this tablet"), "{:?}", sel.plan.problems);
+    // offered, it needs nothing of Vellum's, offers no triple-tap, restarts nothing and says what it costs
+    st.get_mut("keepawake").unwrap().state = "none";
+    let sel = items::select(&w, &st, &names, false);
+    assert!(sel.plan.problems.is_empty() && sel.vellum.is_empty() && sel.plan.steps.is_empty(), "{sel:?}");
+    assert!(!sel.offer_tripletap && !sel.plan.restart);
+    let it = sel.items[0];
+    assert!(!it.restarts && it.note == Some("The tablet stays unlocked and uses battery while this is on."));
+    let row = items::rows(&st).into_iter().find(|r| r["name"] == "homecloud-keepawake").unwrap();
+    assert_eq!((row["title"].as_str(), row["state"].as_str()), (Some("Keep awake"), Some("none")));
+}
+
+#[test]
+fn an_items_restart_is_the_links() {
+    for it in items::ITEMS {
+        assert_eq!(it.restarts, crate::link::api::restarts_interface(it.install), "{}", it.name);
+    }
+}
+
+#[test]
 fn the_items_list_says_their_state() {
     let rows = items::rows(&pieces(&["tripletap"]));
     let state = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap()["state"].as_str().unwrap().to_string();
