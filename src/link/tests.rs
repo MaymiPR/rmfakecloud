@@ -5637,6 +5637,45 @@ fn whose_link_is_said_by_its_account_then_its_patches_then_who_made_it() {
     assert_eq!(super::account_of(&LinkInfo::default()), None);
 }
 
+/// Forget is for a tablet that does not answer. While it answers with its own host key, or an action holds it, Forget
+/// is refused before anything and nothing runs on it. Once it does not answer, the account's part runs first, then the
+/// link goes here with nothing sent; the backups and the timeline stay, with the forget in it.
+#[tokio::test]
+async fn forget_is_refused_while_the_tablet_answers_and_sends_it_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let links = Links::new(data.path());
+    let (address, state) = tablet(host_key(3), "SSH-2.0-dropbear_2025.89", false).await;
+    links.probe(DEVICE, &address).await.unwrap();
+    confirm_link(&links, DEVICE, Secret::new(PASSWORD)).await.unwrap();
+    std::fs::create_dir_all(links.folder(DEVICE).join("backups")).unwrap();
+    std::fs::write(links.folder(DEVICE).join("backups/a-backup"), b"kept").unwrap();
+    let ran = state.lock().unwrap().ran.len();
+    let mut asked = false;
+    assert_eq!(links.forget_away(DEVICE, || { asked = true; Ok(()) }).await.unwrap_err(), LinkError::Answers);
+    assert!(!asked && links.info(DEVICE).is_some_and(|i| i.linked), "refused before the account's part: the link stays");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing ran on the tablet");
+    // the tablet goes away: nothing answers at its address any more
+    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+    let mut info = links.info(DEVICE).unwrap();
+    info.address = gone;
+    links.save(DEVICE, &info).unwrap();
+    // an action that holds it comes first
+    let held = links.hold_as(DEVICE, "a backup").unwrap();
+    assert_eq!(links.forget_away(DEVICE, || Ok(())).await.unwrap_err(), LinkError::HeldBy("a backup".into()));
+    drop(held);
+    // the account's part failing forgets nothing
+    assert_eq!(links.forget_away(DEVICE, || Err::<(), _>("the disk is full".into())).await.unwrap_err(), LinkError::Failed("the disk is full".into()));
+    assert!(links.info(DEVICE).is_some_and(|i| i.linked), "the link stays when the account's part fails");
+    assert_eq!(links.forget_away(DEVICE, || Ok(7)).await.unwrap(), 7);
+    assert!(links.info(DEVICE).is_none() && !links.folder(DEVICE).join("id_ed25519").exists(), "the link and its key are gone here");
+    assert!(links.folder(DEVICE).join("backups").is_dir(), "its backups stay");
+    let last = links.timeline(DEVICE).pop().unwrap();
+    assert!(last.kind == "forget" && last.mood == "warn" && last.cause.contains("stay on the tablet"), "{last:?}");
+    assert_eq!(state.lock().unwrap().ran.len(), ran, "nothing was sent to the tablet");
+    // a link already gone is not linked
+    assert_eq!(links.forget_away(DEVICE, || Ok(())).await.unwrap_err(), LinkError::NotLinked);
+}
+
 /// rmKeepAwake: installed from the pinned release on the owner's press, its switch and state read from the tablet's
 /// own status line, repaired and removed by its own program; nothing restarts the interface, and an older dispatcher
 /// is told to update.

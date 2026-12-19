@@ -995,6 +995,8 @@ pub enum LinkError {
     HeldBy(String),
     /// the SSH session ended in the middle of an action: the tablet restarted (or left the network)
     Dropped,
+    /// Forget is for a tablet that does not answer, and this one answered with its own host key
+    Answers,
     Refused(String),
     Failed(String),
     /// the address is not one the root password may go to: why
@@ -1027,6 +1029,7 @@ impl std::fmt::Display for LinkError {
             Self::Busy => write!(f, "another action runs on this tablet now: wait for it to finish"),
             Self::HeldBy(what) => write!(f, "{what} runs on this tablet now: wait for it to finish, then try again"),
             Self::Dropped => write!(f, "the tablet restarted during this step: it is checked again once it is back"),
+            Self::Answers => write!(f, "the tablet answers now, so it is not forgotten: Unlink and Unpair take this server's key and its pairing off the tablet itself"),
             Self::Refused(why) => write!(f, "{}", sentence(why)),
             Self::Failed(why) => write!(f, "{why}"),
             Self::NotHome(why) => write!(f, "{}", sentence(&format!("{why}: link over Tailscale or USB"))),
@@ -1147,6 +1150,8 @@ async fn resolve(address: &str) -> Result<SocketAddr, LinkError> {
 /// How long a Connect that finds no tablet takes, whatever the reason: longer than a lookup and a connection take to
 /// fail, so a closed port, silence, a failed lookup and another device answer alike.
 const PROBE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// How long Forget tries a tablet's addresses before it counts as not answering.
+const FORGET_TRIES: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 /// How long a tablet not linked yet keeps the host key its first Connect saw against another answering.
 const CANDIDATE_KEPT: Duration = Duration::from_secs(600);
 
@@ -3222,6 +3227,38 @@ impl Links {
         self.note(device, timeline::Event::new("unlink", "Unlinked", if removed { "You unlinked it; its key was taken off the tablet." } else { "You unlinked it; the tablet was not reached, so its key may still be on it." }, if removed { "ok" } else { "warn" }));
         self.clear_link(device).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
         Ok(removed)
+    }
+}
+
+impl Links {
+    /// Whether a linked tablet answers now, with its pinned host key, at its address or its Tailscale address, tried
+    /// for at most [`FORGET_TRIES`]. The connection ends after the key exchange: nothing is signed in to and nothing
+    /// is sent. Another host key at its address is another device, not the tablet.
+    async fn answers(info: &LinkInfo) -> bool {
+        match tokio::time::timeout(FORGET_TRIES, Self::reach(info)).await {
+            Ok(Ok(conn)) => {
+                conn.close().await;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Forgets here a tablet that does not answer, without sending it anything. It holds the tablet, so no action
+    /// starts meanwhile, and is refused while the tablet answers ([`LinkError::Answers`]): Unlink and Unpair reach it
+    /// then. `first` runs once the tablet is known not to answer and before the link goes, for the account's part
+    /// (Unpair, when asked). The link's key and its info go; the backups and the timeline stay,
+    /// with the forget in it. The tablet keeps its own side: this server's key, the patches and its device token.
+    pub async fn forget_away<T>(&self, device: &str, first: impl FnOnce() -> Result<T, String>) -> Result<T, LinkError> {
+        let _held = self.hold_after_reads(device, "Forget").await?;
+        let info = self.info(device).ok_or(LinkError::NotLinked)?;
+        if info.linked && Self::answers(&info).await {
+            return Err(LinkError::Answers);
+        }
+        let out = first().map_err(LinkError::Failed)?;
+        self.note(device, timeline::Event::new("forget", "Forgotten here", "You forgot it here while it did not answer: this server's key and its patches stay on the tablet until it is reset or linked again.", "warn"));
+        self.clear_link(device).map_err(|e| LinkError::Failed(format!("cannot forget the link: {e}")))?;
+        Ok(out)
     }
 }
 

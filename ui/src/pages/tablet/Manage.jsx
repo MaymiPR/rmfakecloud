@@ -5,17 +5,26 @@ import { toast, reason } from "../../ui/toast";
 import { NameDialog } from "../documents/dialogs";
 import { tabletWork } from "../../ui/tabletBusy";
 import { Action } from "../../ui/action";
-import { Button, Facts, Fold, Group, Label, Row } from "../../ui/kit";
+import { Button, Facts, Fold, Group, Label, Row, What } from "../../ui/kit";
+
+// Forget's Unpair it too: whether the tick starts ticked each time its dialog opens (the owner's choice: ticked).
+// Unticked, a forgotten tablet keeps a device token that works, so whoever has it can still read and change the
+// account's documents; the dialog says so next to the tick.
+const FORGET_UNPAIRS_FIRST = true;
 
 // The Manage tab, as docs/design/spec.html draws "This tablet": the name, its details folded (model, software, id,
-// address, the tablet's key), Over Tailscale, the other link keys, Unlink and Unpair. Every change goes through the
-// action pattern; Unlink and Unpair run only on a press, each with its own dialog.
+// address, the tablet's key), Over Tailscale, the other link keys, Unlink, Forget (for a tablet that does not answer)
+// and Unpair. Every change goes through the action pattern; Unlink, Forget and Unpair run only on a press, each with its
+// own dialog.
 export function Manage({ device, admin, link, busy, name, onLinks, onChanged, onUnpaired }) {
   const history = useHistory();
   const [renaming, setRenaming] = useState(false);
   const [renameFailed, setRenameFailed] = useState("");
   // Unlink takes the link away, and with it the row: the result line stays until the page is left
   const [unlinked, setUnlinked] = useState(null);
+  // Forget does the same, and its own tick, Unpair it too, starts as FORGET_UNPAIRS_FIRST each time its dialog opens
+  const [forgotten, setForgotten] = useState(null);
+  const [alsoUnpair, setAlsoUnpair] = useState(FORGET_UNPAIRS_FIRST);
   const rename = (n) => apiService.renameDevice(device.id, n)
     .then(() => { setRenameFailed(""); toast.success(n ? `Renamed to "${n}"` : `Name removed, it shows as "${device.product}" again`); })
     .catch((e) => setRenameFailed(`Could not rename: ${reason(e)}`))
@@ -72,6 +81,44 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
         ? { done: "Unlinked", sub: "Syncing goes on. Link it again to set it up from here." }
         : { done: "Unlinked here", sub: "The tablet was not reached, so its key stays on it." };
       setUnlinked(out);
+      onLinks();
+      return out;
+    },
+  };
+
+  // a linked tablet that did not answer its last read; the server checks again before it forgets anything
+  const away = linked && link.reach === "unreachable";
+  const forget = {
+    kind: "forget",
+    title: `Forget ${name} here?`,
+    does: "For a tablet that does not answer: lost, sold or wiped. This server drops its link. Its backups and its timeline stay here.",
+    tablet: "Nothing is sent to the tablet · it keeps this server's key and the cloud patches until it is reset or linked again",
+    danger: true,
+    go: "Forget",
+    blocked: busy ? busyNow : undefined,
+    steps: ["Making sure it does not answer, then forgetting it"],
+    failed: (e) => `Could not forget it: ${reason(e)}`,
+    extra: (
+      <>
+        <label className="k-require">
+          <input type="checkbox" className="k-check" checked={alsoUnpair} onChange={(e) => setAlsoUnpair(e.target.checked)} />
+          <span>Unpair it too: its sync with this cloud stops, and it shows as disconnected if it comes back</span>
+        </label>
+        <What icon="alert" warn={!alsoUnpair}>Without this, whoever has the tablet can still read and change your documents here.</What>
+        <p className="sheet-text muted">If it comes back: link it again from Add a tablet, then remove its old key under Other link keys. A factory reset takes this server's key and the patches off it.</p>
+      </>
+    ),
+    run: async () => {
+      // the tick counts for this press only: Try again asks for it again
+      const r = await apiService.tabletLink("POST", `/${encodeURIComponent(device.id)}/forget`, { unpair: alsoUnpair })
+        .finally(() => setAlsoUnpair(FORGET_UNPAIRS_FIRST));
+      if (r.unpaired) {
+        onUnpaired(device.id);
+        history.push("/settings/devices");
+        return { done: `Forgot and unpaired ${name}` };
+      }
+      const out = { done: "Forgotten here", sub: "It is still paired: whoever has it can still read and change your documents here until you unpair it. Its key and the patches stay on it until it is reset or linked again." };
+      setForgotten(out);
       onLinks();
       return out;
     },
@@ -144,6 +191,15 @@ export function Manage({ device, admin, link, busy, name, onLinks, onChanged, on
             {(press) => (
               <Row title="Unlink" sub="Stop setting it up from here. Syncing goes on.">
                 <Button small onClick={press}>Unlink</Button>
+              </Row>
+            )}
+          </Action>
+        )}
+        {(away || forgotten) && (
+          <Action spec={forget} label="Forget">
+            {(press) => (
+              <Row title="Forget this tablet" sub="It does not answer. Forget it here if it is lost, sold or wiped.">
+                <Button small variant="quiet" onClick={() => { setAlsoUnpair(FORGET_UNPAIRS_FIRST); press(); }}>Forget</Button>
               </Row>
             )}
           </Action>
